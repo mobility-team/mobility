@@ -42,7 +42,7 @@ jobs:
       shell: bash
 
     - name: Install R packages
-      uses: r-lib/actions/setup-r-dependencies@a51a8012b0aab7c32ef9d19bf54da93f3254335e # v2
+      uses: r-lib/actions/setup-r-dependencies@f9a764fea8d5c63df6ef9a5c7795bf7deb5d7e05 # v2
       with:
         cache: true
 
