@@ -19,6 +19,7 @@ dependencies = [
   "python-dotenv>=1,<2",
   "geojson>=3,<4",
   "matplotlib>=3.10,<4",
+  "pillow>=13,<14",
   "mapclassify>=2.10,<3",
   "pyogrio>=0.12,<1",
   "polars>=2.1,<2.3",
