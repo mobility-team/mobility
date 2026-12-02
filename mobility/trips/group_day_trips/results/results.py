@@ -280,7 +280,7 @@ class _GroupDayTripsScope:
                 for sensitivity_case in self.sensitivity_cases
                 for replication in self.replications
             ]
-        return self._run_contexts
+        return list(self._run_contexts)
 
     @property
     def first_run(self):

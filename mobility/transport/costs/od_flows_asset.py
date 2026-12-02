@@ -7,7 +7,7 @@ import polars as pl
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import get_current_asset_resolver
-from mobility.runtime.temporary import temporary_disk_limit, temporary_file_writer
+from mobility.runtime.temporary import temporary_file_writer
 
 
 class VehicleODFlowsAsset(InMemoryAsset):
@@ -91,11 +91,8 @@ class VehicleODFlowsAsset(InMemoryAsset):
         else:
             df = pd.DataFrame(columns=["from", "to", "vehicle_volume"])
 
-        if temporary_disk_limit() is None:
-            df.to_parquet(self.cache_path, index=False)
-        else:
-            with temporary_file_writer(self.cache_path) as file:
-                df.to_parquet(file, index=False)
+        with temporary_file_writer(self.cache_path) as file:
+            df.to_parquet(file, index=False)
         logging.debug("Transient road vehicle OD flows are ready.")
 
         return self.cache_path

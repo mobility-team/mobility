@@ -1,4 +1,6 @@
 from enum import StrEnum
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import warnings
 import pandas as pd
@@ -175,6 +177,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         self._fixed_replications = tuple(self.replications)
         self._fixed_sensitivities = hash_inputs({"cases": self.sensitivity_cases})
         self._fixed_inputs = self._input_state()
+        self._scope_validated = ContextVar("group_day_trips_scope_validated", default=False)
 
     def _input_state(self):
         """Record model inputs and their current dependency values."""
@@ -212,6 +215,8 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
 
     def _validate_model_scope(self):
         """Reject changes that would leave a previously built cohort stale."""
+        if self._scope_validated.get():
+            return
         if (hash_inputs({"parameters": self.parameters}) != self._fixed_parameters_hash
                 or tuple(self.scenarios) != self._fixed_scenarios
                 or hash_inputs({"scenarios": self.scenario_definitions}) != self._fixed_scenario_definitions
@@ -221,10 +226,23 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                 or self._input_state() != self._fixed_inputs):
             raise ValueError("The simulation scope has changed. Create a new PopulationGroupDayTrips.")
 
+    @contextmanager
+    def _validated_model_scope(self):
+        """Validate once for one public operation, including its nested requests."""
+        if self._scope_validated.get():
+            yield
+            return
+        self._validate_model_scope()
+        token = self._scope_validated.set(True)
+        try:
+            yield
+        finally:
+            self._scope_validated.reset(token)
+
     @property
     def run_contexts(self):
-        self._validate_model_scope()
-        return _GroupDayTripsScope.run_contexts.fget(self)
+        with self._validated_model_scope():
+            return _GroupDayTripsScope.run_contexts.fget(self)
 
     @property
     def surveys(self):
@@ -285,56 +303,58 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
 
     def get(self):
         """Compute the configured outputs together for the fixed cohort."""
-        requests = self._output_requests()
-        values = self._execute_requests(requests)
-        try:
-            for name, declaration in self.outputs.items():
-                if declaration.name != "parameters":
-                    continue
-                reports = []
-                for context in self.run_contexts:
-                    report = context.run.parameters_dataframe(**declaration.options).copy()
-                    report["scenario"] = context.scenario
-                    report["sensitivity_case"] = context.sensitivity_case_id
-                    report["day_type"] = context.day_type
-                    report["replication"] = context.replication
-                    reports.append(report)
-                values[name] = pd.concat(reports, ignore_index=True)
-        except Exception:
-            for value in values.values():
-                if isinstance(value, ResultTable):
-                    value.close()
-            raise
-        return {name: values[name] for name in self.outputs}
+        with self._validated_model_scope():
+            requests = self._output_requests()
+            values = self._execute_requests(requests)
+            try:
+                for name, declaration in self.outputs.items():
+                    if declaration.name != "parameters":
+                        continue
+                    reports = []
+                    for context in self.run_contexts:
+                        report = context.run.parameters_dataframe(**declaration.options).copy()
+                        report["scenario"] = context.scenario
+                        report["sensitivity_case"] = context.sensitivity_case_id
+                        report["day_type"] = context.day_type
+                        report["replication"] = context.replication
+                        reports.append(report)
+                    values[name] = pd.concat(reports, ignore_index=True)
+            except Exception:
+                for value in values.values():
+                    if isinstance(value, ResultTable):
+                        value.close()
+                raise
+            return {name: values[name] for name in self.outputs}
 
     def explain(self):
         """Describe the configured cohort and output work without running it."""
-        requests = self._output_requests()
-        plan = self._explain_requests(requests)
-        plan["sensitivity_cases"] = [
-            {"id": "base", "parameter": None, "variation": None}
-            if case is None else {
-                "id": case.case_id,
-                "parameter": case.parameter_name,
-                "label": case.parameter_label,
-                "variation": case.variation_value,
-                "variation_type": case.variation_type,
-                "variation_label": case.variation_label,
-            }
-            for case in self.sensitivity_cases
-        ]
-        plan["cohort_member_count"] = (
-            len(self.scenarios) * len(self.sensitivity_cases) * len(self.replications)
-        )
-        for name, declaration in self.outputs.items():
-            if declaration.name == "parameters":
-                plan["outputs"][name] = {
-                    "type": "parameters", "cache": "not cached",
-                    "storage": "in memory", "recursive": declaration.options["recursive"],
+        with self._validated_model_scope():
+            requests = self._output_requests()
+            plan = self._explain_requests(requests)
+            plan["sensitivity_cases"] = [
+                {"id": "base", "parameter": None, "variation": None}
+                if case is None else {
+                    "id": case.case_id,
+                    "parameter": case.parameter_name,
+                    "label": case.parameter_label,
+                    "variation": case.variation_value,
+                    "variation_type": case.variation_type,
+                    "variation_label": case.variation_label,
                 }
-        if not requests:
-            plan["simulation"] = "No simulation is required for these outputs."
-        return plan
+                for case in self.sensitivity_cases
+            ]
+            plan["cohort_member_count"] = (
+                len(self.scenarios) * len(self.sensitivity_cases) * len(self.replications)
+            )
+            for name, declaration in self.outputs.items():
+                if declaration.name == "parameters":
+                    plan["outputs"][name] = {
+                        "type": "parameters", "cache": "not cached",
+                        "storage": "in memory", "recursive": declaration.options["recursive"],
+                    }
+            if not requests:
+                plan["simulation"] = "No simulation is required for these outputs."
+            return plan
 
     def remove(self):
         """Remove restart checkpoints belonging to this joint cohort."""

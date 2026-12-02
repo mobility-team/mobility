@@ -493,6 +493,11 @@ def test_group_day_trips_run_can_select_scenario_and_replication(monkeypatch):
 
 def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
     _patch_group_day_trips_wrapper(monkeypatch)
+    monkeypatch.setattr(
+        _FakeRun, "parameters_dataframe",
+        lambda self, recursive=True: pd.DataFrame({"parameter": ["test"], "value": [1]}),
+        raising=False,
+    )
     case = SensitivityCase(case_id="car_cost_1", parameter_name="car_cost", variation_value=2.0)
     monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda self: [None, case])
     setup = PopulationGroupDayTrips(
@@ -503,7 +508,23 @@ def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
         scenarios=[Scenario(name="default"), Scenario(name="project")],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[12, 34])),
     )
+    contexts = setup.run_contexts
+    assert len(contexts) == 8
+    contexts.pop()
     assert len(setup.run_contexts) == 8
+
+    input_state = PopulationGroupDayTrips._input_state
+    checks = []
+
+    def count_input_check(model):
+        checks.append(True)
+        return input_state(model)
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_input_state", count_input_check)
+    assert setup.explain()["cohort_member_count"] == 8
+    assert len(checks) == 1
+    assert len(setup.get()["parameters"]) == 8
+    assert len(checks) == 2
     first = setup._cohort_run("weekday", scenario="default", replication=0)
     project = setup._cohort_run("weekday", scenario="project", replication=0)
     second = setup._cohort_run("weekday", scenario="default", replication=1)
@@ -513,6 +534,16 @@ def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
     assert {run.sensitivity_case_id for run in first.coordinated_run_asset.runs.values()} == {"base", "car_cost_1"}
     for legacy_name in ("run", "experiment", "results", "sensitivity"):
         assert not hasattr(setup, legacy_name)
+
+    def failed_request(requests):
+        raise RuntimeError("request failed")
+
+    monkeypatch.setattr(setup, "_execute_requests", failed_request)
+    with pytest.raises(RuntimeError, match="request failed"):
+        setup.get()
+    setup.parameters.run.n_steps += 1
+    with pytest.raises(ValueError, match="simulation scope has changed"):
+        setup.explain()
 
 
 def test_disabled_scenario_is_declared_but_does_not_run(monkeypatch):
