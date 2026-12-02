@@ -663,6 +663,7 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
         scenarios=[Scenario(name="default"), Scenario(name="test")],
         outputs={
             "counts": day_trip_outputs.trip_count(by_variable="mode"),
+            "self": day_trip_outputs.trip_count(by_variable="mode"),
             "steps": day_trip_outputs.plan_steps(),
             "plot": day_trip_outputs.trip_count(by_variable="mode", output="plot"),
             "parameters": day_trip_outputs.parameters(),
@@ -673,10 +674,16 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     assert not hasattr(model, "tables")
     plan = model.explain()
     assert plan["outputs"]["plot"]["type"] == "plot"
+    assert "self" in plan["outputs"]
     assert plan["cohort_member_count"] == 2
     assert lane_calls == [(["default", "test"], [None])]
+    model.modes.append(InMemoryAsset({"name": "changed"}))
+    with pytest.raises(ValueError, match="simulation scope has changed"):
+        model.get()
+    model.modes.pop()
     values = model.get()
     assert set(values["counts"]["scenario"]) == {"default", "test"}
+    assert_frame_equal(values["self"], values["counts"])
     assert values["steps"].collect().height == 4
     assert len(values["plot"].data) == 2
     assert set(values["parameters"]["scenario"]) == {"default", "test"}

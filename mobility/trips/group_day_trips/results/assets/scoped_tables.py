@@ -182,7 +182,7 @@ class ScopedRunTable(InMemoryAsset):
                     for iteration in self.selected_iterations
                 ], how="vertical_relaxed")
             return super().get()
-        return self.results._execute_requests(table=self)["table"]
+        return self.results._execute_requests({"table": self})["table"]
 
     def compute_iteration(self, iteration: int, *, coordinator=None) -> pl.LazyFrame:
         """Build scoped rows for one step, optionally for one replication lane."""

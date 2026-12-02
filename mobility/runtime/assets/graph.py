@@ -262,6 +262,9 @@ def asset_run_context(asset: Asset) -> str:
     else:
         day_type = "unknown"
 
+    sensitivity = getattr(asset, "sensitivity_case_id", None)
+    if sensitivity and sensitivity != "base":
+        scenario = f"{scenario} [{sensitivity}]"
     return f"{scenario}|{day_type}|{replication}"
 
 

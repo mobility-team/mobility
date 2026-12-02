@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import pytest
 
 import mobility.runtime.assets.dag_ui as dag_ui
@@ -106,31 +107,20 @@ class _MemoryWrapperAsset(InMemoryAsset):
 
 
 class _FakeGroupDayTrips:
-    """Small setup object with the attributes used by the DAG viewer."""
+    """Small configured model exposing the same run contexts as the viewer."""
 
-    def __init__(self, *, tmp_path, scenarios=None, n_replications=2, simulate_weekend=True):
-        self.tmp_path = tmp_path
-        self.run_calls = []
-        self.scenarios = type("Scenarios", (), {"names": scenarios or ["project"]})()
-        self.parameters = type(
-            "Parameters",
-            (),
-            {
-                "run": type("RunParameters", (), {"n_replications": n_replications})(),
-                "periods": type("Periods", (), {"simulate_weekend": simulate_weekend})(),
-            },
-        )()
-
-    def run(self, day_type, *, scenario, replication):
-        self.run_calls.append((scenario, replication, day_type))
-        asset = _ParentAsset(
-            children=[],
-            cache_folder=self.tmp_path / scenario / day_type / str(replication),
-        )
-        asset.scenario = scenario
-        asset.replication = replication
-        asset.is_weekday = day_type == "weekday"
-        return asset
+    def __init__(self, *, tmp_path, scenarios=None, n_replications=2, day_type="weekday"):
+        self.scenarios = scenarios or ["project"]
+        self.replications = list(range(n_replications))
+        self.day_type = day_type
+        self.run_contexts = []
+        for scenario in self.scenarios:
+            for replication in self.replications:
+                root = _ParentAsset(children=[], cache_folder=tmp_path / scenario / day_type / str(replication))
+                self.run_contexts.append(SimpleNamespace(
+                    scenario=scenario, replication=replication, day_type=day_type,
+                    sensitivity_case_id="base", run=SimpleNamespace(final_iteration_state=root),
+                ))
 
 
 class _FakeDashApp:
@@ -538,7 +528,7 @@ def test_group_day_trips_dag_roots_build_selected_run_assets(tmp_path):
         tmp_path=tmp_path,
         scenarios=["default", "project"],
         n_replications=2,
-        simulate_weekend=True,
+        day_type="weekend",
     )
 
     assert selected_group_day_trips_scenarios(group_day_trips, None) == [
@@ -548,10 +538,7 @@ def test_group_day_trips_dag_roots_build_selected_run_assets(tmp_path):
     assert selected_group_day_trips_scenarios(group_day_trips, ["custom"]) == ["custom"]
     assert selected_group_day_trips_replications(group_day_trips, None) == [0, 1]
     assert selected_group_day_trips_replications(group_day_trips, range(1, 3)) == [1, 2]
-    assert selected_group_day_trips_day_types(group_day_trips, None) == [
-        "weekday",
-        "weekend",
-    ]
+    assert selected_group_day_trips_day_types(group_day_trips, None) == ["weekend"]
     assert selected_group_day_trips_day_types(group_day_trips, ["weekday"]) == ["weekday"]
 
     roots = group_day_trips_dag_roots(
@@ -562,15 +549,22 @@ def test_group_day_trips_dag_roots_build_selected_run_assets(tmp_path):
     )
 
     assert len(roots) == 1
-    assert group_day_trips.run_calls == [("project", 1, "weekend")]
     assert roots[0].scenario == "project"
     assert roots[0].replication == 1
     assert roots[0].is_weekday is False
+    with pytest.raises(ValueError, match="configured model"):
+        group_day_trips_dag_roots(
+            group_day_trips, scenarios=["missing"], replications=None, day_types=None,
+        )
+    with pytest.raises(ValueError, match="configured model"):
+        group_day_trips_dag_roots(
+            group_day_trips, scenarios=None, replications=None, day_types=["weekday"],
+        )
 
 
 def test_group_day_trips_dag_app_uses_selected_roots(tmp_path, monkeypatch):
     """Create the group-day-trips app from selected roots without computing outputs."""
-    group_day_trips = _FakeGroupDayTrips(tmp_path=tmp_path, simulate_weekend=False)
+    group_day_trips = _FakeGroupDayTrips(tmp_path=tmp_path)
     captured = {}
 
     def fake_create_asset_dag_app_from_graph(graph, *, title):
@@ -595,10 +589,6 @@ def test_group_day_trips_dag_app_uses_selected_roots(tmp_path, monkeypatch):
 
     assert app == "app"
     assert captured == {"node_count": 2, "title": "Selected runs"}
-    assert group_day_trips.run_calls == [
-        ("project", 0, "weekday"),
-        ("project", 1, "weekday"),
-    ]
 
 
 def test_create_asset_dag_app_builds_layout_without_optional_dash(tmp_path, monkeypatch):

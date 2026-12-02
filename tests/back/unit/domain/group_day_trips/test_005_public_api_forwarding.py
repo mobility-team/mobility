@@ -5,8 +5,10 @@ from types import SimpleNamespace
 
 import pandas as pd
 import pytest
+from pydantic import BaseModel
 
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO, ParameterValue, SensitivityCase
+from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.scenarios import Scenario
 from mobility.trips.group_day_trips import BehaviorChangePhase, BehaviorChangeScope, PopulationGroupDayTrips
 from mobility.trips.group_day_trips.core.parameters import (
@@ -77,6 +79,10 @@ class _FakeSurvey:
         self.inputs = {"parameters": SimpleNamespace(country=country)}
 
 
+class _AssetBox(BaseModel):
+    child: object
+
+
 def _patch_group_day_trips_wrapper(monkeypatch):
     """Replace heavy grouped day-trip dependencies with small test doubles."""
     monkeypatch.setattr(PopulationGroupDayTrips, "_validate_modes", lambda self, modes: None)
@@ -116,6 +122,43 @@ def test_group_day_trips_requires_at_least_one_output(monkeypatch):
         PopulationGroupDayTrips(**inputs)
     with pytest.raises(ValueError, match="at least one output"):
         PopulationGroupDayTrips(**inputs, outputs={})
+
+
+def test_weekend_requires_weekend_simulation_to_be_enabled(monkeypatch):
+    _patch_group_day_trips_wrapper(monkeypatch)
+    inputs = dict(
+        population=_make_population("fr"), modes=[object()], activities=[object()],
+        surveys=[_FakeSurvey("fr")], outputs={"parameters": _test_output_declaration()},
+        day_type="weekend",
+    )
+    with pytest.raises(ValueError, match="simulate_weekend=True"):
+        PopulationGroupDayTrips(**inputs)
+    model = PopulationGroupDayTrips(
+        **inputs, parameters=GroupDayTripsParameters(
+            periods=GroupDayTripsPeriodParameters(simulate_weekend=True),
+        ),
+    )
+    assert model._cohort_run("weekend").enabled
+
+
+@pytest.mark.parametrize("change", ["replace_mode", "mutate_mode", "mutate_nested_asset"])
+def test_model_rejects_input_changes_after_building_a_cohort(monkeypatch, change):
+    _patch_group_day_trips_wrapper(monkeypatch)
+    child = InMemoryAsset({"value": 1})
+    modes = [InMemoryAsset({"value": 1, "nested": _AssetBox(child=child)})]
+    model = PopulationGroupDayTrips(
+        population=_make_population("fr"), modes=modes, activities=[object()],
+        surveys=[_FakeSurvey("fr")], outputs={"parameters": _test_output_declaration()},
+    )
+    model._cohort_run("weekday")
+    if change == "replace_mode":
+        modes[0] = InMemoryAsset({"value": 2})
+    elif change == "mutate_mode":
+        modes[0].inputs["value"] = 2
+    else:
+        child.inputs["value"] = 2
+    with pytest.raises(ValueError, match="simulation scope has changed"):
+        model.get()
 
 
 def test_group_day_trips_wrapper_uses_explicit_nested_parameters(monkeypatch):

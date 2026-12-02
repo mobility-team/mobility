@@ -68,7 +68,7 @@ class Metric(FileAsset):
 
     def get(self):
         """Resolve this metric as a single requested result."""
-        return self.results._execute_requests(result=self)["result"]
+        return self.results._execute_requests({"result": self})["result"]
 
     def get_cached_asset(self) -> pl.DataFrame | pl.LazyFrame:
         """Load the metric table previously computed for this exact query."""

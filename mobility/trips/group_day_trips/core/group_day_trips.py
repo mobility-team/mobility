@@ -2,12 +2,14 @@ from enum import StrEnum
 import logging
 import warnings
 import pandas as pd
+from pydantic import BaseModel
 
 from mobility.runtime.parameter_values import (
     DEFAULT_SCENARIO, SensitivityCase, SensitivityValue, collect_sensitivity_values,
 )
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.asset import Asset
 from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes
 from mobility.transport.costs.transport_costs import TransportCosts
 from ..results.results import _GroupDayTripsScope
@@ -154,6 +156,8 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         self.outputs = outputs
 
         self.day_type = DayType(day_type)
+        if self.day_type is DayType.WEEKEND and not parameters.periods.simulate_weekend:
+            raise ValueError("Weekend simulation requires periods.simulate_weekend=True.")
         self._cohort_runs = {}
         self._cohort_coordinators = {}
         sensitivity_cases = self._collect_sensitivity_cases()
@@ -166,6 +170,61 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         )
         self._fixed_parameters_hash = hash_inputs({"parameters": self.parameters})
         self._fixed_scenarios = tuple(self.scenarios)
+        self._fixed_scenario_definitions = hash_inputs({"scenarios": self.scenario_definitions})
+        self._fixed_day_type = self.day_type
+        self._fixed_replications = tuple(self.replications)
+        self._fixed_sensitivities = hash_inputs({"cases": self.sensitivity_cases})
+        self._fixed_inputs = self._input_state()
+
+    def _input_state(self):
+        """Record model inputs and their current dependency values."""
+        roots = [self.population, *self.modes, *self.activities, *self.surveys, self.parameters]
+        assets = {}
+        seen = set()
+
+        def visit(value):
+            if not isinstance(value, (Asset, BaseModel, dict, list, tuple, set)):
+                return
+            if id(value) in seen:
+                return
+            seen.add(id(value))
+            if isinstance(value, Asset):
+                assets[id(value)] = value.compute_inputs_hash()
+                visit(value.inputs)
+            elif isinstance(value, BaseModel):
+                for field in type(value).model_fields:
+                    visit(getattr(value, field))
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    visit(key)
+                    visit(item)
+            else:
+                for item in value:
+                    visit(item)
+
+        for root in roots:
+            visit(root)
+        identities = (
+            id(self.population), tuple(map(id, self.modes)), tuple(map(id, self.activities)),
+            tuple(map(id, self.surveys)), id(self.parameters),
+        )
+        return identities, assets
+
+    def _validate_model_scope(self):
+        """Reject changes that would leave a previously built cohort stale."""
+        if (hash_inputs({"parameters": self.parameters}) != self._fixed_parameters_hash
+                or tuple(self.scenarios) != self._fixed_scenarios
+                or hash_inputs({"scenarios": self.scenario_definitions}) != self._fixed_scenario_definitions
+                or self.day_type != self._fixed_day_type
+                or tuple(self.replications) != self._fixed_replications
+                or hash_inputs({"cases": self.sensitivity_cases}) != self._fixed_sensitivities
+                or self._input_state() != self._fixed_inputs):
+            raise ValueError("The simulation scope has changed. Create a new PopulationGroupDayTrips.")
+
+    @property
+    def run_contexts(self):
+        self._validate_model_scope()
+        return _GroupDayTripsScope.run_contexts.fget(self)
 
     @property
     def surveys(self):
@@ -178,6 +237,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
 
     def _cohort_run(self, day_type, *, scenario=None, sensitivity_case=None, replication=0):
         """Return one member of the configured joint simulation."""
+        self._validate_model_scope()
         scenario = DEFAULT_SCENARIO if scenario is None else scenario
         if DayType(day_type) != self.day_type or scenario not in self.scenarios:
             raise ValueError("The requested run is not part of this simulation.")
@@ -193,28 +253,40 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
 
     def _output_requests(self):
         """Bind declarations to one fixed scenario and sensitivity cohort."""
-        if (hash_inputs({"parameters": self.parameters}) != self._fixed_parameters_hash
-                or tuple(self.scenarios) != self._fixed_scenarios):
-            raise ValueError("The simulation scope has changed. Create a new PopulationGroupDayTrips.")
-        table_names = {
-            "plan_steps", "demand_groups", "costs", "transitions", "step_metrics",
-            "adaptive_search_diagnostics", "mnl_od_mode_flows",
+        self._validate_model_scope()
+        builders = {
+            "plan_steps": self._table_builder.plan_steps,
+            "demand_groups": self._table_builder.demand_groups,
+            "costs": self._table_builder.costs,
+            "transitions": self._table_builder.transitions,
+            "step_metrics": self._table_builder.step_metrics,
+            "adaptive_search_diagnostics": self._table_builder.adaptive_search_diagnostics,
+            "mnl_od_mode_flows": self._table_builder.mnl_od_mode_flows,
+            "trip_count": self._metric_builder.trip_count,
+            "travel_distance": self._metric_builder.travel_distance,
+            "travel_time": self._metric_builder.travel_time,
+            "cost": self._metric_builder.cost,
+            "ghg_emissions": self._metric_builder.ghg_emissions,
+            "immobility": self._metric_builder.immobility,
+            "trip_count_by_demand_group": self._metric_builder.trip_count_by_demand_group,
+            "activity_duration_distribution": self._metric_builder.activity_duration_distribution,
+            "activity_time_series": self._metric_builder.activity_time_series,
+            "opportunity_occupation": self._metric_builder.opportunity_occupation,
+            "parameters": None,
         }
         requests = {}
         for name, declaration in self.outputs.items():
-            if declaration.name == "parameters":
-                continue
-            namespace = self._table_builder if declaration.name in table_names else self._metric_builder
-            method = getattr(namespace, declaration.name, None)
-            if method is None:
+            if declaration.name not in builders:
                 raise ValueError(f"Unknown group day-trips output {declaration.name!r}.")
-            requests[name] = method(**declaration.options)
+            builder = builders[declaration.name]
+            if builder is not None:
+                requests[name] = builder(**declaration.options)
         return requests
 
     def get(self):
         """Compute the configured outputs together for the fixed cohort."""
         requests = self._output_requests()
-        values = self._execute_requests(**requests)
+        values = self._execute_requests(requests)
         try:
             for name, declaration in self.outputs.items():
                 if declaration.name != "parameters":
@@ -238,7 +310,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
     def explain(self):
         """Describe the configured cohort and output work without running it."""
         requests = self._output_requests()
-        plan = _GroupDayTripsScope.explain(self, **requests)
+        plan = self._explain_requests(requests)
         plan["sensitivity_cases"] = [
             {"id": "base", "parameter": None, "variation": None}
             if case is None else {
@@ -266,6 +338,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
 
     def remove(self):
         """Remove restart checkpoints belonging to this joint cohort."""
+        self._validate_model_scope()
         for replication in range(self.parameters.run.n_replications):
             if replication not in self._cohort_coordinators:
                 runs, coordinator = _build_cohort_lane(

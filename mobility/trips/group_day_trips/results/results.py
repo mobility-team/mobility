@@ -88,7 +88,7 @@ class _GroupDayTripsScope:
             # Step diagnostics and raw tables already use the same request path.
             self.diagnostics = self.tables
 
-    def _execute_requests(self, **requests: Metric | ScopedRunTable | PlotRequest) -> dict[str, Any]:
+    def _execute_requests(self, requests: dict[str, Metric | ScopedRunTable | PlotRequest]) -> dict[str, Any]:
         """Resolve named metrics, tables and plots together."""
         if not requests:
             return {}
@@ -135,8 +135,12 @@ class _GroupDayTripsScope:
                     "GroupDayTripsResults object."
                 )
 
-    def explain(self, **requests: Metric | ScopedRunTable | PlotRequest) -> dict[str, Any]:
+    def explain(self, /, **requests: Metric | ScopedRunTable | PlotRequest) -> dict[str, Any]:
         """Describe requested work and check existing files without running it."""
+        return self._explain_requests(requests)
+
+    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | PlotRequest]) -> dict[str, Any]:
+        """Describe the named requests in this scope."""
         self._validate_requests(requests)
         plot_names = {name for name, request in requests.items() if isinstance(request, PlotRequest)}
         requests = {name: request.metric if isinstance(request, PlotRequest) else request
@@ -506,5 +510,5 @@ class _GroupDayTripsScope:
 class GroupDayTripsResults(_GroupDayTripsScope):
     """Legacy result view used by direct-run analyses during migration."""
 
-    def get_all(self, **requests):
-        return self._execute_requests(**requests)
+    def get_all(self, /, **requests):
+        return self._execute_requests(requests)

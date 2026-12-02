@@ -8,4 +8,4 @@ class PlotRequest:
 
     def get(self):
         """Resolve this figure using the same execution path as a batch."""
-        return self.results._execute_requests(plot=self)["plot"]
+        return self.results._execute_requests({"plot": self})["plot"]

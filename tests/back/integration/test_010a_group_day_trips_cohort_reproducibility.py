@@ -12,6 +12,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import mobility
+import mobility.runtime.assets.dag_ui as dag_ui
 from mobility.group_day_trips import outputs as day_trip_outputs
 import mobility.trips.group_day_trips.plans.plan_updater as plan_updater_module
 import mobility.trips.group_day_trips.plans.shared_candidate_pool as shared_pool_module
@@ -457,6 +458,22 @@ def test_configured_output_cohort_has_all_scenarios_and_sensitivity_cases(test_d
     assert len({id(context.run.coordinated_run_asset) for context in contexts}) == 1
 
 
+def test_dag_viewer_uses_configured_scenario_and_sensitivity_contexts(test_data, monkeypatch):
+    setup = make_setup(test_data, n_steps=1, n_replications=2, sensitivity=True)
+    monkeypatch.setattr(dag_ui, "_raise_if_dash_is_missing", lambda: None)
+    monkeypatch.setattr(
+        MultiScenarioRunAsset, "get",
+        lambda *args, **kwargs: pytest.fail("The DAG viewer must not run the simulation."),
+    )
+    monkeypatch.setattr(dag_ui, "create_asset_dag_app_from_graph", lambda graph, **kwargs: graph)
+    graph = dag_ui.create_group_day_trips_dag_app(setup, scenarios=["project"])
+    contexts = {context for _, data in graph.nodes(data=True) for context in data["run_contexts"]}
+    assert contexts == {
+        "project|weekday|0", "project|weekday|1",
+        "project [car_cost_1]|weekday|0", "project [car_cost_1]|weekday|1",
+    }
+
+
 def test_sensitivity_display_labels_do_not_change_cohort_identity(test_data):
     setup = make_setup(test_data, n_steps=1)
 
@@ -480,24 +497,39 @@ def test_sensitivity_display_labels_do_not_change_cohort_identity(test_data):
     assert identities("Car cost") == identities("Driving cost")
 
 
-def test_configured_output_matches_joint_scenario_results(test_data):
-    """The flat workflow preserves results for the same joint cohort and seed."""
+def test_configured_output_matches_joint_scenario_results(test_data, tmp_path, monkeypatch):
+    """Compare public trip counts with an independently executed cohort."""
     setup = make_setup(test_data, n_steps=1)
+    reference_model = _test_model(setup, scenarios=["default", "project"], replication=0)
+    reference_run = _test_run(reference_model)
+    reference_coordinator = reference_run.coordinated_run_asset
+    reference_states = reference_coordinator.get().final_states_by_run_key
+    reference = pl.concat([
+        reference_states[key].current_plan_steps
+        .filter(pl.col("activity_seq_id") != 0)
+        .group_by("mode")
+        .agg(pl.col("n_persons").sum().alias("trip_count"))
+        .with_columns(pl.lit(run.scenario).alias("scenario"), pl.col("mode").cast(pl.String))
+        for key, run in reference_coordinator.runs.items()
+    ]).sort(["scenario", "mode"])
+
     model = PopulationGroupDayTrips(
         population=setup.population, modes=setup.modes, activities=setup.activities,
         surveys=setup.surveys, parameters=setup.parameters,
         scenarios=[Scenario(name="default"), Scenario(name="project")],
         outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
     )
-    from mobility.trips.group_day_trips.results.results import GroupDayTripsResults
+    assert model._cohort_run("weekday") is not reference_run
+    metric_init = Metric.__init__
 
-    reference_scope = GroupDayTripsResults(
-        run=model._cohort_run, day_type="weekday", scenarios=model.scenarios,
-        n_replications=1,
-    )
-    reference = reference_scope.metrics.trip_count(by_variable="mode").get()
-    actual = model.get()["trips"]
-    assert_frame_equal(actual, reference, check_exact=True)
+    def isolated_metric(metric, *args, **kwargs):
+        metric_init(metric, *args, **kwargs)
+        metric.cache_path = tmp_path / metric.cache_path.name
+        metric.hash_path = metric.cache_path.with_suffix(".inputs-hash")
+
+    monkeypatch.setattr(Metric, "__init__", isolated_metric)
+    actual = model.get()["trips"].select("scenario", "mode", "trip_count").sort(["scenario", "mode"])
+    assert_frame_equal(actual, reference.select(actual.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
 def test_configured_outputs_run_scenarios_and_sensitivity_together(test_data):
