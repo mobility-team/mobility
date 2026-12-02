@@ -32,6 +32,7 @@ def test_project_cache_cleanup_after_real_group_day_trips_run(tmp_path):
         script.write_text(
             f"""
 import mobility
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 
 SAMPLE_SIZE = {sample_size}
 SCENARIO_NAME = {scenario_name!r}
@@ -50,6 +51,7 @@ survey = mobility.EMPMobilitySurvey()
 population = mobility.Population(transport_zones, sample_size=SAMPLE_SIZE)
 
 population_trips = mobility.PopulationGroupDayTrips(
+    outputs={{"parameters": _test_output_declaration()}},
     population=population,
     modes=[mobility.CarMode(transport_zones)],
     activities=[
@@ -58,11 +60,7 @@ population_trips = mobility.PopulationGroupDayTrips(
         mobility.OtherActivity(population=population),
     ],
     surveys=[survey],
-    scenarios=mobility.Scenarios(
-        [
-            mobility.Scenario(name=SCENARIO_NAME),
-        ]
-    ),
+    scenarios=[mobility.Scenario(name=SCENARIO_NAME)],
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(
             n_steps=1,

@@ -18,6 +18,7 @@ from .assets.final_state_metrics import (
     TripCountByDemandGroup,
 )
 from .assets.metric import Metric, MetricLaneResult
+from .plot_request import PlotRequest
 from .assets.person_metrics import (
     DEMAND_GROUP_COLUMNS,
     RESULT_COLUMNS,
@@ -203,6 +204,8 @@ class GroupDayTripsResultMetrics:
         csp: DemandGroupSelector = None,
         modes: DemandGroupSelector = None,
         output: MetricOutput = "table",
+        show_sensitivity: bool = False,
+        per_replication: bool = False,
         scenarios: str | list[str] | tuple[str, ...] | None = None,
         width: int = 760,
         height: int = 460,
@@ -212,9 +215,22 @@ class GroupDayTripsResultMetrics:
         min_share: float | None = None,
         max_line_width: float = 8.0,
         min_line_width: float = 0.1,
-    ) -> Metric | pl.DataFrame:
-        """Declare one metric asset, or render it directly when plotting."""
+    ) -> Metric | PlotRequest:
+        """Declare a metric table or plot for later execution."""
         validate_output(output)
+        if per_replication and (reference is not None or output != "table"):
+            raise ValueError("Per-replication metrics currently require a table without a reference.")
+        separate_replications = per_replication
+        if output == "plot" and not self.results.has_multiple_iterations(steps):
+            zone_columns = self._zone_columns(by_zone)
+            if not zone_columns and by_variable is None:
+                raise ValueError('output="plot" needs `by_zone` or `by_variable`.')
+            if len(zone_columns) > 1:
+                if by_variable is not None:
+                    raise ValueError("OD flow plots do not support `by_variable` yet.")
+                if zone_columns != ["origin_zone_id", "destination_zone_id"]:
+                    raise ValueError('output="plot" with multiple zone dimensions only supports '
+                                     'by_zone=["origin_zone", "destination_zone"].')
         spec = METRIC_SPECS.get(name)
         if spec is None:
             raise ValueError(
@@ -250,25 +266,20 @@ class GroupDayTripsResultMetrics:
             "csp": csp,
             "modes": modes,
             "scenarios": scenarios,
+            "per_replication": per_replication,
         }
         with asset_resolution_context(get_current_asset_resolver()):
-            compute = lambda: self._metric(
-                name,
-                by_zone=by_zone,
-                by_variable=by_variable,
-                normalize_by=normalize_by,
-                normalize_scope=normalize_scope,
-                reference=reference,
-                reference_view=reference_view,
-                inner_zone_residents_only=inner_zone_residents_only,
-                iterations=steps,
-                home_zone_ids=home_zone_ids,
-                csp=csp,
-                modes=modes,
-                scenarios=scenarios,
-            )
-
-            def compute_iteration(iteration: int) -> pl.DataFrame:
+            def calculate(iterations) -> pl.DataFrame:
+                if per_replication:
+                    values = self._metric_by_replication(
+                        quantity=spec.quantity, quantity_column=spec.quantity_column,
+                        metric_column=self._metric_column(spec.quantity, normalize_by),
+                        group_columns=group_columns, zone_column=zone_column,
+                        normalize_by=normalize_by, normalize_scope=normalize_scope,
+                        inner_zone_residents_only=inner_zone_residents_only,
+                        iterations=iterations, home_zone_ids=home_zone_ids, csp=csp, modes=modes,
+                    )
+                    return self._filter_scenarios(values, scenarios=scenarios)
                 return self._metric(
                     name,
                     by_zone=by_zone,
@@ -278,16 +289,23 @@ class GroupDayTripsResultMetrics:
                     reference=reference,
                     reference_view=reference_view,
                     inner_zone_residents_only=inner_zone_residents_only,
-                    iterations="last" if self.results.uses_last_iteration(steps) else iteration,
+                    iterations=iterations,
                     home_zone_ids=home_zone_ids,
                     csp=csp,
                     modes=modes,
                     scenarios=scenarios,
                 )
 
+            compute = lambda: calculate(steps)
+
+            def compute_iteration(iteration: int) -> pl.DataFrame:
+                return calculate("last" if self.results.uses_last_iteration(steps) else iteration)
+
             group_columns = self._zone_columns(by_zone)
             if by_variable is not None:
                 group_columns.append(self._variable_column(by_variable))
+            zone_columns = self._zone_columns(by_zone)
+            zone_column = zone_columns[0] if len(zone_columns) == 1 else None
             needs_demand_groups = (
                 normalize_by == "person_count"
                 or inner_zone_residents_only
@@ -401,6 +419,8 @@ class GroupDayTripsResultMetrics:
                             )
                             .select(SCOPE_COLUMNS + group_columns + [metric_column])
                         )
+                    if separate_replications:
+                        return self._filter_scenarios(per_replication, scenarios=scenarios)
                     values = (
                         per_replication.group_by(output_columns)
                         .agg(pl.col(metric_column).mean(),
@@ -439,8 +459,8 @@ class GroupDayTripsResultMetrics:
                 metric.compute_lane = compute_lane
                 metric.finish_lanes = finish_lanes
             if output == "plot":
-                return self._plot_metric_table(
-                    metric.get(),
+                return PlotRequest(metric, lambda values: self._plot_metric_table(
+                    values,
                     name=name,
                     by_zone=by_zone,
                     by_variable=by_variable,
@@ -449,6 +469,7 @@ class GroupDayTripsResultMetrics:
                     reference=reference,
                     reference_view=reference_view,
                     scenarios=scenarios,
+                    show_sensitivity=show_sensitivity,
                     width=width,
                     height=height,
                     labels=labels,
@@ -457,7 +478,7 @@ class GroupDayTripsResultMetrics:
                     min_share=min_share,
                     max_line_width=max_line_width,
                     min_line_width=min_line_width,
-                )
+                ))
             return metric
 
     def _plot_metric_table(
@@ -472,6 +493,7 @@ class GroupDayTripsResultMetrics:
         reference: MetricReference,
         reference_view: ReferenceView,
         scenarios: str | list[str] | tuple[str, ...] | None,
+        show_sensitivity: bool,
         width: int,
         height: int,
         labels: bool,
@@ -482,6 +504,10 @@ class GroupDayTripsResultMetrics:
         min_line_width: float,
     ):
         """Render a computed metric table without retaining run state."""
+        values, scenario_titles = self._plot_sensitivity_scope(values, show_sensitivity)
+        # The metric already selected scenarios before plot labels were made.
+        if show_sensitivity:
+            scenarios = None
         spec = METRIC_SPECS[name]
         metric_column = self._metric_column(spec.quantity, normalize_by)
         zone_columns = self._zone_columns(by_zone)
@@ -510,7 +536,7 @@ class GroupDayTripsResultMetrics:
                 dimension_columns=group_columns + (
                     ["series"] if "series" in values.columns else []
                 ),
-                scenario_titles=self.results.scenario_titles,
+                scenario_titles=scenario_titles,
                 width=width,
                 height=height,
             )
@@ -531,7 +557,7 @@ class GroupDayTripsResultMetrics:
                 origin_column="origin_zone_id",
                 destination_column="destination_zone_id",
                 title=plot_title,
-                scenario_titles=self.results.scenario_titles,
+                scenario_titles=scenario_titles,
                 width=width,
                 height=height,
                 labels=labels,
@@ -549,7 +575,7 @@ class GroupDayTripsResultMetrics:
                 zone_column=zone_column,
                 variable_column=variable_column,
                 title=plot_title,
-                scenario_titles=self.results.scenario_titles,
+                scenario_titles=scenario_titles,
                 diverging_center=0.0 if plot_metric_column == "gap" else None,
                 width=width,
                 height=height,
@@ -562,7 +588,7 @@ class GroupDayTripsResultMetrics:
                 metric=plot_metric_column,
                 zone_column=zone_column,
                 title=plot_title,
-                scenario_titles=self.results.scenario_titles,
+                scenario_titles=scenario_titles,
                 diverging_center=0.0 if plot_metric_column == "gap" else None,
                 width=width,
                 height=height,
@@ -575,10 +601,57 @@ class GroupDayTripsResultMetrics:
             yaxis_title=plot_metric_column.replace("_", " "),
             title=plot_title,
             scenarios=None if reference_kind != "none" else scenarios,
-            scenario_titles=self.results.scenario_titles,
+            scenario_titles=scenario_titles,
             width=width,
             height=height,
         )
+
+    def _plot_sensitivity_scope(self, values: pl.DataFrame, show_sensitivity: bool):
+        """Give each plotted scenario and sensitivity case its own series."""
+        titles = self.results.scenario_titles
+        if "sensitivity_case" not in values.columns:
+            return values, titles
+        if not show_sensitivity:
+            return values.filter(pl.col("sensitivity_case") == "base"), titles
+
+        cases = {"base": "base"}
+        for case in self.results.sensitivity_cases:
+            if case is not None:
+                parameter = case.parameter_label or case.parameter_name or case.case_id
+                variation = case.variation_label or case.case_id
+                cases[case.case_id] = f"{parameter} {variation}"
+
+        pairs = values.select("scenario", "sensitivity_case").unique(maintain_order=True)
+        mappings = []
+        for scenario, case_id in pairs.iter_rows():
+            # A length prefix prevents a scenario or case name from colliding.
+            key = f"{len(scenario)}:{scenario}{case_id}"
+            label = f"{titles.get(scenario, scenario)} · {cases.get(case_id, case_id)}"
+            mappings.append((scenario, case_id, key, label))
+        counts = {}
+        for _, _, _, label in mappings:
+            counts[label] = counts.get(label, 0) + 1
+        plot_titles = {
+            key: label if counts[label] == 1 else f"{label} ({scenario}, {case_id})"
+            for scenario, case_id, key, label in mappings
+        }
+        if not mappings:
+            return values, plot_titles
+        scope = pl.DataFrame(
+            [(scenario, case_id, key) for scenario, case_id, key, _ in mappings],
+            schema=["scenario", "sensitivity_case", "_plot_series"],
+            orient="row",
+        )
+        return (
+            values.join(scope, on=["scenario", "sensitivity_case"], how="left")
+            .drop("scenario").rename({"_plot_series": "scenario"}),
+            plot_titles,
+        )
+
+    def _render_scoped_plot(self, values, show_sensitivity, renderer):
+        """Apply the same case selection to every type of plot."""
+        values, titles = self._plot_sensitivity_scope(values, show_sensitivity)
+        return renderer(values, titles)
 
     def _metric(
         self,
@@ -681,19 +754,19 @@ class GroupDayTripsResultMetrics:
                 f"or time_bin. Received by_variable={by_variable!r}."
             )
 
-    def trip_count(self, **kwargs) -> Metric | pl.DataFrame:
+    def trip_count(self, **kwargs) -> Metric | PlotRequest:
         """Return trip counts, optionally split and normalized."""
         return self.metric("trip_count", **kwargs)
 
-    def travel_distance(self, **kwargs) -> Metric | pl.DataFrame:
+    def travel_distance(self, **kwargs) -> Metric | PlotRequest:
         """Return travelled distance, optionally split and normalized."""
         return self.metric("travel_distance", **kwargs)
 
-    def travel_time(self, **kwargs) -> Metric | pl.DataFrame:
+    def travel_time(self, **kwargs) -> Metric | PlotRequest:
         """Return travelled time, optionally split and normalized."""
         return self.metric("travel_time", **kwargs)
 
-    def cost(self, **kwargs) -> Metric | pl.DataFrame:
+    def cost(self, **kwargs) -> Metric | PlotRequest:
         """Return travelled cost, optionally split and normalized."""
         return self.metric("cost", **kwargs)
 
@@ -705,7 +778,7 @@ class GroupDayTripsResultMetrics:
         """Declare a transient OD-by-mode travel-cost table."""
         return self._table("costs", iterations=steps)
 
-    def ghg_emissions(self, **kwargs) -> Metric | pl.DataFrame:
+    def ghg_emissions(self, **kwargs) -> Metric | PlotRequest:
         """Return greenhouse gas emissions, optionally split and normalized."""
         return self.metric("ghg_emissions", **kwargs)
 
@@ -836,10 +909,11 @@ class GroupDayTripsResultMetrics:
         steps: IterationSelector = "last",
         bin_width_minutes: int = 15,
         output: MetricOutput = "table",
+        show_sensitivity: bool = False,
         width: int = 900,
         height: int = 520,
-    ) -> Metric | pl.DataFrame:
-        """Declare activity duration distributions or render them as a plot."""
+    ) -> Metric | PlotRequest:
+        """Declare activity duration distributions as a table or plot."""
         validate_output(output)
         reference_kind = self._reference_kind(reference)
         if reference_kind == "scenario":
@@ -859,6 +933,7 @@ class GroupDayTripsResultMetrics:
             day_type=self.results.day_type,
             iterations=self.results.selected_iterations(steps),
             replications=self.results.replications,
+            sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
             bin_width_minutes=bin_width_minutes,
         )
 
@@ -877,6 +952,7 @@ class GroupDayTripsResultMetrics:
                 day_type=self.results.day_type,
                 iterations=[iteration],
                 replications=self.results.replications,
+                sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
                 bin_width_minutes=bin_width_minutes,
             )
             return iteration_calculation.get()
@@ -904,6 +980,7 @@ class GroupDayTripsResultMetrics:
                 scenarios=list(dict.fromkeys(context.scenario for context in contexts)),
                 day_type=self.results.day_type, iterations=[iteration],
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
+                sensitivity_cases=list(dict.fromkeys(context.sensitivity_case_id for context in contexts)),
                 bin_width_minutes=bin_width_minutes,
             )
             values = lane_calculation.iteration_by_replication(
@@ -916,12 +993,12 @@ class GroupDayTripsResultMetrics:
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
         if output == "plot":
-            return plot_activity_duration_distribution(
-                metric.get(),
-                scenario_titles=self.results.scenario_titles,
-                width=width,
-                height=height,
-            )
+            return PlotRequest(metric, lambda values: self._render_scoped_plot(
+                values, show_sensitivity,
+                lambda scoped, titles: plot_activity_duration_distribution(
+                    scoped, scenario_titles=titles, width=width, height=height,
+                ),
+            ))
         return metric
 
     def activity_time_series(
@@ -931,10 +1008,11 @@ class GroupDayTripsResultMetrics:
         steps: IterationSelector = "last",
         interval_minutes: int = 15,
         output: MetricOutput = "table",
+        show_sensitivity: bool = False,
         width: int = 980,
         height: int = 560,
-    ) -> Metric | pl.DataFrame:
-        """Declare average activity occupancy or render it as a plot."""
+    ) -> Metric | PlotRequest:
+        """Declare average activity occupancy as a table or plot."""
         validate_output(output)
         reference_kind = self._reference_kind(reference)
         if reference_kind == "scenario":
@@ -956,6 +1034,7 @@ class GroupDayTripsResultMetrics:
             day_type=self.results.day_type,
             iterations=self.results.selected_iterations(steps),
             replications=self.results.replications,
+            sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
             interval_minutes=interval_minutes,
         )
 
@@ -978,6 +1057,7 @@ class GroupDayTripsResultMetrics:
                 day_type=self.results.day_type,
                 iterations=[iteration],
                 replications=self.results.replications,
+                sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
                 interval_minutes=interval_minutes,
             )
             return iteration_calculation.get()
@@ -1005,6 +1085,7 @@ class GroupDayTripsResultMetrics:
                 scenarios=list(dict.fromkeys(context.scenario for context in contexts)),
                 day_type=self.results.day_type, iterations=[iteration],
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
+                sensitivity_cases=list(dict.fromkeys(context.sensitivity_case_id for context in contexts)),
                 interval_minutes=interval_minutes,
             )
             values = lane_calculation.series_by_replication(
@@ -1019,12 +1100,12 @@ class GroupDayTripsResultMetrics:
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
         if output == "plot":
-            return plot_activity_time_series(
-                metric.get(),
-                scenario_titles=self.results.scenario_titles,
-                width=width,
-                height=height,
-            )
+            return PlotRequest(metric, lambda values: self._render_scoped_plot(
+                values, show_sensitivity,
+                lambda scoped, titles: plot_activity_time_series(
+                    scoped, scenario_titles=titles, width=width, height=height,
+                ),
+            ))
         return metric
 
     def opportunity_occupation(
@@ -1034,12 +1115,13 @@ class GroupDayTripsResultMetrics:
         inner_zone_residents_only: bool = True,
         steps: IterationSelector = "last",
         output: MetricOutput = "table",
+        show_sensitivity: bool = False,
         scenarios: str | list[str] | tuple[str, ...] | None = None,
         width: int = 760,
         height: int = 460,
         labels: bool = True,
-    ) -> Metric | pl.DataFrame:
-        """Declare opportunity occupation or render it as a plot."""
+    ) -> Metric | PlotRequest:
+        """Declare opportunity occupation as a table or plot."""
         validate_output(output)
         opportunities = self._table("opportunities")
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
@@ -1095,31 +1177,36 @@ class GroupDayTripsResultMetrics:
         metric.compute_lane = compute_lane
         metric.finish_lanes = finish_lanes
         if output == "plot":
-            values = metric.get()
             if activity is not None:
-                return plot_metric_by_zone(
+                return PlotRequest(metric, lambda values: self._render_scoped_plot(
+                    values, show_sensitivity,
+                    lambda scoped, titles: plot_metric_by_zone(
+                        self._maps(),
+                        scoped,
+                        metric="opportunity_occupation",
+                        zone_column="transport_zone_id",
+                        title=f"Opportunity occupation for {activity}",
+                        scenario_titles=titles,
+                        width=width,
+                        height=height,
+                        labels=labels,
+                    ),
+                ))
+            return PlotRequest(metric, lambda values: self._render_scoped_plot(
+                values, show_sensitivity,
+                lambda scoped, titles: plot_metric_grid_by_zone(
                     self._maps(),
-                    values,
+                    scoped,
                     metric="opportunity_occupation",
                     zone_column="transport_zone_id",
-                    title=f"Opportunity occupation for {activity}",
-                    scenario_titles=self.results.scenario_titles,
+                    variable_column="activity",
+                    title="Opportunity occupation by destination zone and activity",
+                    scenario_titles=titles,
                     width=width,
                     height=height,
                     labels=labels,
-                )
-            return plot_metric_grid_by_zone(
-                self._maps(),
-                values,
-                metric="opportunity_occupation",
-                zone_column="transport_zone_id",
-                variable_column="activity",
-                title="Opportunity occupation by destination zone and activity",
-                scenario_titles=self.results.scenario_titles,
-                width=width,
-                height=height,
-                labels=labels,
-            )
+                ),
+            ))
         return metric
 
     def _metric_values(

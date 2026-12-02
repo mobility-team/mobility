@@ -1,4 +1,5 @@
 import mobility
+from mobility.group_day_trips import outputs
 
 # This file is not the actual quickstart. It is used by our CI system to ensure that the quickstart always work!
 
@@ -28,6 +29,13 @@ def run_quickstart_ci():
             mobility.OtherActivity(population=population),
         ],
         surveys=[survey],
+        outputs={
+            "trip_count_by_mode": outputs.trip_count(by_variable="mode"),
+            "plan_steps": outputs.plan_steps(),
+            "od_flow_plot": outputs.trip_count(
+                by_zone=["origin_zone", "destination_zone"], output="plot",
+            ),
+        },
         parameters=mobility.GroupDayTripsParameters(
             run=mobility.GroupDayTripsRunParameters(n_steps=1),
             mode_sequences=mobility.GroupDayTripsModeSequenceParameters(
@@ -36,27 +44,13 @@ def run_quickstart_ci():
         ),
     )
 
-    # You can get weekday plan steps to inspect them
-    weekday_run = population_trips.run("weekday")
-    weekday_plan_steps = weekday_run.table("plan_steps")
-
-    # Use population_trips.results(...) as the main entry point for indicators.
-    weekday_results = population_trips.results("weekday")
-    trip_count_by_mode = weekday_results.metrics.trip_count(
-        by_variable="mode",
-        steps="last",
-        output="table",
-    ).get()
-    
-    # CI does not create plots, but the user quickstart plots OD flows with
-    # weekday_results.metrics.trip_count(by_zone=["origin_zone", "destination_zone"]).
-
-    # You can get a report of the parameters used in the model
-    parameters_report = weekday_run.parameters_dataframe()
+    # Calculate all requested outputs together.
+    results = population_trips.get()
 
     return {
-        "weekday_plan_steps": weekday_plan_steps,
-        "trip_count_by_mode": trip_count_by_mode,
+        "weekday_plan_steps": results["plan_steps"].collect(),
+        "trip_count_by_mode": results["trip_count_by_mode"],
+        "od_flow_plot": results["od_flow_plot"],
     }
 
 

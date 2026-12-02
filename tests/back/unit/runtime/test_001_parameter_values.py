@@ -1,11 +1,19 @@
 import pytest
+from types import SimpleNamespace
 
 from mobility.runtime.parameter_values import (
     ParameterValue,
     SensitivityCase,
     SensitivityValue,
+    bind_sensitivity_names,
     resolve_parameter_values,
 )
+from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.transport.costs.parameters.generalized_cost_parameters import GeneralizedCostParameters
+from mobility.transport.costs.path.path_generalized_cost import PathGeneralizedCost
+from mobility.activities.home import HomeActivity
+from mobility.trips.group_day_trips.core.group_day_trips import PopulationGroupDayTrips
 from mobility.runtime.population_segments import (
     PopulationSegment,
     resolve_population_segment_values,
@@ -103,6 +111,86 @@ def test_sensitivity_value_applies_matching_relative_case():
     case = value.cases()[1]
 
     assert resolve_parameter_values(value, sensitivity_case=case) == pytest.approx(3.6)
+
+
+def test_unnamed_sensitivity_uses_its_mode_parameter_path():
+    sensitivity = SensitivityValue.relative(3.0, changes=[-0.2, 0.2])
+    params = GeneralizedCostParameters(cost_constant=sensitivity)
+    cost = PathGeneralizedCost(InMemoryAsset({}), params, mode_name="car")
+    bound = cost.inputs["parameters"].cost_constant
+
+    assert sensitivity.name is None
+    assert bound.name == "car.generalized_cost.cost_constant"
+    assert bound.cases()[0].parameter_label == "Car · cost constant"
+    assert bound.cases()[0].variation_label == "-20%"
+    resolved = cost.for_iteration(1, travel_costs=cost.inputs["travel_costs"], sensitivity_case=bound.cases()[0])
+    assert resolved.inputs["parameters"].cost_constant == pytest.approx(2.4)
+
+
+def test_scenario_specific_values_share_the_same_logical_parameter_name():
+    value = ParameterValue.by_scenario(
+        default=SensitivityValue.relative(3.0, [-0.2]),
+        project=SensitivityValue.relative(4.0, [-0.2]),
+    )
+    bound = bind_sensitivity_names(value, "car.generalized_cost.cost_constant")
+    default = bound.values_by_scenario["default"][1]
+    project = bound.values_by_scenario["project"][1]
+    assert default.name == project.name == "car.generalized_cost.cost_constant"
+    assert resolve_parameter_values(bound, scenario="project", sensitivity_case=default.cases()[0]) == pytest.approx(3.2)
+
+
+def test_unnamed_sensitivity_in_sequence_needs_an_explicit_name():
+    with pytest.raises(ValueError, match="in a sequence"):
+        bind_sensitivity_names([SensitivityValue.relative(1.0, [0.2])], "mode.parameters")
+
+
+def test_reused_unnamed_sensitivity_requires_a_linking_name():
+    value = SensitivityValue.relative(1.0, [0.2])
+    parameters = GeneralizedCostParameters(cost_constant=value, cost_of_distance=value)
+    with pytest.raises(ValueError, match="same unnamed sensitivity"):
+        bind_sensitivity_names(parameters, "car.generalized_cost")
+
+
+def test_unnamed_sensitivity_reused_in_two_owners_requires_a_name():
+    value = SensitivityValue.relative(1.0, [0.2])
+    first = bind_sensitivity_names(value, "car.generalized_cost.cost_constant")
+    second = bind_sensitivity_names(value, "walk.generalized_cost.cost_constant")
+    setup = SimpleNamespace(modes=[first, second], activities=[], parameters={})
+    with pytest.raises(ValueError, match="same unnamed sensitivity"):
+        PopulationGroupDayTrips._collect_sensitivity_cases(setup)
+
+
+def test_automatic_sensitivity_identity_does_not_depend_on_python_object_identity():
+    first = bind_sensitivity_names(SensitivityValue.relative(1.0, [0.2]), "car.cost")
+    second = bind_sensitivity_names(SensitivityValue.relative(1.0, [0.2]), "car.cost")
+    assert first._unnamed_source is not second._unnamed_source
+    assert hash_inputs({"value": first}) == hash_inputs({"value": second})
+
+
+def test_home_stay_value_and_its_legacy_alias_share_one_sensitivity():
+    home = HomeActivity(value_of_time_stay_home=SensitivityValue.relative(2.0, [0.2]))
+    parameters = home.inputs["parameters"]
+    sensitivity = parameters.value_of_time_stay_home
+    assert sensitivity.name == "activity.home.value_of_time_stay_home"
+    assert parameters.value_of_time_v2.name == sensitivity.name
+    resolved = home.get_parameters_for_iteration(1, sensitivity_case=sensitivity.cases()[0])
+    assert resolved.value_of_time_stay_home == pytest.approx(2.4)
+    assert resolved.value_of_time_v2 == pytest.approx(2.4)
+
+
+def test_sensitivity_display_labels_do_not_change_asset_identity():
+    first = SensitivityValue.relative(3.0, [-0.2], name="car.cost", label="Car", labels=["Low"])
+    second = SensitivityValue.relative(3.0, [-0.2], name="car.cost", label="Driving", labels=["Reduced"])
+    changed = SensitivityValue.relative(3.0, [-0.3], name="car.cost", label="Car")
+    first_params = GeneralizedCostParameters(cost_constant=first)
+    second_params = GeneralizedCostParameters(cost_constant=second)
+    assert hash_inputs({"parameters": first_params}) == hash_inputs({"parameters": second_params})
+    assert hash_inputs({"parameter": ParameterValue.by_scenario(default=first)}) == hash_inputs(
+        {"parameter": ParameterValue.by_scenario(default=second)}
+    )
+    assert hash_inputs({"case": first.cases()[0]}) == hash_inputs({"case": second.cases()[0]})
+    assert hash_inputs({"parameters": first_params}) != hash_inputs({"parameters": GeneralizedCostParameters(cost_constant=changed)})
+    assert first.model_dump()["label"] == "Car"
 
 
 def test_sensitivity_value_ignores_non_matching_case():

@@ -8,13 +8,14 @@ from mobility.runtime.assets.resolver import (
     asset_resolution_context,
 )
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO, SensitivityCase
-from mobility.runtime.scenarios import Scenarios
+from mobility.runtime.scenarios import Scenario
 from mobility.runtime.temporary import managed_temporary_disk_usage, temporary_disk_limit
 from mobility.trips.group_day_trips.core.coordinated_run_result import current_coordinated_result
 
 from .assets.metric import Metric
 from .assets.scoped_tables import ScopedRunTable
-from .diagnostics import GroupDayTripsResultDiagnostics
+from .plot_request import PlotRequest
+from .result_table import ResultTable
 from .simulation_runner import SimulationRunner
 from .metrics import GroupDayTripsResultMetrics
 from .tables import GroupDayTripsResultTables
@@ -34,20 +35,21 @@ class ResultRun:
     replication: int
 
 
-class GroupDayTripsResults:
-    """Analysis entry point for one or more scenarios, one day type, and one or more runs."""
+class _GroupDayTripsScope:
+    """Internal planning scope for a fixed set of simulation members."""
 
     def __init__(
         self,
         *,
         run: Callable,
         day_type: str,
-        scenarios: str | list[str] | tuple[str, ...] | None,
+        scenarios: str | list[str] | tuple[str, ...] | list[Scenario] | None,
         n_replications: int,
-        scenario_manifest: Scenarios | None = None,
+        scenario_definitions: dict[str, Scenario] | None = None,
         sensitivity_cases: list[SensitivityCase | None] | None = None,
         replication: int | None = None,
         replications: list[int] | range | None = None,
+        legacy_views: bool = True,
     ) -> None:
         """Store the selected result scope and expose analysis namespaces."""
         if replication is not None and replications is not None:
@@ -55,10 +57,15 @@ class GroupDayTripsResults:
 
         self._run = run
         self.day_type = str(day_type)
-        self.scenarios = self._validate_scenarios(scenarios)
-        self.scenario_manifest = scenario_manifest
-        if self.scenario_manifest is not None:
-            self.scenario_manifest.validate_requested(self.scenarios)
+        if isinstance(scenarios, list) and scenarios and all(isinstance(item, Scenario) for item in scenarios):
+            scenario_definitions = {scenario.name: scenario for scenario in scenarios}
+            scenarios = [scenario.name for scenario in scenarios if scenario.enabled]
+        self.scenarios = self._validate_selected_scenarios(scenarios)
+        self.scenario_definitions = scenario_definitions
+        if scenario_definitions is not None:
+            missing = sorted(set(self.scenarios) - set(scenario_definitions))
+            if missing:
+                raise ValueError(f"Missing scenarios: {missing}.")
         self.n_replications = int(n_replications)
         self.sensitivity_cases = (
             [None]
@@ -73,39 +80,53 @@ class GroupDayTripsResults:
         )
         self._run_contexts: list[ResultRun] | None = None
 
-        self.tables = GroupDayTripsResultTables(self)
-        self.metrics = GroupDayTripsResultMetrics(self)
-        self.diagnostics = GroupDayTripsResultDiagnostics(self)
+        self._table_builder = GroupDayTripsResultTables(self)
+        self._metric_builder = GroupDayTripsResultMetrics(self)
+        if legacy_views:
+            self.tables = self._table_builder
+            self.metrics = self._metric_builder
+            # Step diagnostics and raw tables already use the same request path.
+            self.diagnostics = self.tables
 
-    def get_all(self, **requests: Metric | ScopedRunTable) -> dict[str, Any]:
-        """Resolve named metric and table requests together."""
+    def _execute_requests(self, **requests: Metric | ScopedRunTable | PlotRequest) -> dict[str, Any]:
+        """Resolve named metrics, tables and plots together."""
         if not requests:
             return {}
 
         self._validate_requests(requests)
+        planned = {name: request.metric if isinstance(request, PlotRequest) else request
+                   for name, request in requests.items()}
 
         # A result batch owns its transient execution; it must not release
         # unrelated values held by a surrounding asset-resolution context.
         with asset_resolution_context() as resolver:
             try:
                 values_by_request = SimulationRunner(
-                    requests=list(requests.values()),
+                    requests=list(planned.values()),
                     resolver=resolver,
                 ).execute()
             finally:
                 resolver.release_transient_values()
 
-        return {
-            name: values_by_request[asset_graph_key(request)]
-            for name, request in requests.items()
-        }
+        try:
+            return {
+                name: (request.render(values_by_request[asset_graph_key(planned[name])])
+                       if isinstance(request, PlotRequest)
+                       else values_by_request[asset_graph_key(planned[name])])
+                for name, request in requests.items()
+            }
+        except Exception:
+            for value in values_by_request.values():
+                if isinstance(value, ResultTable):
+                    value.close()
+            raise
 
-    def _validate_requests(self, requests: dict[str, Metric | ScopedRunTable]) -> None:
+    def _validate_requests(self, requests: dict[str, Metric | ScopedRunTable | PlotRequest]) -> None:
         """Check that all named requests belong to this result scope."""
         for name, request in requests.items():
-            if not isinstance(request, (Metric, ScopedRunTable)):
+            if not isinstance(request, (Metric, ScopedRunTable, PlotRequest)):
                 raise TypeError(
-                    f"Request {name!r} should be a Metric or ScopedRunTable, "
+                    f"Request {name!r} should be a metric, table or plot request, "
                     f"received {request.__class__.__name__}."
                 )
             if request.results is not self:
@@ -114,9 +135,12 @@ class GroupDayTripsResults:
                     "GroupDayTripsResults object."
                 )
 
-    def explain(self, **requests: Metric | ScopedRunTable) -> dict[str, Any]:
+    def explain(self, **requests: Metric | ScopedRunTable | PlotRequest) -> dict[str, Any]:
         """Describe requested work and check existing files without running it."""
         self._validate_requests(requests)
+        plot_names = {name for name, request in requests.items() if isinstance(request, PlotRequest)}
+        requests = {name: request.metric if isinstance(request, PlotRequest) else request
+                    for name, request in requests.items()}
         SimulationRunner.validate_external_inputs(context.run for context in self.run_contexts)
         lanes = {}
         for context in self.run_contexts:
@@ -149,7 +173,7 @@ class GroupDayTripsResults:
             )
             cached = is_metric and all(not asset.is_update_needed() for asset in graph.nodes)
             outputs[name] = {
-                "type": "metric" if is_metric else "table",
+                "type": "plot" if name in plot_names else "metric" if is_metric else "table",
                 "name": request.inputs["name"] if is_metric else request.table_name,
                 "steps": list(request.selected_iterations),
                 "columns": None if is_metric or request.columns is None else list(request.columns),
@@ -161,6 +185,14 @@ class GroupDayTripsResults:
                 }),
                 "storage": "metric cache" if is_metric else "temporary files owned by the result",
             }
+            if name in plot_names:
+                outputs[name]["rendering"] = "after metric resolution"
+            if is_metric:
+                outputs[name]["shared_with"] = [
+                    other_name for other_name, other in requests.items()
+                    if other_name != name and isinstance(other, Metric)
+                    and asset_graph_key(other) == asset_graph_key(request)
+                ]
         needs_run = any(item["cache"] != "valid" for item in outputs.values())
         needs_simulation = any(
             outputs[name]["cache"] != "valid"
@@ -302,10 +334,10 @@ class GroupDayTripsResults:
     @property
     def scenario_titles(self) -> dict[str, str]:
         """Return display titles for selected scenarios."""
-        if self.scenario_manifest is None:
+        if self.scenario_definitions is None:
             return {}
         return {
-            scenario: self.scenario_manifest.get(scenario).display_title
+            scenario: self.scenario_definitions[scenario].display_title
             for scenario in self.scenarios
         }
 
@@ -376,7 +408,7 @@ class GroupDayTripsResults:
             raise ValueError("GroupDayTripsResults needs at least one replication.")
         return selected_replications
 
-    def _validate_scenarios(
+    def _validate_selected_scenarios(
         self,
         scenarios: str | list[str] | tuple[str, ...] | None,
     ) -> list[str]:
@@ -469,3 +501,10 @@ class GroupDayTripsResults:
                 f"Received {unavailable}."
             )
         return selected_iterations
+
+
+class GroupDayTripsResults(_GroupDayTripsScope):
+    """Legacy result view used by direct-run analyses during migration."""
+
+    def get_all(self, **requests):
+        return self._execute_requests(**requests)

@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import os
 import pathlib
 
@@ -157,10 +159,11 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, gtfs_sou
     feed = _build_gtfs_zip(zones, output_name="restart-test-line.zip", segment_travel_time=300.0)
     population = mobility.Population(zones, sample_size=test_data["population_sample_size"])
     setup = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=population,
         modes=_build_modes(zones, [feed], gtfs_sources_folder, congestion=True),
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=population)],
-        surveys=[EMPMobilitySurvey()], scenarios=mobility.Scenarios([mobility.Scenario(name="project")]),
+        surveys=[EMPMobilitySurvey()], scenarios=[mobility.Scenario(name="default"), mobility.Scenario(name="project")],
         parameters=GroupDayTripsParameters(
             run=GroupDayTripsRunParameters(n_steps=2, n_steps_per_cost_update=1),
             outputs=GroupDayTripsOutputParameters(checkpoint_each_step=True),
@@ -250,6 +253,7 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     )
 
     static = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=_build_modes(
             transport_zones,
@@ -271,6 +275,7 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     )
 
     dynamic = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=_build_modes(
             transport_zones,

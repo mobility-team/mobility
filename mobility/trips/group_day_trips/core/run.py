@@ -159,7 +159,7 @@ class Run:
         run_context_inputs = {
             # Stay-home utility uses the full 24 hours, including when scoring
             # candidates through the shared-section path.
-            "version": 62 if parameters.destination_sequences.sampling_method == "utility" else 57,
+            "version": 63 if parameters.destination_sequences.sampling_method == "utility" else 58,
             "population": population,
             "activities": activities,
             "modes": modes,
@@ -198,7 +198,7 @@ class Run:
             # Other cohort members can change this run's shared candidates.
             "cohort_state_identity": cohort_state_identity,
             # Compact candidate checkpoints use a different set of files.
-            "checkpoint_version": 38 if parameters.destination_sequences.sampling_method == "utility" else 33,
+            "checkpoint_version": 39 if parameters.destination_sequences.sampling_method == "utility" else 34,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
         self.run_context = SimpleNamespace(

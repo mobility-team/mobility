@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import pytest
 import polars as pl
 
@@ -60,6 +62,7 @@ def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, gtf
         return [car_mode, walk_mode, bicycle_mode, public_transport_mode]
 
     static = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=build_modes(),
         activities=[
@@ -90,6 +93,7 @@ def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, gtf
     )
 
     dynamic = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=build_modes(),
         activities=[

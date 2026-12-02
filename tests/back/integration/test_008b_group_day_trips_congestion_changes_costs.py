@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import pytest
 import polars as pl
 
@@ -59,6 +61,7 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
     )
 
     baseline = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=[
             baseline_car_mode,
@@ -116,6 +119,7 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
     )
 
     congested = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=[
             congested_car_mode,

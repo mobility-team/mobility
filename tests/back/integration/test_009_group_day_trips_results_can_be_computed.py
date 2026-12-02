@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import pytest
 
 import mobility
@@ -32,6 +34,7 @@ def test_009_group_day_trips_results_can_be_computed(test_data):
     )
 
     pop_trips = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],

@@ -4,6 +4,7 @@ import pandas as pd
 
 from mobility.transport.costs.od_flows_asset import VehicleODFlowsAsset
 from mobility.transport.costs.generalized_cost import GeneralizedCost
+from mobility.runtime.parameter_values import bind_sensitivity_names
 
 class PublicTransportGeneralizedCost(GeneralizedCost):
     
@@ -17,6 +18,8 @@ class PublicTransportGeneralizedCost(GeneralizedCost):
             last_parameters
         ):
         
+        mode_name = f"{first_leg_mode_name}/public_transport/{last_leg_mode_name}"
+        mid_parameters = bind_sensitivity_names(mid_parameters, f"{mode_name}.generalized_cost")
         inputs = {
             "travel_costs": travel_costs,
             "start_parameters": start_parameters,

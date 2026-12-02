@@ -13,14 +13,18 @@ import pytest
 from shapely.geometry import Polygon
 
 from mobility.reports import TransportZoneMaps
-from mobility.runtime import Scenario, Scenarios
+from mobility.runtime import Scenario
 from mobility.runtime.parameter_values import SensitivityCase, SensitivityValue
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.transport.costs.parameters.generalized_cost_parameters import GeneralizedCostParameters
+from mobility.transport.costs.path.path_generalized_cost import PathGeneralizedCost
 from mobility.runtime.assets.resolver import AssetResolver
 from mobility.surveys.mobility_survey import MobilitySurveyParameters
 from mobility.trips.group_day_trips.core.group_day_trips import PopulationGroupDayTrips
+from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters
+import mobility.trips.group_day_trips.core.group_day_trips as group_day_trips
 from mobility.trips.group_day_trips.results import GroupDayTripsResults
 from mobility.trips.group_day_trips.results.metrics import GroupDayTripsResultMetrics
 from mobility.trips.group_day_trips.results.assets.metric import Metric
@@ -32,6 +36,7 @@ from mobility.trips.group_day_trips.results.plots import (
     plot_metric_by_zone,
     plot_metric_grid_by_zone,
 )
+from mobility.group_day_trips import outputs as day_trip_outputs
 
 
 class _FakeRun(FileAsset):
@@ -357,12 +362,10 @@ def _titled_results(tmp_path: Path):
         day_type="weekday",
         scenarios=["default", "test"],
         n_replications=2,
-        scenario_manifest=Scenarios(
-            [
-                Scenario(name="default", title="Reference"),
-                Scenario(name="test", title="Project test"),
-            ]
-        ),
+        scenario_definitions={
+            "default": Scenario(name="default", title="Reference"),
+            "test": Scenario(name="test", title="Project test"),
+        },
     )
 
 
@@ -420,6 +423,26 @@ def test_metric_shares_are_averaged_after_normalizing_each_seed(tmp_path):
     assert car["travel_distance_share_std"] == pytest.approx(abs(20 / 25 - 40 / 47) / 2**0.5)
 
 
+def test_metric_can_return_each_replication_for_paired_comparisons(tmp_path):
+    results = _results(tmp_path)
+    values = results.get_all(
+        individual=results.metrics.travel_distance(by_variable="mode", per_replication=True),
+        average=results.metrics.travel_distance(by_variable="mode"),
+    )
+    car = values["individual"].filter(pl.col("mode") == "car").sort("replication")
+    assert car["replication"].to_list() == [0, 1]
+    assert car["travel_distance"].to_list() == pytest.approx([20.0, 40.0])
+    assert values["average"].filter(pl.col("mode") == "car")["travel_distance"].item() == pytest.approx(30.0)
+
+
+def test_per_replication_metric_rejects_reference_and_plot(tmp_path):
+    results = _results(tmp_path)
+    with pytest.raises(ValueError, match="Per-replication"):
+        results.metrics.trip_count(by_variable="mode", per_replication=True, reference="external")
+    with pytest.raises(ValueError, match="Per-replication"):
+        results.metrics.trip_count(by_variable="mode", per_replication=True, output="plot")
+
+
 @pytest.fixture(autouse=True)
 def _project_data_folder(tmp_path, monkeypatch):
     """Point result assets at each test's temporary folder."""
@@ -438,19 +461,11 @@ def _record_metric_plot(monkeypatch, name: str) -> list[dict]:
     return calls
 
 
-def test_population_group_day_trips_results_selects_all_replications(tmp_path, monkeypatch):
-    """Check that the top-level results method selects every configured seed."""
-    wrapper = PopulationGroupDayTrips.__new__(PopulationGroupDayTrips)
-    wrapper.parameters = SimpleNamespace(run=SimpleNamespace(n_replications=2))
-    wrapper.scenarios = Scenarios()
-    wrapper.run = _run_factory(tmp_path)
-    wrapper.modes = []
-    wrapper.activities = []
-    wrapper._experiments = []
-
-    results = wrapper.results("weekday")
-
-    assert isinstance(results, GroupDayTripsResults)
+def test_results_scope_selects_all_replications(tmp_path):
+    """The result scope includes every configured seed."""
+    results = GroupDayTripsResults(
+        run=_run_factory(tmp_path), day_type="weekday", scenarios=["default"], n_replications=2,
+    )
     assert results.scenarios == ["default"]
     assert results.day_type == "weekday"
     assert results.replications == [0, 1]
@@ -485,7 +500,7 @@ def test_results_rejects_scenarios_missing_from_manifest(tmp_path, monkeypatch):
             day_type="weekday",
             scenarios=["unknown"],
             n_replications=2,
-            scenario_manifest=Scenarios(),
+            scenario_definitions={"default": Scenario(name="default")},
         )
 
 
@@ -541,11 +556,7 @@ def test_sensitivity_metric_compares_cases_to_base(tmp_path, monkeypatch):
             sensitivity_cases=sensitivity_cases,
         ),
     )
-    analysis = GroupDayTripsSensitivityAnalysis(
-        setup=setup,
-        scenarios=["default"],
-    )
-    analysis.cases = [
+    setup.sensitivity_cases = [
         None,
         SensitivityCase(
             case_id="car_cost_1",
@@ -557,6 +568,13 @@ def test_sensitivity_metric_compares_cases_to_base(tmp_path, monkeypatch):
         ),
     ]
 
+    analysis = GroupDayTripsSensitivityAnalysis(setup=setup, scenarios=["default"])
+
+    scope = setup.results("weekday", ["default"], analysis.cases)
+    setup.day_type = scope.day_type
+    setup.scenarios = scope.scenarios
+    setup.sensitivity_cases = scope.sensitivity_cases
+    setup._metric_builder = scope._metric_builder
     result = analysis.travel_distance(by_variable="mode")
     car_result = result.filter(pl.col("mode") == "car").table
 
@@ -611,6 +629,161 @@ def test_get_all_shares_run_outputs_between_metrics_and_tables(tmp_path, monkeyp
     assert outputs["trip_count"].height == 2
     assert outputs["plan_steps"].collect().height == 2
     assert plan_step_builds == [("default-base-weekday-0", None)]
+
+
+def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
+    """The configured model plans a metric, raw table and plot together."""
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_modes", lambda *args: None)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_activities", lambda *args: None)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: None)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_select_surveys", lambda self, population, surveys: surveys)
+    lane_calls = []
+    factory = _run_factory(tmp_path)
+
+    def build_lane(setup, parameters, day_type, scenarios, cases, replication):
+        lane_calls.append((list(scenarios), [None if case is None else case.case_id for case in cases]))
+        runs = {
+            (scenario, "base" if case is None else case.case_id, replication): factory(
+                day_type.value, scenario=scenario, sensitivity_case=case, replication=replication,
+            )
+            for scenario in scenarios for case in cases
+        }
+        return runs, object()
+
+    monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
+    monkeypatch.setattr(
+        _FakeRun, "parameters_dataframe",
+        lambda self, recursive=True: pd.DataFrame({"parameter": ["test"], "value": [1]}),
+        raising=False,
+    )
+    parameters = GroupDayTripsParameters()
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=parameters,
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={
+            "counts": day_trip_outputs.trip_count(by_variable="mode"),
+            "steps": day_trip_outputs.plan_steps(),
+            "plot": day_trip_outputs.trip_count(by_variable="mode", output="plot"),
+            "parameters": day_trip_outputs.parameters(),
+        },
+    )
+    assert not hasattr(model, "get_all")
+    assert not hasattr(model, "metrics")
+    assert not hasattr(model, "tables")
+    plan = model.explain()
+    assert plan["outputs"]["plot"]["type"] == "plot"
+    assert plan["cohort_member_count"] == 2
+    assert lane_calls == [(["default", "test"], [None])]
+    values = model.get()
+    assert set(values["counts"]["scenario"]) == {"default", "test"}
+    assert values["steps"].collect().height == 4
+    assert len(values["plot"].data) == 2
+    assert set(values["parameters"]["scenario"]) == {"default", "test"}
+    assert len(lane_calls) == 1
+    values["steps"].close()
+    assert model.parameters is parameters
+    parameters.run.n_steps += 1
+    with pytest.raises(ValueError, match="simulation scope has changed"):
+        model.explain()
+
+
+def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_modes", lambda *args: None)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_activities", lambda *args: None)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: None)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_select_surveys", lambda self, population, surveys: surveys)
+    cost = PathGeneralizedCost(
+        InMemoryAsset({}), GeneralizedCostParameters(
+            cost_constant=SensitivityValue.relative(3.0, [-0.2, 0.2]),
+        ), "car",
+    )
+    mode = InMemoryAsset({"generalized_cost": cost})
+    factory = _run_factory(tmp_path)
+    lane_calls = []
+
+    def build_lane(setup, parameters, day_type, scenarios, cases, replication):
+        lane_calls.append((list(scenarios), ["base" if case is None else case.case_id for case in cases]))
+        return ({
+            (scenario, "base" if case is None else case.case_id, replication): factory(
+                day_type.value, scenario=scenario, sensitivity_case=case, replication=replication,
+            )
+            for scenario in scenarios for case in cases
+        }, object())
+
+    monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[mode], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+    )
+    plan = model.explain()
+    assert plan["cohort_member_count"] == 6
+    assert plan["sensitivity_cases"][1]["label"] == "Car · cost constant"
+    values = model.get()["trips"]
+    assert lane_calls == [(
+        ["default", "test"],
+        ["base", "car.generalized_cost.cost_constant_1", "car.generalized_cost.cost_constant_2"],
+    )]
+    assert values.select("scenario", "sensitivity_case").unique().height == 6
+
+
+def test_plot_requests_share_metric_work_and_do_not_run_when_declared(tmp_path, monkeypatch):
+    """Tables and differently styled plots share one planned metric."""
+    calls = []
+    execute = SimulationRunner.execute
+
+    def record_execute(runner):
+        calls.append(len(runner.requests))
+        return execute(runner)
+
+    monkeypatch.setattr(SimulationRunner, "execute", record_execute)
+    results = _results(tmp_path, replication=0)
+    table = results.metrics.trip_count(by_variable="mode")
+    plot = results.metrics.trip_count(by_variable="mode", output="plot", width=500)
+    wide_plot = results.metrics.trip_count(by_variable="mode", output="plot", width=800)
+    raw = results.tables.plan_steps()
+    description = results.explain(table=table, plot=plot, raw=raw)
+    assert calls == []
+    assert description["outputs"]["plot"]["type"] == "plot"
+    assert description["outputs"]["plot"]["shared_with"] == ["table"]
+
+    outputs = results.get_all(table=table, plot=plot, wide_plot=wide_plot, raw=raw)
+    assert calls == [2]
+    assert outputs["table"].height == 2
+    assert outputs["plot"].layout.width == 500
+    assert outputs["wide_plot"].layout.width == 800
+    assert outputs["raw"].collect().height == 2
+    outputs["raw"].close()
+
+
+def test_plot_renderer_failure_closes_batch_tables(tmp_path, monkeypatch):
+    """A failed plot must not leave the batch's temporary tables open."""
+    results = _results(tmp_path, replication=0)
+    plot = results.metrics.trip_count(by_variable="mode", output="plot")
+    closed = []
+    close = ResultTable.close
+
+    def record_close(table):
+        closed.append(table)
+        close(table)
+
+    def fail_render(values):
+        raise ValueError("plot failed")
+
+    monkeypatch.setattr(ResultTable, "close", record_close)
+    plot.render = fail_render
+    with pytest.raises(ValueError, match="plot failed"):
+        results.get_all(raw=results.tables.plan_steps(), plot=plot)
+    assert closed and closed[0]._storage._closed
+
+
+def test_plot_request_rejects_another_results_scope(tmp_path):
+    results = _results(tmp_path, replication=0)
+    other = _results(tmp_path, replication=0)
+    plot = other.metrics.trip_count(by_variable="mode", output="plot")
+    with pytest.raises(ValueError, match="different GroupDayTripsResults"):
+        results.get_all(plot=plot)
 
 
 def test_get_all_preserves_the_callers_resolver_values(tmp_path):
@@ -1605,7 +1778,7 @@ def test_compact_metric_call_reuses_one_asset_resolver(tmp_path, monkeypatch):
         steps="last",
         reference="external",
         reference_view="values",
-    )
+    ).get()
 
     assert resolver_ids
     assert len(set(resolver_ids)) == 1
@@ -1738,13 +1911,13 @@ def test_metrics_can_include_survey_reference(tmp_path, monkeypatch):
         inner_zone_residents_only=True,
         steps="last",
         reference="external",
-    )
+    ).get()
     reference_values_plot = results.metrics.trip_count(
         by_variable="activity",
         output="plot",
         reference="external",
         reference_view="values",
-    )
+    ).get()
 
     assert "country" not in distance.columns
     assert distance["travel_distance_per_person"].to_list() == pytest.approx([10.0, 2.0])
@@ -2016,7 +2189,7 @@ def test_iteration_metrics_can_use_scenario_reference(tmp_path, monkeypatch):
         reference=("scenario", "default"),
         reference_view="values",
         output="plot",
-    )
+    ).get()
 
     assert isinstance(distance_values_plot, BaseFigure)
 
@@ -2137,13 +2310,13 @@ def test_activity_duration_distribution_and_time_series_can_plot(tmp_path, monke
         output="plot",
         width=640,
         height=360,
-    )
+    ).get()
     time_series_fig = results.metrics.activity_time_series(
         interval_minutes=60,
         output="plot",
         width=640,
         height=360,
-    )
+    ).get()
 
     assert isinstance(duration_fig, BaseFigure)
     assert duration_fig.layout.title.text == "Activity duration distribution"
@@ -2172,8 +2345,8 @@ def test_opportunity_occupation_plot_uses_zone_helpers(tmp_path, monkeypatch):
     zone_calls = _record_metric_plot(monkeypatch, "plot_metric_by_zone")
     grid_calls = _record_metric_plot(monkeypatch, "plot_metric_grid_by_zone")
 
-    grid_fig = results.metrics.opportunity_occupation(output="plot")
-    zone_fig = results.metrics.opportunity_occupation(activity="work", output="plot")
+    grid_fig = results.metrics.opportunity_occupation(output="plot").get()
+    zone_fig = results.metrics.opportunity_occupation(activity="work", output="plot").get()
 
     assert isinstance(grid_fig, BaseFigure)
     assert isinstance(zone_fig, BaseFigure)
@@ -2193,7 +2366,7 @@ def test_metric_output_plot_returns_report_figure(tmp_path, monkeypatch):
         output="plot",
         width=640,
         height=360,
-    )
+    ).get()
 
     assert isinstance(fig, BaseFigure)
     assert fig.layout.width == 640
@@ -2209,12 +2382,132 @@ def test_metric_plots_include_all_scenarios_by_default(tmp_path, monkeypatch):
     """Check that plots use every scenario in the result set by default."""
     results = _results(tmp_path, scenarios=["default", "test"])
 
-    fig = results.metrics.travel_distance(by_variable="mode", normalize_by="person_count", normalize_scope="study_area", output="plot")
+    fig = results.metrics.travel_distance(by_variable="mode", normalize_by="person_count", normalize_scope="study_area", output="plot").get()
 
     assert [trace.name for trace in fig.data] == ["default", "test"]
     assert all(trace.type == "bar" for trace in fig.data)
     assert list(fig.data[0].y) == pytest.approx([10.0, 2.0])
     assert list(fig.data[1].y) == pytest.approx([12.0, 3.0])
+
+
+@pytest.mark.parametrize("show_sensitivity", [False, True])
+def test_plot_keeps_scenario_and_sensitivity_values_separate(tmp_path, show_sensitivity):
+    """Every displayed case has its own labelled values in each scenario."""
+    results = _titled_results(tmp_path)
+    results.sensitivity_cases = [
+        None,
+        SensitivityCase(
+            case_id="car_1", parameter_name="car.cost", parameter_label="Car cost",
+            variation_type="relative", variation_value=-0.2, variation_label="−20%",
+        ),
+    ]
+    values = pl.DataFrame({
+        "scenario": ["default", "default", "test", "test"],
+        "sensitivity_case": ["base", "car_1", "base", "car_1"],
+        "mode": ["car"] * 4,
+        "trip_count": [10.0, 11.0, 20.0, 22.0],
+        "trip_count_std": [0.0] * 4,
+        "step": [1] * 4,
+    })
+    fig = results.metrics._plot_metric_table(
+        values, name="trip_count", by_zone=None, by_variable="mode",
+        normalize_by=None, normalize_scope=None, reference=None,
+        reference_view="gap", scenarios=None, show_sensitivity=show_sensitivity,
+        width=760, height=460, labels=True, n_largest=None,
+        min_value=None, min_share=None, max_line_width=8.0, min_line_width=0.1,
+    )
+    actual = {trace.name: list(trace.y) for trace in fig.data}
+    if show_sensitivity:
+        assert actual == {
+            "Reference · base": [10.0], "Reference · Car cost −20%": [11.0],
+            "Project test · base": [20.0], "Project test · Car cost −20%": [22.0],
+        }
+    else:
+        assert actual == {"Reference": [10.0], "Project test": [20.0]}
+
+
+def test_sensitivity_plot_and_table_share_a_result_batch(tmp_path):
+    """Hiding plot cases does not remove them from the metric table."""
+    case = SensitivityCase(
+        case_id="car_1", parameter_name="car.cost", parameter_label="Car cost",
+        variation_type="relative", variation_value=-0.2, variation_label="−20%",
+    )
+    results = GroupDayTripsResults(
+        run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
+        n_replications=1, sensitivity_cases=[None, case],
+    )
+    values = results.get_all(
+        table=results.metrics.trip_count(by_variable="mode"),
+        base_plot=results.metrics.trip_count(by_variable="mode", output="plot"),
+        all_plot=results.metrics.trip_count(
+            by_variable="mode", output="plot", show_sensitivity=True,
+        ),
+    )
+    assert set(values["table"]["sensitivity_case"].to_list()) == {"base", "car_1"}
+    assert len(values["base_plot"].data) == 2
+    assert {trace.name for trace in values["all_plot"].data} == {
+        "default · base", "default · Car cost −20%",
+        "test · base", "test · Car cost −20%",
+    }
+
+
+def test_survey_reference_metric_covers_each_sensitivity_case(tmp_path):
+    case = SensitivityCase(
+        case_id="car_1", parameter_name="car.cost", variation_type="relative",
+        variation_value=-0.2, variation_label="−20%",
+    )
+    results = GroupDayTripsResults(
+        run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
+        n_replications=1, sensitivity_cases=[None, case],
+    )
+    values = results.metrics.trip_count(by_variable="mode", reference="external").get()
+    assert values.select("scenario", "sensitivity_case").unique().height == 4
+    assert values["trip_count_reference"].null_count() == 0
+    plot = results.metrics.trip_count(
+        by_variable="mode", reference="external", output="plot", show_sensitivity=True,
+    ).get()
+    assert len(plot.data) == 4
+
+
+@pytest.mark.parametrize("method", ["activity_duration_distribution", "activity_time_series"])
+def test_activity_survey_reference_covers_each_sensitivity_case(tmp_path, method):
+    case = SensitivityCase(
+        case_id="car_1", parameter_name="car.cost", variation_type="relative",
+        variation_value=-0.2, variation_label="−20%",
+    )
+    results = GroupDayTripsResults(
+        run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
+        n_replications=1, sensitivity_cases=[None, case],
+    )
+    values = getattr(results.metrics, method)(reference="external").get()
+    scope = values.select("scenario", "sensitivity_case", "source").unique()
+    assert scope.height == 8
+    assert set(scope["sensitivity_case"]) == {"base", "car_1"}
+    assert set(scope["source"]) == {"model", "survey"}
+
+
+@pytest.mark.parametrize(
+    ("method", "helper", "frame_argument"),
+    [
+        ("activity_duration_distribution", "plot_activity_duration_distribution", 0),
+        ("activity_time_series", "plot_activity_time_series", 0),
+        ("opportunity_occupation", "plot_metric_grid_by_zone", 1),
+    ],
+)
+def test_specialized_plots_keep_sensitivity_cases(tmp_path, monkeypatch, method, helper, frame_argument):
+    case = SensitivityCase(
+        case_id="car_1", parameter_name="car.cost", variation_type="relative",
+        variation_value=-0.2, variation_label="−20%",
+    )
+    results = GroupDayTripsResults(
+        run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
+        n_replications=1, sensitivity_cases=[None, case],
+    )
+    calls = _record_metric_plot(monkeypatch, helper)
+    getattr(results.metrics, method)(output="plot", show_sensitivity=True).get()
+    frame = calls[0]["args"][frame_argument]
+    assert frame.select("scenario", "sensitivity_case").unique().height == 4
+    assert len(calls[0]["kwargs"]["scenario_titles"]) == 4
 
 
 def test_metric_plot_uses_line_chart_for_multiple_iterations(tmp_path, monkeypatch):
@@ -2227,7 +2520,7 @@ def test_metric_plot_uses_line_chart_for_multiple_iterations(tmp_path, monkeypat
         output="plot",
         width=640,
         height=360,
-    )
+    ).get()
 
     assert isinstance(fig, BaseFigure)
     assert fig.layout.title.text == "Travel distance by mode"
@@ -2256,7 +2549,7 @@ def test_metric_plot_uses_gap_for_scenario_reference(tmp_path, monkeypatch):
         by_variable="mode",
         reference=("scenario", "default"),
         output="plot",
-    )
+    ).get()
 
     assert isinstance(fig, BaseFigure)
     assert fig.layout.title.text == "Gap to reference: Travel distance by mode"
@@ -2271,7 +2564,7 @@ def test_metric_plots_use_scenario_titles_when_available(tmp_path, monkeypatch):
     results = _titled_results(tmp_path)
 
     table = results.metrics.travel_distance(by_variable="mode").get()
-    fig = results.metrics.travel_distance(by_variable="mode", output="plot")
+    fig = results.metrics.travel_distance(by_variable="mode", output="plot").get()
 
     assert table["scenario"].unique(maintain_order=True).to_list() == ["default", "test"]
     assert [trace.name for trace in fig.data] == ["Reference", "Project test"]
@@ -2286,7 +2579,7 @@ def test_metric_plots_can_filter_scenarios(tmp_path, monkeypatch):
         normalize_by="metric_total", normalize_scope="study_area",
         output="plot",
         scenarios="test",
-    )
+    ).get()
 
     assert [trace.name for trace in fig.data] == ["test"]
 
@@ -2302,12 +2595,12 @@ def test_home_zone_metric_plot_uses_map_helper(tmp_path, monkeypatch):
         output="plot",
         width=640,
         height=360,
-    )
+    ).get()
     results.metrics.travel_distance(
         by_zone="home_zone",
         normalize_by="person_count", normalize_scope="zone",
         output="plot",
-    )
+    ).get()
 
     assert isinstance(fig, BaseFigure)
     assert len(calls) == 2
@@ -2334,7 +2627,7 @@ def test_zone_variable_metric_plot_uses_grid_map_helper(tmp_path, monkeypatch):
         output="plot",
         width=640,
         height=360,
-    )
+    ).get()
 
     assert isinstance(fig, BaseFigure)
     assert calls[0]["kwargs"]["metric"] == "trip_count_share"
@@ -2360,7 +2653,7 @@ def test_reference_gap_map_uses_diverging_colors(tmp_path, monkeypatch):
         inner_zone_residents_only=True,
         steps="last",
         reference=("scenario", "default"),
-    )
+    ).get()
 
     assert isinstance(fig, BaseFigure)
     assert calls[0]["kwargs"]["metric"] == "gap"
@@ -2374,7 +2667,7 @@ def test_reference_gap_map_uses_diverging_colors(tmp_path, monkeypatch):
         inner_zone_residents_only=True,
         steps="last",
         reference=("scenario", "default"),
-    )
+    ).get()
 
     assert isinstance(emissions_fig, BaseFigure)
     assert zone_calls[0]["kwargs"]["metric"] == "gap"
@@ -2397,7 +2690,7 @@ def test_origin_destination_metric_plot_uses_flow_map_helper(tmp_path, monkeypat
         height=360,
         n_largest=50,
         min_value=1.0,
-    )
+    ).get()
 
     assert isinstance(fig, BaseFigure)
     assert calls[0]["kwargs"]["metric"] == "ghg_emissions"
@@ -2579,7 +2872,7 @@ def test_metric_arguments_are_validated(tmp_path, monkeypatch):
         results.metrics.trip_count(by_variable="mode", reference="survey")
 
     with pytest.raises(ValueError, match="Missing scenarios"):
-        results.metrics.trip_count(by_variable="mode", output="plot", scenarios="other")
+        results.metrics.trip_count(by_variable="mode", output="plot", scenarios="other").get()
 
 
 def test_single_replication_keeps_multi_seed_schema(tmp_path, monkeypatch):

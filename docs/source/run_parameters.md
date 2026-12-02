@@ -303,8 +303,8 @@ previous outer allocation and applies the configured transition rules. Main
 trip outputs describe the behavioral allocation after the last outer update.
 The coordinated run then updates transport costs for that allocation without
 another candidate search. To inspect the MNL allocation from the last regular
-inner search, request `results.tables.mnl_od_mode_flows()` in
-`results.get_all(...)`. That diagnostic uses costs fixed at the start of the
+inner search, include `outputs.mnl_od_mode_flows()` in the model's `outputs`
+dictionary. That diagnostic uses costs fixed at the start of the
 last simulation step, before the behavioral and final transport-cost updates;
 it is not an estimate at the final costs. It is available for a coordinated
 run's last executed step.

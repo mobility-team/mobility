@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import pytest
 import polars as pl
 
@@ -32,6 +34,7 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
     
     # Reuse the results from test 009
     pop_trips = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -59,6 +62,7 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
     pop_trips.remove()
     
     pop_trips = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],

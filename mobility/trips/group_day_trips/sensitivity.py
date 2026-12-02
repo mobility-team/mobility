@@ -8,8 +8,6 @@ import polars as pl
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
 from mobility.runtime.parameter_values import (
     SensitivityCase,
-    SensitivityValue,
-    collect_sensitivity_values,
 )
 from mobility.trips.group_day_trips.results.metrics import (
     METRIC_SPECS,
@@ -94,7 +92,7 @@ class GroupDayTripsSensitivityAnalysis:
     ) -> None:
         self.setup = setup
         self.scenarios = scenarios
-        self.cases = self._collect_cases()
+        self.cases = setup.sensitivity_cases
         if len(self.cases) == 1:
             raise ValueError(
                 "No sensitivity values were found. "
@@ -157,12 +155,12 @@ class GroupDayTripsSensitivityAnalysis:
             spec.quantity,
             normalize_by,
         )
-        results = self.setup.results(
-            day_type,
-            scenarios=self.scenarios,
-            sensitivity_cases=self.cases,
-        )
-        values = results.metrics.metric(
+        results = self.setup
+        if day_type != results.day_type or list(self.scenarios) != list(results.scenarios):
+            raise ValueError("Sensitivity analysis must use the configured day type and scenarios.")
+        if list(self.cases) != list(results.sensitivity_cases):
+            raise ValueError("Sensitivity analysis must use the configured sensitivity cases.")
+        values = results._metric_builder.metric(
             name,
             output="table",
             **kwargs,
@@ -176,7 +174,7 @@ class GroupDayTripsSensitivityAnalysis:
         )
         group_columns = zone_columns + ([variable_column] if variable_column is not None else [])
         with asset_resolution_context(get_current_asset_resolver()):
-            per_replication_values = results.metrics._metric_by_replication(
+            per_replication_values = results._metric_builder._metric_by_replication(
                 quantity=spec.quantity,
                 quantity_column=spec.quantity_column,
                 metric_column=metric_column,
@@ -196,10 +194,6 @@ class GroupDayTripsSensitivityAnalysis:
         if output == "tornado":
             return result.plot_tornado()
         return result
-
-    def _collect_cases(self) -> list[SensitivityCase | None]:
-        """Collect unique sensitivity cases from the setup."""
-        return collect_group_day_trips_sensitivity_cases(self.setup)
 
     def _metadata(self) -> pl.DataFrame:
         """Return display metadata for non-base sensitivity cases."""
@@ -329,35 +323,3 @@ class GroupDayTripsSensitivityAnalysis:
             ]
             + [reference_column, "gap", "gap_std", "relative_gap"]
         )
-
-
-def collect_group_day_trips_sensitivity_cases(setup: Any) -> list[SensitivityCase | None]:
-    """Return the unique, deterministic sensitivity cases available in a setup."""
-    sensitivity_values = collect_sensitivity_values(
-        {
-            "modes": setup.modes,
-            "activities": setup.activities,
-            "parameters": setup.parameters,
-        }
-    )
-    by_name: dict[str, SensitivityValue] = {}
-    for value in sensitivity_values:
-        existing = by_name.get(value.name)
-        if existing is None:
-            by_name[value.name] = value
-            continue
-        if (
-            existing.label != value.label
-            or existing.variation_type != value.variation_type
-            or existing.variation_values != value.variation_values
-            or existing.variation_labels != value.variation_labels
-        ):
-            raise ValueError(
-                "SensitivityValue names should be unique unless all "
-                f"settings match. Conflicting name: {value.name!r}."
-            )
-
-    cases: list[SensitivityCase | None] = [None]
-    for name in sorted(by_name):
-        cases.extend(by_name[name].cases())
-    return cases

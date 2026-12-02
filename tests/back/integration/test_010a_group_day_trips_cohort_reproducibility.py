@@ -1,5 +1,7 @@
 """Compare live results with an independent complete cohort execution."""
 
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
+
 import weakref
 import json
 import logging
@@ -11,6 +13,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import mobility
+from mobility.group_day_trips import outputs as day_trip_outputs
 import mobility.trips.group_day_trips.plans.plan_updater as plan_updater_module
 import mobility.trips.group_day_trips.plans.shared_candidate_pool as shared_pool_module
 from mobility.activities import HomeActivity, OtherActivity, WorkActivity
@@ -18,7 +21,7 @@ from mobility.runtime.assets.graph import asset_graph_key
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
-from mobility.runtime.scenarios import Scenario, Scenarios
+from mobility.runtime.scenarios import Scenario
 from mobility.surveys.france import EMPMobilitySurvey
 from mobility.trips.group_day_trips import (
     BehaviorChangePhase,
@@ -45,7 +48,6 @@ from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringContext
 from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringLookup
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.result_table import ResultTable
-from mobility.trips.group_day_trips.sensitivity import collect_group_day_trips_sensitivity_cases
 from mobility.trips.group_day_trips.transitions.transition_schema import TRANSITION_EVENT_SCHEMA
 from mobility.transport.graphs.modified.modifiers.speed_modifier import NewRoadModifier
 
@@ -57,6 +59,7 @@ def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, s
     )
     population = mobility.Population(zones, sample_size=test_data["population_sample_size"])
     return PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=population,
         modes=[mobility.CarMode(
             zones, congestion=congestion, generalized_cost_parameters=mobility.GeneralizedCostParameters(
@@ -70,7 +73,7 @@ def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, s
         )],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=population)],
         surveys=[EMPMobilitySurvey()],
-        scenarios=Scenarios([Scenario(name="project")]),
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
         parameters=GroupDayTripsParameters(
             outputs={"cache_step_events": record_events},
             run=GroupDayTripsRunParameters(
@@ -388,6 +391,101 @@ def test_state_and_congestion_identity_include_search_and_cohort(test_data):
     two_scenarios = identities(["default", "project"])
     assert all(first != second for first, second in zip(single_batch, two_batches))
     assert all(first != second for first, second in zip(two_batches, two_scenarios))
+
+
+def test_configured_output_cohort_has_all_scenarios_and_sensitivity_cases(test_data):
+    """The flat workflow fixes a full joint cohort before executing outputs."""
+    setup = make_setup(test_data, n_steps=2, sensitivity=True)
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
+        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode", scenarios="default")},
+    )
+    plan = model.explain()
+    assert plan["cohort_member_count"] == 4
+    assert {(item["scenario"], item["sensitivity_case"]) for item in plan["lanes"][0]["cohort"]} == {
+        ("default", "base"), ("project", "base"),
+        ("default", "car_cost_1"), ("project", "car_cost_1"),
+    }
+    contexts = model.run_contexts
+    assert len({id(context.run.coordinated_run_asset) for context in contexts}) == 1
+
+
+def test_sensitivity_display_labels_do_not_change_cohort_identity(test_data):
+    setup = make_setup(test_data, n_steps=1)
+
+    def identities(label):
+        car = mobility.CarMode(
+            setup.population.transport_zones,
+            generalized_cost_parameters=mobility.GeneralizedCostParameters(
+                cost_constant=mobility.SensitivityValue.relative(3.0, [-0.2], label=label),
+            ),
+        )
+        model = PopulationGroupDayTrips(
+            population=setup.population, modes=[car], activities=setup.activities,
+            surveys=setup.surveys, parameters=setup.parameters,
+            outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+        )
+        return [
+            (context.run.run_context.inputs_hash, context.run.iterations.run_inputs_hash)
+            for context in model.run_contexts
+        ]
+
+    assert identities("Car cost") == identities("Driving cost")
+
+
+def test_configured_output_matches_joint_scenario_results(test_data):
+    """The flat workflow preserves results for the same joint cohort and seed."""
+    setup = make_setup(test_data, n_steps=1)
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
+        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+    )
+    from mobility.trips.group_day_trips.results.results import GroupDayTripsResults
+
+    reference_scope = GroupDayTripsResults(
+        run=model._cohort_run, day_type="weekday", scenarios=model.scenarios,
+        n_replications=1,
+    )
+    reference = reference_scope.metrics.trip_count(by_variable="mode").get()
+    actual = model.get()["trips"]
+    assert_frame_equal(actual, reference, check_exact=True)
+
+
+def test_configured_outputs_run_scenarios_and_sensitivity_together(test_data):
+    """One small simulation returns every case in its tables and plot."""
+    setup = make_setup(test_data, n_steps=1, n_replications=2, sensitivity=True)
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
+        outputs={
+            "trips": day_trip_outputs.trip_count(by_variable="mode"),
+            "trips_by_seed": day_trip_outputs.trip_count(by_variable="mode", per_replication=True),
+            "steps": day_trip_outputs.plan_steps(columns=["scenario", "sensitivity_case"]),
+            "plot": day_trip_outputs.trip_count(
+                by_variable="mode", output="plot", show_sensitivity=True,
+            ),
+        },
+    )
+    values = model.get()
+    assert values["trips"].select("scenario", "sensitivity_case").unique().height == 4
+    assert values["trips_by_seed"].select("scenario", "sensitivity_case", "replication").unique().height == 8
+    means = values["trips_by_seed"].group_by("scenario", "sensitivity_case", "mode").agg(
+        pl.col("trip_count").mean(),
+    ).sort("scenario", "sensitivity_case", "mode")
+    expected = values["trips"].select("scenario", "sensitivity_case", "mode", "trip_count").sort(
+        "scenario", "sensitivity_case", "mode",
+    )
+    # These are independently reduced floating-point sums, so allow rounding
+    # at a scale far below one represented trip.
+    assert_frame_equal(means, expected, check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
+    assert values["steps"].collect().unique().height == 4
+    assert len(values["plot"].data) == 4
+    values["steps"].close()
 
 
 def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_path):
@@ -1011,7 +1109,7 @@ def test_direct_paired_diagnostic_runs_each_replication_once(test_data, monkeypa
 
 def test_direct_sensitivity_comparison_shares_complete_cohort(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=1, sensitivity=True)
-    cases = collect_group_day_trips_sensitivity_cases(setup)
+    cases = setup.sensitivity_cases
     experiment = setup.experiment(
         "weekday", scenarios=["default", "project"], sensitivity_cases=cases, replication=0,
     )
@@ -1837,7 +1935,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
 def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monkeypatch, tmp_path):
     """A result view and a cache hit must not change shared candidate generation."""
     setup = make_setup(test_data, n_steps=1, sensitivity=True)
-    cases = collect_group_day_trips_sensitivity_cases(setup)
+    cases = setup.sensitivity_cases
     assert len(cases) == 2 and cases[0] is None
     experiment = setup.experiment(
         "weekday", scenarios=["default", "project"], sensitivity_cases=cases, replication=0
