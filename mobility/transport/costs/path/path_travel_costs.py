@@ -17,6 +17,8 @@ from mobility.runtime.assets.resolver import (
 )
 from mobility.runtime.parameter_values import (
     SensitivityCase,
+    bind_sensitivity_names,
+    collect_sensitivity_values,
     resolve_parameter_values,
 )
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
@@ -32,6 +34,30 @@ from mobility.transport.graphs.contracted.contracted_path_graph import Contracte
 from mobility.transport.costs.od_flows_asset import VehicleODFlowsAsset
 
 from typing import List
+
+
+def _bind_mode_modifier_sensitivities(mode_name, modifiers):
+    """Name modifier sensitivities without relying on list positions."""
+    type_counts = {}
+    for modifier in modifiers:
+        type_counts[modifier.modifier_type] = type_counts.get(modifier.modifier_type, 0) + 1
+    result = []
+    for modifier in modifiers:
+        unnamed = [item for item in collect_sensitivity_values(modifier.inputs["parameters"]) if item.name is None]
+        if not unnamed:
+            result.append(modifier)
+            continue
+        if type_counts[modifier.modifier_type] != 1:
+            raise ValueError(
+                f"Multiple {modifier.modifier_type!r} modifiers need explicit sensitivity names."
+            )
+        parameters = bind_sensitivity_names(
+            modifier.inputs["parameters"], f"{mode_name}.modifiers.{modifier.modifier_type}",
+        )
+        inputs = {key: value for key, value in modifier.inputs.items()
+                  if key not in {"parameters", "geometry_file_hashes"}}
+        result.append(type(modifier)(**inputs, parameters=parameters))
+    return result
 
 
 class PathTravelCostsTable(TravelCostsBase, FileAsset):
@@ -177,8 +203,13 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
             transport_zones (gpd.GeoDataFrame): GeoDataFrame defining the transport zones.
             mode (str): Mode of transportation for calculating travel costs.
         """
+        routing_parameters = bind_sensitivity_names(routing_parameters, f"{mode_name}.routing")
         supplied_graphs = [modified_path_graph, congested_path_graph, cch_path_graph, contracted_path_graph]
         has_direct_graphs = any(graph is not None for graph in supplied_graphs)
+        bound_modifiers = _bind_mode_modifier_sensitivities(mode_name, speed_modifiers)
+        if has_direct_graphs and any(a is not b for a, b in zip(bound_modifiers, speed_modifiers)):
+            raise ValueError("Explicit sensitivity names are required when supplying routing graphs directly.")
+        speed_modifiers = bound_modifiers
         if has_direct_graphs and modified_path_graph is None:
             raise ValueError(
                 "PathTravelCosts direct graph construction requires modified_path_graph. "

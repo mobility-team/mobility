@@ -1,24 +1,30 @@
 from enum import StrEnum
+from contextlib import contextmanager
+from contextvars import ContextVar
 import logging
 import warnings
+import pandas as pd
+from pydantic import BaseModel
 
-from mobility.runtime.parameter_values import DEFAULT_SCENARIO, SensitivityCase
-from mobility.runtime.assets.input_hashing import hash_inputs
-from mobility.runtime.scenarios import Scenarios
-from mobility.transport.costs.transport_costs import TransportCosts
-from ..results import GroupDayTripsResults
-from ..sensitivity import (
-    GroupDayTripsSensitivityAnalysis,
-    collect_group_day_trips_sensitivity_cases,
+from mobility.runtime.parameter_values import (
+    DEFAULT_SCENARIO, SensitivityCase, SensitivityValue, collect_sensitivity_values,
 )
+from mobility.countries import normalize_country_codes
+from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.asset import Asset
+from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes
+from mobility.transport.costs.transport_costs import TransportCosts
+from ..results.results import _GroupDayTripsScope
+from ..results.result_table import ResultTable
 from .parameters import GroupDayTripsParameters
 from .run import Run, _road_geometry_hashes, _timetable_file_hashes
 from .multi_scenario_run import MultiScenarioRunAsset
 from mobility.activities import Activity, HomeActivity, OtherActivity
-from mobility.surveys import SurveyPlanAssets, select_surveys_for_population
+from mobility.surveys import SurveyPlanAssets
 from mobility.surveys.mobility_survey import MobilitySurvey
 from mobility.population import Population
 from mobility.transport.modes.core.transport_mode import TransportMode
+from mobility.group_day_trips.outputs import Output
 
 
 class DayType(StrEnum):
@@ -37,152 +43,58 @@ def _cohort_state_fingerprint(cohort_inputs, activities, modes):
     })
 
 
-class GroupDayTripsExperiment:
-    """A fixed selection of scenarios, sensitivity cases and replications."""
 
-    def __init__(self, setup, day_type, scenarios, sensitivity_cases, replication, replications):
-        self.setup = setup
-        self.day_type = DayType(day_type)
-        self.parameters = setup.parameters.model_copy(deep=True) if hasattr(setup.parameters, "model_copy") else setup.parameters
-        self._runs = {}
-        self._coordinators = {}
-        self._results = GroupDayTripsResults(
-            run=self.run,
-            day_type=self.day_type.value,
-            scenarios=scenarios,
-            scenario_manifest=setup.scenarios,
-            sensitivity_cases=sensitivity_cases,
-            n_replications=self.parameters.run.n_replications,
-            replication=replication,
-            replications=replications,
+
+def _build_cohort_lane(setup, parameters, day_type, scenarios, sensitivity_cases, replication):
+    """Build all scenario and sensitivity members sharing one seed."""
+    scenarios = sorted(scenarios)
+    cases = sorted(sensitivity_cases, key=lambda case: "" if case is None else case.case_id)
+    # Include full case values, not just their names, in checkpoint identity.
+    cohort = tuple((scenario, case) for case in cases for scenario in scenarios)
+    # Any cohort member can contribute candidates to every other member.
+    # Include their external files in each iteration's state identity.
+    cohort_inputs = tuple(
+        (
+            scenario, case,
+            _timetable_file_hashes(setup.modes, scenario, case, parameters.run.n_steps),
+            _road_geometry_hashes(setup.modes, scenario, case, parameters.run.n_steps),
         )
-        available = collect_group_day_trips_sensitivity_cases(setup)
-        if len({"base" if case is None else case.case_id for case in available}) != len(available):
-            raise ValueError("Sensitivity case IDs must be unique within an experiment.")
-        if any(case not in available for case in self._results.sensitivity_cases):
-            raise ValueError("The requested sensitivity case is not part of this experiment's model setup.")
-        case_ids = ["base" if case is None else case.case_id for case in self._results.sensitivity_cases]
-        if len(set(case_ids)) != len(case_ids):
-            raise ValueError("Sensitivity cases must not be repeated in an experiment.")
-        self.scenarios = tuple(self._results.scenarios)
-        self.sensitivity_cases = tuple(self._results.sensitivity_cases)
-        self.replications = tuple(self._results.replications)
-        behavior = getattr(self.parameters, "behavior_change", None)
-        for phase in getattr(behavior, "phases", None) or []:
-            if phase.start_step > self.parameters.run.n_steps:
-                warnings.warn(
-                    f"Behavior phase {phase.scope.value!r} starts at step {phase.start_step}, "
-                    f"after the final simulation step {self.parameters.run.n_steps}.",
-                    stacklevel=3,
-                )
-        for change in setup.scenarios.changes:
-            for scenario in self.scenarios:
-                points = change.iteration_points_by_scenario.get(scenario, ())
-                unreachable = [step for step in points if step > self.parameters.run.n_steps]
-                if unreachable:
-                    warnings.warn(
-                        f"Scenario {scenario!r} changes {change.path} at steps {unreachable}, "
-                        f"after the final simulation step {self.parameters.run.n_steps}.",
-                        stacklevel=3,
-                    )
-
-    def describe(self):
-        """Describe the selected scope without constructing simulation assets."""
-        return {
-            "day_type": self.day_type.value,
-            "scenarios": list(self.scenarios),
-            "sensitivity_cases": ["base" if case is None else case.case_id for case in self.sensitivity_cases],
-            "replications": {i: self.parameters.run.seed_for_replication(i) for i in self.replications},
-            "effort": self.parameters.effort,
-            "parameters": self.parameters.model_dump(mode="python"),
-        }
-
-    def results(self, *, scenarios=None, sensitivity_cases=None, replications=None):
-        """Return a result view without changing the experiment's cohort."""
-        if scenarios is None and sensitivity_cases is None and replications is None:
-            return self._results
-        view = GroupDayTripsResults(
-            run=self.run, day_type=self.day_type.value,
-            scenarios=self.scenarios if scenarios is None else scenarios,
-            scenario_manifest=self.setup.scenarios,
-            sensitivity_cases=self.sensitivity_cases if sensitivity_cases is None else sensitivity_cases,
-            n_replications=self.parameters.run.n_replications,
-            replications=self.replications if replications is None else replications,
+        for scenario, case in cohort
+    )
+    cohort_state_identity = _cohort_state_fingerprint(cohort_inputs, setup.activities, setup.modes)
+    logging.info(
+        "Simulation lane | day_type=%s | scenarios=%s | sensitivity_cases=%s | replication=%s | seed=%s | steps=%s",
+        day_type.value, scenarios,
+        ["base" if case is None else case.case_id for case in cases], replication,
+        parameters.run.seed_for_replication(replication), parameters.run.n_steps,
+    )
+    survey_assets = SurveyPlanAssets(surveys=setup.surveys, activities=setup.activities, modes=setup.modes)
+    costs = TransportCosts(setup.modes)
+    runs = {}
+    scoped_runs = {}
+    for run_id, (scenario, case, timetable_hashes, road_hashes) in enumerate(cohort_inputs):
+        run_parameters = parameters.with_replication(replication)
+        run = Run(
+            population=setup.population, transport_costs=costs, activities=setup.activities,
+            modes=setup.modes, surveys=setup.surveys, survey_plan_assets=survey_assets,
+            parameters=run_parameters, is_weekday=day_type is DayType.WEEKDAY,
+            enabled=True,
+            scenario=scenario, sensitivity_case=case, replication=replication,
+            cohort_identity=cohort,
+            cohort_state_identity=cohort_state_identity,
+            timetable_hashes=timetable_hashes, road_geometry_hashes=road_hashes,
         )
-        if (not set(view.scenarios).issubset(self.scenarios)
-                or not set(view.replications).issubset(self.replications)
-                or any(case not in self.sensitivity_cases for case in view.sensitivity_cases)):
-            raise ValueError("A result view can only select members of its experiment.")
-        return view
+        run.coordinated_run_key = run_id
+        case_id = "base" if case is None else case.case_id
+        scoped_runs[(scenario, case_id, replication)] = run
+        runs[run_id] = run
+    coordinator = MultiScenarioRunAsset(runs)
+    for run in runs.values():
+        run.coordinated_run_asset = coordinator
+    return scoped_runs, coordinator
 
-    def run(self, day_type, *, scenario=None, sensitivity_case=None, replication=0):
-        """Return a member of this fixed experiment, building its lane on demand."""
-        scenario = DEFAULT_SCENARIO if scenario is None else scenario
-        if (DayType(day_type) != self.day_type or scenario not in self.scenarios
-                or sensitivity_case not in self.sensitivity_cases
-                or replication not in self.replications):
-            raise ValueError("The requested run is not part of this experiment.")
-        if replication not in self._coordinators:
-            self._build_lane(replication)
-        case_id = "base" if sensitivity_case is None else sensitivity_case.case_id
-        return self._runs[(scenario, case_id, replication)]
-
-    def _build_lane(self, replication):
-        setup = self.setup
-        scenarios = sorted(self.scenarios)
-        cases = sorted(self.sensitivity_cases, key=lambda case: "" if case is None else case.case_id)
-        # Include full case values, not just their names, in checkpoint identity.
-        cohort = tuple((scenario, case) for case in cases for scenario in scenarios)
-        # Any cohort member can contribute candidates to every other member.
-        # Include their external files in each iteration's state identity.
-        cohort_inputs = tuple(
-            (
-                scenario, case,
-                _timetable_file_hashes(setup.modes, scenario, case, self.parameters.run.n_steps),
-                _road_geometry_hashes(setup.modes, scenario, case, self.parameters.run.n_steps),
-            )
-            for scenario, case in cohort
-        )
-        cohort_state_identity = _cohort_state_fingerprint(cohort_inputs, setup.activities, setup.modes)
-        logging.info(
-            "Experiment lane | day_type=%s | scenarios=%s | sensitivity_cases=%s | replication=%s | seed=%s | steps=%s",
-            self.day_type.value, scenarios,
-            ["base" if case is None else case.case_id for case in cases], replication,
-            self.parameters.run.seed_for_replication(replication), self.parameters.run.n_steps,
-        )
-        survey_assets = SurveyPlanAssets(surveys=setup.surveys, activities=setup.activities, modes=setup.modes)
-        costs = TransportCosts(setup.modes)
-        runs = {}
-        for run_id, (scenario, case, timetable_hashes, road_hashes) in enumerate(cohort_inputs):
-            parameters = self.parameters.with_replication(replication)
-            run = Run(
-                population=setup.population, transport_costs=costs, activities=setup.activities,
-                modes=setup.modes, surveys=setup.surveys, survey_plan_assets=survey_assets,
-                parameters=parameters, is_weekday=self.day_type is DayType.WEEKDAY,
-                enabled=self.day_type is DayType.WEEKDAY or parameters.periods.simulate_weekend,
-                scenario=scenario, sensitivity_case=case, replication=replication,
-                cohort_identity=cohort,
-                cohort_state_identity=cohort_state_identity,
-                timetable_hashes=timetable_hashes, road_geometry_hashes=road_hashes,
-            )
-            run.coordinated_run_key = run_id
-            case_id = "base" if case is None else case.case_id
-            self._runs[(scenario, case_id, replication)] = run
-            runs[run_id] = run
-        coordinator = MultiScenarioRunAsset(runs)
-        for run in runs.values():
-            run.coordinated_run_asset = coordinator
-        self._coordinators[replication] = coordinator
-
-
-class PopulationGroupDayTrips:
-    """Top-level setup for grouped day-trip simulations.
-
-    This object stores the population, transport modes, activities, surveys,
-    and grouped day-trip parameters. Each result request defines the scenarios
-    and replications that share a candidate search. Model execution happens
-    when the requested results or a run are resolved.
-    """
+class PopulationGroupDayTrips(_GroupDayTripsScope):
+    """Configure grouped day trips and the outputs to calculate together."""
 
     def __init__(
         self,
@@ -191,14 +103,16 @@ class PopulationGroupDayTrips:
         activities: list[Activity] | None = None,
         surveys: list[MobilitySurvey] | None = None,
         parameters: GroupDayTripsParameters | None = None,
-        scenarios: Scenarios | None = None,
+        scenarios: list[Scenario] | None = None,
+        *,
+        outputs: dict[str, Output],
+        day_type: str = "weekday",
     ):
         """Create a grouped day-trips simulation setup.
 
-        The setup checks that the required model inputs are present and keeps
-        them together until a concrete run is requested. This keeps scenario
-        values and replication seeds unresolved until `run(...)` selects the
-        context to use. Omitting `scenario` selects the default scenario.
+        The setup checks required model inputs and stores the output requests.
+        Scenario members and replications share work within a fixed cohort;
+        model execution starts when the configured outputs are resolved.
 
         Args:
             population: Population object containing demand groups and transport
@@ -212,9 +126,10 @@ class PopulationGroupDayTrips:
                 contain at least one `MobilitySurvey`.
             parameters: Grouped day-trip settings. If omitted, default settings
                 are used.
-            scenarios: Optional scenario manifest used to document scenario names
-                and validate scenario-varying parameter values. It is required
-                when any `ParameterValue` uses a non-default scenario.
+            scenarios: For configured outputs, the exact list of scenarios to
+                simulate together. Omitting it selects the default scenario.
+            day_type: The type of day to simulate; defaults to weekdays.
+            outputs: Non-empty dictionary of output declarations to resolve together with `get()`.
 
         Raises:
             ValueError: If modes, activities, or surveys are empty, or if required
@@ -225,114 +140,384 @@ class PopulationGroupDayTrips:
         self._validate_modes(modes)
         self._validate_activities(activities)
         self._validate_surveys(surveys)
+        self._validate_outputs(outputs)
 
         if parameters is None:
             parameters = GroupDayTripsParameters()
+        self._validate_parameters(parameters)
+
+        if scenarios is None:
+            scenarios = [Scenario(name=DEFAULT_SCENARIO, title="Reference")]
+        self._validate_scenarios(scenarios, modes, activities, parameters)
 
         self.population = population
         self.modes = modes
         self.activities = activities
-        self.surveys = select_surveys_for_population(population, surveys)
+        self.surveys = self._select_surveys(population, surveys)
         self.parameters = parameters
-        self.scenarios = Scenarios.for_setup(
-            scenarios,
-            modes=self.modes,
-            activities=self.activities,
-            parameters=self.parameters,
+        self.outputs = outputs
+
+        self.day_type = DayType(day_type)
+        if self.day_type is DayType.WEEKEND and not parameters.periods.simulate_weekend:
+            raise ValueError("Weekend simulation requires periods.simulate_weekend=True.")
+        self._cohort_runs = {}
+        self._cohort_coordinators = {}
+        sensitivity_cases = self._collect_sensitivity_cases()
+        _GroupDayTripsScope.__init__(
+            self, run=self._cohort_run, day_type=self.day_type.value,
+            scenarios=scenarios,
+            sensitivity_cases=sensitivity_cases,
+            n_replications=self.parameters.run.n_replications,
+            legacy_views=False,
         )
-        self._runs: dict[tuple[str, str, int, DayType], Run] = {}
-        self._experiments: list[GroupDayTripsExperiment] = []
+        self._fixed_parameters_hash = hash_inputs({"parameters": self.parameters})
+        self._fixed_scenarios = tuple(self.scenarios)
+        self._fixed_scenario_definitions = hash_inputs({"scenarios": self.scenario_definitions})
+        self._fixed_day_type = self.day_type
+        self._fixed_replications = tuple(self.replications)
+        self._fixed_sensitivities = hash_inputs({"cases": self.sensitivity_cases})
+        self._fixed_inputs = self._input_state()
+        self._scope_validated = ContextVar("group_day_trips_scope_validated", default=False)
 
-    def run(self, day_type, *, scenario=None, sensitivity_case=None, replication=0):
-        """Return a run in a one-member experiment."""
-        experiment = self.experiment(
-            day_type, scenarios=[DEFAULT_SCENARIO if scenario is None else scenario],
-            sensitivity_cases=[sensitivity_case], replication=replication,
+    def _input_state(self):
+        """Record model inputs and their current dependency values."""
+        roots = [self.population, *self.modes, *self.activities, *self.surveys, self.parameters]
+        assets = {}
+        seen = set()
+
+        def visit(value):
+            if not isinstance(value, (Asset, BaseModel, dict, list, tuple, set)):
+                return
+            if id(value) in seen:
+                return
+            seen.add(id(value))
+            if isinstance(value, Asset):
+                assets[id(value)] = value.compute_inputs_hash()
+                visit(value.inputs)
+            elif isinstance(value, BaseModel):
+                for field in type(value).model_fields:
+                    visit(getattr(value, field))
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    visit(key)
+                    visit(item)
+            else:
+                for item in value:
+                    visit(item)
+
+        for root in roots:
+            visit(root)
+        identities = (
+            id(self.population), tuple(map(id, self.modes)), tuple(map(id, self.activities)),
+            tuple(map(id, self.surveys)), id(self.parameters),
         )
-        return experiment.run(day_type, scenario=scenario, sensitivity_case=sensitivity_case, replication=replication)
+        return identities, assets
 
-    def experiment(
-        self, day_type=DayType.WEEKDAY, *, scenarios=None, sensitivity_cases=None,
-        replication=None, replications=None,
-    ):
-        """Define the contexts that share a candidate search for each seed."""
-        experiment = GroupDayTripsExperiment(self, day_type, scenarios, sensitivity_cases, replication, replications)
-        self._experiments.append(experiment)
-        return experiment
+    def _validate_model_scope(self):
+        """Reject changes that would leave a previously built cohort stale."""
+        if self._scope_validated.get():
+            return
+        if (hash_inputs({"parameters": self.parameters}) != self._fixed_parameters_hash
+                or tuple(self.scenarios) != self._fixed_scenarios
+                or hash_inputs({"scenarios": self.scenario_definitions}) != self._fixed_scenario_definitions
+                or self.day_type != self._fixed_day_type
+                or tuple(self.replications) != self._fixed_replications
+                or hash_inputs({"cases": self.sensitivity_cases}) != self._fixed_sensitivities
+                or self._input_state() != self._fixed_inputs):
+            raise ValueError("The simulation scope has changed. Create a new PopulationGroupDayTrips.")
 
-    def results(
-        self,
-        day_type: str | DayType = DayType.WEEKDAY,
-        *,
-        scenarios: str | list[str] | tuple[str, ...] | None = None,
-        sensitivity_cases: list[SensitivityCase | None] | None = None,
-        replication: int | None = None,
-        replications: list[int] | range | None = None,
-    ) -> GroupDayTripsResults:
-        """Return result helpers for one day type, scenario set, and replication set.
+    @contextmanager
+    def _validated_model_scope(self):
+        """Validate once for one public operation, including its nested requests."""
+        if self._scope_validated.get():
+            yield
+            return
+        self._validate_model_scope()
+        token = self._scope_validated.set(True)
+        try:
+            yield
+        finally:
+            self._scope_validated.reset(token)
 
-        Omitting `scenarios` selects the default scenario named `"default"`.
-        Omitting `replication` and `replications` selects all stochastic
-        replications declared in `parameters.run`.
-        """
-        return self.experiment(
-            day_type, scenarios=scenarios, sensitivity_cases=sensitivity_cases,
-            replication=replication, replications=replications,
-        ).results()
+    @property
+    def run_contexts(self):
+        with self._validated_model_scope():
+            return _GroupDayTripsScope.run_contexts.fget(self)
 
-    def sensitivity(
-        self,
-        *,
-        scenarios: str | list[str] | tuple[str, ...] | None = None,
-    ):
-        """Return sensitivity-analysis helpers for selected scenarios."""
-        self.scenarios.validate_requested(Scenarios.selected_names(scenarios))
-        return GroupDayTripsSensitivityAnalysis(
-            setup=self,
-            scenarios=Scenarios.selected_names(scenarios),
-        )
+    @property
+    def surveys(self):
+        """Surveys selected for the population."""
+        return self._surveys
+
+    @surveys.setter
+    def surveys(self, value):
+        self._surveys = value
+
+    def _cohort_run(self, day_type, *, scenario=None, sensitivity_case=None, replication=0):
+        """Return one member of the configured joint simulation."""
+        self._validate_model_scope()
+        scenario = DEFAULT_SCENARIO if scenario is None else scenario
+        if DayType(day_type) != self.day_type or scenario not in self.scenarios:
+            raise ValueError("The requested run is not part of this simulation.")
+        if replication not in self._cohort_coordinators:
+            runs, coordinator = _build_cohort_lane(
+                self, self.parameters, DayType(self.day_type), self.scenarios,
+                self.sensitivity_cases, replication,
+            )
+            self._cohort_runs.update(runs)
+            self._cohort_coordinators[replication] = coordinator
+        case_id = "base" if sensitivity_case is None else sensitivity_case.case_id
+        return self._cohort_runs[(scenario, case_id, replication)]
+
+    def _output_requests(self):
+        """Bind declarations to one fixed scenario and sensitivity cohort."""
+        self._validate_model_scope()
+        builders = {
+            "plan_steps": self._table_builder.plan_steps,
+            "demand_groups": self._table_builder.demand_groups,
+            "costs": self._table_builder.costs,
+            "transitions": self._table_builder.transitions,
+            "step_metrics": self._table_builder.step_metrics,
+            "adaptive_search_diagnostics": self._table_builder.adaptive_search_diagnostics,
+            "mnl_od_mode_flows": self._table_builder.mnl_od_mode_flows,
+            "trip_count": self._metric_builder.trip_count,
+            "travel_distance": self._metric_builder.travel_distance,
+            "travel_time": self._metric_builder.travel_time,
+            "cost": self._metric_builder.cost,
+            "ghg_emissions": self._metric_builder.ghg_emissions,
+            "immobility": self._metric_builder.immobility,
+            "trip_count_by_demand_group": self._metric_builder.trip_count_by_demand_group,
+            "activity_duration_distribution": self._metric_builder.activity_duration_distribution,
+            "activity_time_series": self._metric_builder.activity_time_series,
+            "opportunity_occupation": self._metric_builder.opportunity_occupation,
+            "parameters": None,
+        }
+        requests = {}
+        for name, declaration in self.outputs.items():
+            if declaration.name not in builders:
+                raise ValueError(f"Unknown group day-trips output {declaration.name!r}.")
+            builder = builders[declaration.name]
+            if builder is not None:
+                requests[name] = builder(**declaration.options)
+        return requests
+
+    def get(self):
+        """Compute the configured outputs together for the fixed cohort."""
+        with self._validated_model_scope():
+            requests = self._output_requests()
+            values = self._execute_requests(requests)
+            try:
+                for name, declaration in self.outputs.items():
+                    if declaration.name != "parameters":
+                        continue
+                    reports = []
+                    for context in self.run_contexts:
+                        report = context.run.parameters_dataframe(**declaration.options).copy()
+                        report["scenario"] = context.scenario
+                        report["sensitivity_case"] = context.sensitivity_case_id
+                        report["day_type"] = context.day_type
+                        report["replication"] = context.replication
+                        reports.append(report)
+                    values[name] = pd.concat(reports, ignore_index=True)
+            except Exception:
+                for value in values.values():
+                    if isinstance(value, ResultTable):
+                        value.close()
+                raise
+            return {name: values[name] for name in self.outputs}
+
+    def explain(self):
+        """Describe the configured cohort and output work without running it."""
+        with self._validated_model_scope():
+            requests = self._output_requests()
+            plan = self._explain_requests(requests)
+            plan["sensitivity_cases"] = [
+                {"id": "base", "parameter": None, "variation": None}
+                if case is None else {
+                    "id": case.case_id,
+                    "parameter": case.parameter_name,
+                    "label": case.parameter_label,
+                    "variation": case.variation_value,
+                    "variation_type": case.variation_type,
+                    "variation_label": case.variation_label,
+                }
+                for case in self.sensitivity_cases
+            ]
+            plan["cohort_member_count"] = (
+                len(self.scenarios) * len(self.sensitivity_cases) * len(self.replications)
+            )
+            for name, declaration in self.outputs.items():
+                if declaration.name == "parameters":
+                    plan["outputs"][name] = {
+                        "type": "parameters", "cache": "not cached",
+                        "storage": "in memory", "recursive": declaration.options["recursive"],
+                    }
+            if not requests:
+                plan["simulation"] = "No simulation is required for these outputs."
+            return plan
 
     def remove(self):
-        """Remove cached run outputs for this setup.
+        """Remove restart checkpoints belonging to this joint cohort."""
+        self._validate_model_scope()
+        for replication in range(self.parameters.run.n_replications):
+            if replication not in self._cohort_coordinators:
+                runs, coordinator = _build_cohort_lane(
+                    self, self.parameters, DayType(self.day_type), self.scenarios,
+                    self.sensitivity_cases, replication,
+                )
+                self._cohort_runs.update(runs)
+                self._cohort_coordinators[replication] = coordinator
+        for run in self._cohort_runs.values():
+            run.remove()
+        self._cohort_runs.clear()
+        self._cohort_coordinators.clear()
+        self._run_contexts = None
 
-        This removes all runs that can be inferred from the setup: the default
-        scenario, scenarios found in parameter values, configured replications,
-        enabled day types, and any runs already built in this Python session.
-        """
-        for experiment in self._experiments:
-            for run in experiment._runs.values():
-                run.remove()
-        scenarios = {DEFAULT_SCENARIO}
-        scenarios.update(self.scenarios.names)
-        scenarios.update(scenario for scenario, _, _, _ in self._runs)
+    def _select_surveys(self, population: Population, surveys: list[MobilitySurvey]) -> list[MobilitySurvey]:
+        """Select surveys for the population countries and check their coverage."""
+        zones = population.transport_zones
+        countries = normalize_country_codes(getattr(zones, "countries", None))
+        if not countries and hasattr(zones, "study_area"):
+            countries = normalize_country_codes(getattr(zones.study_area, "countries", None))
+        if not countries:
+            raise ValueError("Population transport zones should expose a country list.")
 
-        replications = set(range(self.parameters.run.n_replications))
-        replications.update(replication for _, _, replication, _ in self._runs)
+        population_countries = set(countries)
+        survey_countries = {survey.inputs["parameters"].country for survey in surveys}
+        missing_countries = sorted(population_countries - survey_countries)
+        if missing_countries:
+            raise ValueError(
+                "PopulationGroupDayTrips requires at least one survey for each population country. "
+                f"Missing survey coverage for: {', '.join(missing_countries)}. "
+                f"Provided survey countries: {', '.join(sorted(survey_countries))}."
+            )
+        unused_countries = sorted(survey_countries - population_countries)
+        if unused_countries:
+            warnings.warn(
+                "Some provided surveys will not be used because their countries are absent from the population: "
+                + ", ".join(unused_countries) + ".",
+                stacklevel=2,
+            )
+        return [survey for survey in surveys if survey.inputs["parameters"].country in population_countries]
 
-        sensitivity_cases = [None]
-        for run in self._runs.values():
-            sensitivity_case = getattr(run, "sensitivity_case", None)
-            if sensitivity_case is not None and sensitivity_case not in sensitivity_cases:
-                sensitivity_cases.append(sensitivity_case)
+    def _collect_sensitivity_cases(self) -> list[SensitivityCase | None]:
+        """Return the unique, deterministic sensitivity cases available in a setup."""
+        sensitivity_values = collect_sensitivity_values(
+            {
+                "modes": self.modes,
+                "activities": self.activities,
+                "parameters": self.parameters,
+            }
+        )
+        by_name: dict[str, SensitivityValue] = {}
+        unnamed_sources = []
+        for value in sensitivity_values:
+            if value.name is None:
+                raise ValueError(
+                    "An unnamed sensitivity value occurs in a parameter that does not "
+                    "yet provide a stable automatic name. Give it an explicit name."
+                )
+            if value._unnamed_source is not None:
+                for source, previous_name in unnamed_sources:
+                    if source is value._unnamed_source and previous_name != value.name:
+                        raise ValueError(
+                            f"The same unnamed sensitivity value occurs at {previous_name!r} "
+                            f"and {value.name!r}. Give it an explicit name to vary both together."
+                        )
+                unnamed_sources.append((value._unnamed_source, value.name))
+            existing = by_name.get(value.name)
+            if existing is None:
+                by_name[value.name] = value
+                continue
+            if (
+                existing.label != value.label
+                or existing.variation_type != value.variation_type
+                or existing.variation_values != value.variation_values
+                or existing.variation_labels != value.variation_labels
+            ):
+                raise ValueError(
+                    "SensitivityValue names should be unique unless all "
+                    f"settings match. Conflicting name: {value.name!r}."
+                )
 
-        day_types = {DayType.WEEKDAY}
-        if self.parameters.periods.simulate_weekend:
-            day_types.add(DayType.WEEKEND)
-        day_types.update(day_type for _, _, _, day_type in self._runs)
+        cases: list[SensitivityCase | None] = [None]
+        for name in sorted(by_name):
+            cases.extend(by_name[name].cases())
+        return cases
 
-        for scenario in scenarios:
-            for sensitivity_case in sensitivity_cases:
-                for replication in replications:
-                    for day_type in day_types:
-                        self.run(
-                            day_type,
-                            scenario=scenario,
-                            sensitivity_case=sensitivity_case,
-                            replication=replication,
-                        ).remove()
+    def _validate_parameters(self, parameters: GroupDayTripsParameters) -> None:
+        """Warn when a behavior phase starts after the simulation ends."""
+        for phase in parameters.behavior_change.phases or []:
+            if phase.start_step > parameters.run.n_steps:
+                warnings.warn(
+                    f"Behavior phase {phase.scope.value!r} starts at step {phase.start_step}, "
+                    f"after the final simulation step {parameters.run.n_steps}.",
+                    stacklevel=3,
+                )
 
-        self._runs = {}
-        self._experiments = []
+    def _validate_scenarios(self, scenarios: list[Scenario], modes, activities, parameters) -> None:
+        """Check scenario declarations against each other and the model inputs."""
+        if not isinstance(scenarios, list):
+            raise TypeError("scenarios should be a list of Scenario objects or None.")
+        if not all(isinstance(scenario, Scenario) for scenario in scenarios):
+            raise TypeError("scenarios should contain Scenario objects.")
+        if not scenarios:
+            raise ValueError("At least one scenario must be declared and enabled.")
+        names = [scenario.name for scenario in scenarios]
+        duplicates = sorted(name for name in set(names) if names.count(name) > 1)
+        if duplicates:
+            raise ValueError(f"scenarios should not contain duplicate names: {duplicates}.")
+        enabled = {scenario.name for scenario in scenarios if scenario.enabled}
+        if not enabled:
+            raise ValueError("At least one scenario must be enabled.")
+        missing_references = sorted({
+            scenario.reference for scenario in scenarios
+            if scenario.reference is not None and scenario.reference not in names
+        })
+        if missing_references:
+            raise ValueError(f"Scenario.reference should point to a declared scenario. Missing references: {missing_references}.")
+        disabled_references = sorted({
+            scenario.reference for scenario in scenarios
+            if scenario.enabled and scenario.reference is not None and scenario.reference not in enabled
+        })
+        if disabled_references:
+            raise ValueError(f"Enabled scenarios must reference enabled scenarios. Disabled references: {disabled_references}.")
+
+        changes = collect_parameter_value_changes({
+            "modes": modes, "activities": activities, "parameters": parameters,
+        })
+        used = {name for change in changes for name in change.scenario_names}
+        undeclared = sorted(used - set(names) - {DEFAULT_SCENARIO})
+        if undeclared:
+            raise ValueError(f"Scenario-varying ParameterValue objects use undeclared scenarios. Missing declarations: {undeclared}.")
+        unused = sorted(enabled - used - {DEFAULT_SCENARIO})
+        if unused:
+            warnings.warn(
+                "Some declared scenarios do not change any ParameterValue in this "
+                f"setup: {unused}.", stacklevel=2,
+            )
+        for change in changes:
+            for name in enabled:
+                points = change.iteration_points_by_scenario.get(name, ())
+                unreachable = [step for step in points if step > parameters.run.n_steps]
+                if unreachable:
+                    warnings.warn(
+                        f"Scenario {name!r} changes {change.path} at steps {unreachable}, "
+                        f"after the final simulation step {parameters.run.n_steps}.",
+                        stacklevel=2,
+                    )
+
+    def _validate_outputs(self, outputs: dict[str, Output]) -> None:
+        """Check that outputs have names and valid declarations."""
+        if not isinstance(outputs, dict):
+            raise TypeError("outputs must be a dictionary of named output declarations.")
+        if not outputs:
+            raise ValueError("outputs must contain at least one output declaration.")
+        for name, declaration in outputs.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError("Output names must be non-empty strings.")
+            if not isinstance(declaration, Output):
+                raise TypeError(f"Output {name!r} must be a group day-trips output declaration.")
 
     def _validate_activities(self, activities: list[Activity] | None) -> None:
         """Check that activity inputs are present and usable."""

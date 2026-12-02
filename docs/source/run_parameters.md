@@ -104,7 +104,9 @@ parameters = mobility.GroupDayTripsParameters(
 )
 ```
 
-`simulate_weekend=False` means that only weekday runs are enabled. Set it to `True` if the study needs weekend results.
+`simulate_weekend=False` means that only weekday runs are enabled. To request
+weekend results, set it to `True` and create `PopulationGroupDayTrips` with
+`day_type="weekend"`. Each model runs one day type.
 
 During full replanning, Mobility samples one survey schedule per activity profile in each home zone with the default low effort. An activity profile is a set of allowed activities shared by demand groups. Each profile draws with replacement from its compatible schedules, using survey weights. For example, a zone with two profiles makes two draws with `k_activity_sequences=1`. Draws can repeat a schedule, so the number of distinct schedules can be smaller. The default `activity_support_threshold=0.02` includes an activity in a CSP's allowed set when at least 2% of its survey-weighted schedules include it. Set `k_activity_sequences=None` to use every eligible schedule.
 
@@ -303,8 +305,8 @@ previous outer allocation and applies the configured transition rules. Main
 trip outputs describe the behavioral allocation after the last outer update.
 The coordinated run then updates transport costs for that allocation without
 another candidate search. To inspect the MNL allocation from the last regular
-inner search, request `results.tables.mnl_od_mode_flows()` in
-`results.get_all(...)`. That diagnostic uses costs fixed at the start of the
+inner search, include `outputs.mnl_od_mode_flows()` in the model's `outputs`
+dictionary. That diagnostic uses costs fixed at the start of the
 last simulation step, before the behavioral and final transport-cost updates;
 it is not an estimate at the final costs. It is available for a coordinated
 run's last executed step.

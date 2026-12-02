@@ -82,7 +82,9 @@ def normalize_pydantic_for_hash(value: BaseModel) -> dict[str, Any]:
         "__pydantic__": value.__class__.__qualname__,
         # Preserve the existing JSON representation for ordinary parameters.
         # Nested assets use the same input-hash handler as direct dependencies.
-        "value": normalize_for_hash(value.model_dump(mode="json", fallback=normalize_for_hash)),
+        "value": normalize_for_hash(value.model_dump(
+            mode="json", fallback=normalize_for_hash, context={"asset_hash": True},
+        )),
     }
 
 

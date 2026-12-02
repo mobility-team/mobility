@@ -159,7 +159,7 @@ class Run:
         run_context_inputs = {
             # Stay-home utility uses the full 24 hours, including when scoring
             # candidates through the shared-section path.
-            "version": 62 if parameters.destination_sequences.sampling_method == "utility" else 57,
+            "version": 63 if parameters.destination_sequences.sampling_method == "utility" else 58,
             "population": population,
             "activities": activities,
             "modes": modes,
@@ -198,7 +198,7 @@ class Run:
             # Other cohort members can change this run's shared candidates.
             "cohort_state_identity": cohort_state_identity,
             # Compact candidate checkpoints use a different set of files.
-            "checkpoint_version": 38 if parameters.destination_sequences.sampling_method == "utility" else 33,
+            "checkpoint_version": 39 if parameters.destination_sequences.sampling_method == "utility" else 34,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
         self.run_context = SimpleNamespace(
@@ -298,8 +298,8 @@ class Run:
             != self._geometry_hashes
         ):
             raise RuntimeError(
-                "A timetable or road geometry file changed after this experiment was created. "
-                "Create a new experiment and result request to use the changed input."
+                "A timetable or road geometry file changed after this model was created. "
+                "Create a new PopulationGroupDayTrips to use the changed input."
             )
 
     def _execute(self) -> RunState:
@@ -340,7 +340,7 @@ class Run:
         return self.final_iteration_state.parameters_dataframe(recursive=recursive)
 
     def _ensure_coordinator(self) -> None:
-        """Give a directly constructed run the same engine as an experiment."""
+        """Give a directly constructed run the same coordinated engine."""
         if self.coordinated_run_asset is None:
             self.coordinated_run_key = 0
             self.coordinated_run_asset = MultiScenarioRunAsset({0: self})
@@ -575,7 +575,7 @@ class Run:
         if not transition_paths or missing_steps:
             raise RuntimeError(
                 "Transition events are missing for completed simulation steps "
-                f"{missing_steps}. Run the experiment again to regenerate them."
+                f"{missing_steps}. Run the model again to regenerate them."
             )
 
         transitions = [

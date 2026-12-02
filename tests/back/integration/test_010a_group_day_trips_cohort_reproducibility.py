@@ -1,5 +1,6 @@
 """Compare live results with an independent complete cohort execution."""
 
+
 import weakref
 import json
 import logging
@@ -11,6 +12,8 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import mobility
+import mobility.runtime.assets.dag_ui as dag_ui
+from mobility.group_day_trips import outputs as day_trip_outputs
 import mobility.trips.group_day_trips.plans.plan_updater as plan_updater_module
 import mobility.trips.group_day_trips.plans.shared_candidate_pool as shared_pool_module
 from mobility.activities import HomeActivity, OtherActivity, WorkActivity
@@ -18,7 +21,7 @@ from mobility.runtime.assets.graph import asset_graph_key
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
-from mobility.runtime.scenarios import Scenario, Scenarios
+from mobility.runtime.scenarios import Scenario
 from mobility.surveys.france import EMPMobilitySurvey
 from mobility.trips.group_day_trips import (
     BehaviorChangePhase,
@@ -45,7 +48,7 @@ from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringContext
 from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringLookup
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.result_table import ResultTable
-from mobility.trips.group_day_trips.sensitivity import collect_group_day_trips_sensitivity_cases
+from mobility.trips.group_day_trips.results.results import GroupDayTripsResults
 from mobility.trips.group_day_trips.transitions.transition_schema import TRANSITION_EVENT_SCHEMA
 from mobility.transport.graphs.modified.modifiers.speed_modifier import NewRoadModifier
 
@@ -57,6 +60,7 @@ def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, s
     )
     population = mobility.Population(zones, sample_size=test_data["population_sample_size"])
     return PopulationGroupDayTrips(
+        outputs={"parameters": day_trip_outputs.parameters()},
         population=population,
         modes=[mobility.CarMode(
             zones, congestion=congestion, generalized_cost_parameters=mobility.GeneralizedCostParameters(
@@ -70,7 +74,7 @@ def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, s
         )],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=population)],
         surveys=[EMPMobilitySurvey()],
-        scenarios=Scenarios([Scenario(name="project")]),
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
         parameters=GroupDayTripsParameters(
             outputs={"cache_step_events": record_events},
             run=GroupDayTripsRunParameters(
@@ -86,6 +90,51 @@ def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, s
                 k_mode_sequences=3, mode_sequence_search_parallel=False,
             ),
         ),
+    )
+
+
+def _test_model(setup, day_type="weekday", *, scenarios=None, replication=None,
+                replications=None, sensitivity_cases=None):
+    """Build a fresh fixed cohort for engine and checkpoint tests."""
+    selected = list(setup.scenarios if scenarios is None else scenarios)
+    declarations = [
+        scenario.model_copy(update={"enabled": scenario.name in selected})
+        for scenario in setup.scenario_definitions.values()
+    ]
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters, day_type=day_type,
+        scenarios=declarations, outputs={"parameters": day_trip_outputs.parameters()},
+    )
+    if sensitivity_cases is not None:
+        model.sensitivity_cases = list(sensitivity_cases)
+    model._test_replication = replication
+    model._test_replications = replications
+    return model
+
+
+def _test_run(model, day_type="weekday", *, scenario=None, sensitivity_case=None, replication=None):
+    """Access one internal run while preserving its full coordinated cohort."""
+    if replication is None:
+        replication = getattr(model, "_test_replication", None)
+    return model._cohort_run(
+        day_type, scenario=scenario, sensitivity_case=sensitivity_case,
+        replication=0 if replication is None else replication,
+    )
+
+
+def _test_results(model, day_type="weekday", *, scenarios=None, sensitivity_cases=None,
+                  replication=None, replications=None):
+    """Build an internal result scope over the model's existing cohort."""
+    if replication is None and replications is None:
+        replication = getattr(model, "_test_replication", None)
+        replications = getattr(model, "_test_replications", None)
+    return GroupDayTripsResults(
+        run=model._cohort_run, day_type=day_type,
+        scenarios=model.scenarios if scenarios is None else scenarios,
+        scenario_definitions=model.scenario_definitions,
+        sensitivity_cases=model.sensitivity_cases if sensitivity_cases is None else sensitivity_cases,
+        n_replications=model.n_replications, replication=replication, replications=replications,
     )
 
 
@@ -121,9 +170,9 @@ def test_restricted_choices_keep_the_same_transition_probabilities(test_data, mo
 
     monkeypatch.setattr(PlanUpdater, "_restrict_transition_choices", staticmethod(compare))
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", expand_unit_choices)
-    experiment = setup.experiment("weekday", scenarios=["default"], replication=0)
+    cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
     with asset_resolution_context():
-        experiment.run("weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+        _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
     assert checked, "The test must compare at least one restricted choice set."
 
 
@@ -160,8 +209,8 @@ def test_context_transition_distances_match_unit_calculation(test_data, monkeypa
         return result
 
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", compare)
-    experiment = setup.experiment("weekday", scenarios=["default"], replication=0)
-    experiment.run("weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+    cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
+    _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
     assert BehaviorChangeScope.MODE_REPLANNING in checked
 
 
@@ -216,8 +265,8 @@ def test_intermediate_restricted_scoring_preserves_reachable_flows(test_data, mo
 
     monkeypatch.setattr(PlanUpdater, "evaluate_candidate_pool", compare)
     monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    experiment = setup.experiment("weekday", scenarios=["default"], replication=0)
-    experiment.run("weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+    cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
+    _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
     assert checked, "The test must compare at least one restricted scoring batch."
     assert all(actual <= full for actual, full in checked)
     assert any(actual < full for actual, full in checked)
@@ -233,9 +282,9 @@ def test_single_scenario_and_batch_do_not_build_a_reusable_plan_catalogue(test_d
 
     # Section scoring still needs a compact score lookup during this batch.
     monkeypatch.setattr(PlanCatalogue, "from_candidates", classmethod(unexpected_cache))
-    experiment = setup.experiment("weekday", scenarios=["default"], replication=0)
+    cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
     with asset_resolution_context():
-        experiment.run("weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+        _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
 
 
 def test_single_batch_only_estimates_allocation_when_flows_are_requested(test_data, monkeypatch, tmp_path, caplog):
@@ -250,8 +299,8 @@ def test_single_batch_only_estimates_allocation_when_flows_are_requested(test_da
         return estimate(updater, *args, **kwargs)
 
     monkeypatch.setattr(PlanUpdater, "estimate_mnl_allocation", record_estimate)
-    experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    results = experiment.results()
+    cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    results = _test_results(cohort)
     trips = results.metrics.trip_count(by_variable="mode")
     trips.cache_path = tmp_path / "without-flows.parquet"
     trips.hash_path = tmp_path / "without-flows.hash"
@@ -261,7 +310,7 @@ def test_single_batch_only_estimates_allocation_when_flows_are_requested(test_da
     first["diagnostics"].close()
     assert not calls
 
-    results = experiment.results()
+    results = _test_results(cohort)
     trips = results.metrics.trip_count(by_variable="mode")
     trips.cache_path = tmp_path / "with-flows.parquet"
     trips.hash_path = tmp_path / "with-flows.hash"
@@ -304,9 +353,9 @@ def test_time_index_reuse_preserves_cohort_results_and_random_state(test_data, m
     monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_state)
     for enabled in (True, False):
         use_cache[0] = enabled
-        experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
+        cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
         with asset_resolution_context():
-            experiment.run("weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+            _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
     assert hits
     assert len(states) == 4
     for (actual_ids, actual_states), (expected_ids, expected_states) in zip(states[:2], states[2:]):
@@ -333,9 +382,9 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
     )
 
     def identities():
-        experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-        run = experiment.run("weekday", scenario="default")
-        result = experiment.results(scenarios=["default"])
+        cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+        run = _test_run(cohort, "weekday", scenario="default")
+        result = _test_results(cohort, scenarios=["default"])
         metric = result.metrics.trip_count(by_variable="mode")
         return (
             run.run_context.inputs_hash,
@@ -348,16 +397,16 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
         )
 
     before = identities()
-    experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    filtered = experiment.results(scenarios=["default"])
+    cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    filtered = _test_results(cohort, scenarios=["default"])
     old_request = filtered.metrics.trip_count(by_variable="mode")
     feed.write_bytes(b"revised timetable")
-    with pytest.raises(RuntimeError, match="Create a new experiment"):
+    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
         filtered.explain(trips=old_request)
-    with pytest.raises(RuntimeError, match="Create a new experiment"):
+    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
         old_request.get()
-    with pytest.raises(RuntimeError, match="Create a new experiment"):
-        experiment.run("weekday", scenario="default").table("plan_steps")
+    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
+        _test_run(cohort, "weekday", scenario="default").table("plan_steps")
     after = identities()
     assert before[0] == after[0]
     assert all(old != new for old, new in zip(before[1:], after[1:]))
@@ -369,7 +418,7 @@ def test_state_and_congestion_identity_include_search_and_cohort(test_data):
     setup.parameters.run.n_steps_per_cost_update = 1
 
     def identities(scenarios):
-        run = setup.experiment("weekday", scenarios=scenarios, replication=0).run(
+        run = _test_run(_test_model(setup, "weekday", scenarios=scenarios, replication=0),
             "weekday", scenario="default"
         )
         costs = run.iteration_transport_cost_assets[1]
@@ -390,6 +439,132 @@ def test_state_and_congestion_identity_include_search_and_cohort(test_data):
     assert all(first != second for first, second in zip(two_batches, two_scenarios))
 
 
+def test_configured_output_cohort_has_all_scenarios_and_sensitivity_cases(test_data):
+    """The flat workflow fixes a full joint cohort before executing outputs."""
+    setup = make_setup(test_data, n_steps=2, sensitivity=True)
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
+        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode", scenarios="default")},
+    )
+    plan = model.explain()
+    assert plan["cohort_member_count"] == 4
+    assert {(item["scenario"], item["sensitivity_case"]) for item in plan["lanes"][0]["cohort"]} == {
+        ("default", "base"), ("project", "base"),
+        ("default", "car_cost_1"), ("project", "car_cost_1"),
+    }
+    contexts = model.run_contexts
+    assert len({id(context.run.coordinated_run_asset) for context in contexts}) == 1
+
+
+def test_dag_viewer_uses_configured_scenario_and_sensitivity_contexts(test_data, monkeypatch):
+    setup = make_setup(test_data, n_steps=1, n_replications=2, sensitivity=True)
+    monkeypatch.setattr(dag_ui, "_raise_if_dash_is_missing", lambda: None)
+    monkeypatch.setattr(
+        MultiScenarioRunAsset, "get",
+        lambda *args, **kwargs: pytest.fail("The DAG viewer must not run the simulation."),
+    )
+    monkeypatch.setattr(dag_ui, "create_asset_dag_app_from_graph", lambda graph, **kwargs: graph)
+    graph = dag_ui.create_group_day_trips_dag_app(setup, scenarios=["project"])
+    contexts = {context for _, data in graph.nodes(data=True) for context in data["run_contexts"]}
+    assert contexts == {
+        "project|weekday|0", "project|weekday|1",
+        "project [car_cost_1]|weekday|0", "project [car_cost_1]|weekday|1",
+    }
+
+
+def test_sensitivity_display_labels_do_not_change_cohort_identity(test_data):
+    setup = make_setup(test_data, n_steps=1)
+
+    def identities(label):
+        car = mobility.CarMode(
+            setup.population.transport_zones,
+            generalized_cost_parameters=mobility.GeneralizedCostParameters(
+                cost_constant=mobility.SensitivityValue.relative(3.0, [-0.2], label=label),
+            ),
+        )
+        model = PopulationGroupDayTrips(
+            population=setup.population, modes=[car], activities=setup.activities,
+            surveys=setup.surveys, parameters=setup.parameters,
+            outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+        )
+        return [
+            (context.run.run_context.inputs_hash, context.run.iterations.run_inputs_hash)
+            for context in model.run_contexts
+        ]
+
+    assert identities("Car cost") == identities("Driving cost")
+
+
+def test_configured_output_matches_joint_scenario_results(test_data, tmp_path, monkeypatch):
+    """Compare public trip counts with an independently executed cohort."""
+    setup = make_setup(test_data, n_steps=1)
+    reference_model = _test_model(setup, scenarios=["default", "project"], replication=0)
+    reference_run = _test_run(reference_model)
+    reference_coordinator = reference_run.coordinated_run_asset
+    reference_states = reference_coordinator.get().final_states_by_run_key
+    reference = pl.concat([
+        reference_states[key].current_plan_steps
+        .filter(pl.col("activity_seq_id") != 0)
+        .group_by("mode")
+        .agg(pl.col("n_persons").sum().alias("trip_count"))
+        .with_columns(pl.lit(run.scenario).alias("scenario"), pl.col("mode").cast(pl.String))
+        for key, run in reference_coordinator.runs.items()
+    ]).sort(["scenario", "mode"])
+
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
+        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+    )
+    assert model._cohort_run("weekday") is not reference_run
+    metric_init = Metric.__init__
+
+    def isolated_metric(metric, *args, **kwargs):
+        metric_init(metric, *args, **kwargs)
+        metric.cache_path = tmp_path / metric.cache_path.name
+        metric.hash_path = metric.cache_path.with_suffix(".inputs-hash")
+
+    monkeypatch.setattr(Metric, "__init__", isolated_metric)
+    actual = model.get()["trips"].select("scenario", "mode", "trip_count").sort(["scenario", "mode"])
+    assert_frame_equal(actual, reference.select(actual.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
+
+
+def test_configured_outputs_run_scenarios_and_sensitivity_together(test_data):
+    """One small simulation returns every case in its tables and plot."""
+    setup = make_setup(test_data, n_steps=1, n_replications=2, sensitivity=True)
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=[Scenario(name="default"), Scenario(name="project")],
+        outputs={
+            "trips": day_trip_outputs.trip_count(by_variable="mode"),
+            "trips_by_seed": day_trip_outputs.trip_count(by_variable="mode", per_replication=True),
+            "steps": day_trip_outputs.plan_steps(columns=["scenario", "sensitivity_case"]),
+            "plot": day_trip_outputs.trip_count(
+                by_variable="mode", output="plot", show_sensitivity=True,
+            ),
+        },
+    )
+    values = model.get()
+    assert values["trips"].select("scenario", "sensitivity_case").unique().height == 4
+    assert values["trips_by_seed"].select("scenario", "sensitivity_case", "replication").unique().height == 8
+    means = values["trips_by_seed"].group_by("scenario", "sensitivity_case", "mode").agg(
+        pl.col("trip_count").mean(),
+    ).sort("scenario", "sensitivity_case", "mode")
+    expected = values["trips"].select("scenario", "sensitivity_case", "mode", "trip_count").sort(
+        "scenario", "sensitivity_case", "mode",
+    )
+    # These are independently reduced floating-point sums, so allow rounding
+    # at a scale far below one represented trip.
+    assert_frame_equal(means, expected, check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
+    assert values["steps"].collect().unique().height == 4
+    assert len(values["plot"].data) == 4
+    values["steps"].close()
+
+
 def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_path):
     """Editing a shared cohort member's road file invalidates filtered results."""
     road = tmp_path / "project-road.geojson"
@@ -404,9 +579,9 @@ def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_p
     setup.modes[0].inputs["travel_costs"].inputs["speed_modifiers"].append(modifier)
 
     def identities():
-        experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-        run = experiment.run("weekday", scenario="default")
-        metric = experiment.results(scenarios=["default"]).metrics.trip_count(by_variable="mode")
+        cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+        run = _test_run(cohort, "weekday", scenario="default")
+        metric = _test_results(cohort, scenarios=["default"]).metrics.trip_count(by_variable="mode")
         return (
             run.run_context.inputs_hash, run.iterations.run_inputs_hash,
             run.coordinated_run_asset._checkpoint_cohort_hash,
@@ -415,11 +590,11 @@ def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_p
         )
 
     before = identities()
-    experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    filtered = experiment.results(scenarios=["default"])
+    cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    filtered = _test_results(cohort, scenarios=["default"])
     old_request = filtered.metrics.trip_count(by_variable="mode")
     road.write_text("changed geometry", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="Create a new experiment"):
+    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
         old_request.get()
     after = identities()
     assert before[0] == after[0]
@@ -492,9 +667,9 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
     monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", record_final)
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", record_evaluation)
     monkeypatch.setattr(CompactCandidateSteps, "from_frame", classmethod(check_compaction))
-    experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    run = experiment.run("weekday")
-    results = experiment.results()
+    cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    run = _test_run(cohort, "weekday")
+    results = _test_results(cohort)
     requests = {
         "trips": results.metrics.trip_count(by_variable="mode"),
         "filtered": results.metrics.trip_count(by_variable="mode", modes=["car"]),
@@ -576,8 +751,8 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
     # Compare both supported candidate-history representations in the same
     # model: lossless compaction and the full-table fallback.
     monkeypatch.setattr(CompactCandidateSteps, "from_frame", classmethod(lambda cls, frame, **kwargs: frame))
-    other = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    reference = other.results()
+    other = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    reference = _test_results(other)
     comparisons = {
         "trips": reference.metrics.trip_count(by_variable="mode"),
         "filtered": reference.metrics.trip_count(by_variable="mode", modes=["car"]),
@@ -629,7 +804,7 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         })
 
     with asset_resolution_context():
-        other.run("weekday").coordinated_run_asset.get(step_consumer=consume_reference)
+        _test_run(other, "weekday").coordinated_run_asset.get(step_consumer=consume_reference)
         assert len(steps) == 4
         for (ids, states), (other_ids, other_states) in zip(steps[:2], steps[2:]):
             assert ids == other_ids
@@ -702,7 +877,7 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
 
     # An earlier-step-only request still advances the complete cohort, but
     # does not build post-update costs or diagnostics nobody requested.
-    first_only = setup.experiment("weekday", scenarios=["default", "project"], replication=0).results()
+    first_only = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
     first_metric = first_only.metrics.travel_time(by_variable="mode", steps=1)
     first_metric.cache_path = tmp_path / "first-only.parquet"
     first_metric.hash_path = tmp_path / "first-only.inputs-hash"
@@ -736,7 +911,7 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
 def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch, tmp_path):
     """Both seeds keep the full cohort and match separate full executions."""
     setup = make_setup(test_data, n_steps=1, n_replications=2, record_events=True)
-    results = setup.results("weekday", scenarios=["default", "project"])
+    results = _test_results(setup, "weekday", scenarios=["default", "project"])
     lanes = results.explain(steps=results.tables.plan_steps())["lanes"]
     assert [(lane["replication"], lane["seed"]) for lane in lanes] == [(0, 108), (1, 109)]
     observed = []
@@ -805,7 +980,7 @@ def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch,
     for context in results.run_contexts:
         assert not hasattr(context.run.coordinated_run_asset, "_cached_result")
 
-    reference = setup.results("weekday", scenarios=["default", "project"])
+    reference = _test_results(setup, "weekday", scenarios=["default", "project"])
     reference_requests = {
             "steps": reference.tables.plan_steps(columns=[
                 "scenario", "replication", "step", "mode", "n_persons"
@@ -874,7 +1049,7 @@ def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch,
 @pytest.mark.parametrize("table_name", ["plans", "plan_steps"])
 def test_direct_diagnostics_read_step_from_full_cohort(test_data, monkeypatch, table_name):
     setup = make_setup(test_data)
-    run = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+    run = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
     advance = MultiScenarioRunAsset._advance_cohort_step
     observed = []
 
@@ -900,7 +1075,7 @@ def test_direct_diagnostics_read_step_from_full_cohort(test_data, monkeypatch, t
 
 def test_direct_comparison_batches_selected_steps_and_scenarios(test_data, monkeypatch):
     setup = make_setup(test_data)
-    run = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+    run = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
     reference = next(member for member in run.coordinated_run_asset.runs.values() if member.scenario == "project")
     advance = MultiScenarioRunAsset._advance_cohort_step
     append = ResultTable._append
@@ -983,7 +1158,7 @@ def test_direct_comparison_batches_selected_steps_and_scenarios(test_data, monke
 
 def test_direct_paired_diagnostic_runs_each_replication_once(test_data, monkeypatch):
     setup = make_setup(test_data, n_replications=2)
-    contexts = setup.results("weekday", scenarios=["default", "project"]).run_contexts
+    contexts = _test_results(setup, "weekday", scenarios=["default", "project"]).run_contexts
     runs = {(context.replication, context.scenario): context.run for context in contexts}
     analysis = runs[(0, "default")].results()
     pairs = [(runs[(seed, "default")], runs[(seed, "project")]) for seed in (0, 1)]
@@ -1011,11 +1186,11 @@ def test_direct_paired_diagnostic_runs_each_replication_once(test_data, monkeypa
 
 def test_direct_sensitivity_comparison_shares_complete_cohort(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=1, sensitivity=True)
-    cases = collect_group_day_trips_sensitivity_cases(setup)
-    experiment = setup.experiment(
+    cases = setup.sensitivity_cases
+    cohort = _test_model(setup,
         "weekday", scenarios=["default", "project"], sensitivity_cases=cases, replication=0,
     )
-    run = experiment.run("weekday")
+    run = _test_run(cohort, "weekday")
     reference = next(
         member for member in run.coordinated_run_asset.runs.values()
         if member.scenario == run.scenario and member.sensitivity_case_id != run.sensitivity_case_id
@@ -1049,7 +1224,7 @@ def test_direct_sensitivity_comparison_shares_complete_cohort(test_data, monkeyp
 
 def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
-    results = setup.experiment("weekday", scenarios=["default", "project"], replication=0).results()
+    results = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
     dependency = results.tables.demand_groups(steps="all")
     metric = Metric(
         name="custom_group_count", results=results, dependencies=[dependency],
@@ -1096,7 +1271,7 @@ def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, t
 
 def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data, n_replications=2)
-    results = setup.results("weekday", scenarios=["default", "project"])
+    results = _test_results(setup, "weekday", scenarios=["default", "project"])
     dependency = results.tables.plan_steps(steps="all")
 
     class Reference(FileAsset):
@@ -1157,7 +1332,7 @@ def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp
 def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, monkeypatch, tmp_path):
     """Known tables and metrics still share a run alongside an unknown input."""
     setup = make_setup(test_data)
-    results = setup.results("weekday", scenarios=["default", "project"])
+    results = _test_results(setup, "weekday", scenarios=["default", "project"])
 
     class CustomInput(InMemoryAsset):
         def __init__(self):
@@ -1195,7 +1370,7 @@ def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, 
 
 def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
-    results = setup.results("weekday", scenarios=["default", "project"])
+    results = _test_results(setup, "weekday", scenarios=["default", "project"])
     trips = results.metrics.trip_count(by_variable="mode", steps="all")
     trips.cache_path = tmp_path / "trips.parquet"
     trips.hash_path = tmp_path / "trips.inputs-hash"
@@ -1247,7 +1422,7 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
 
 def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
-    results = setup.results("weekday", scenarios=["default", "project"])
+    results = _test_results(setup, "weekday", scenarios=["default", "project"])
     trips = results.metrics.trip_count(by_variable="mode", steps=1)
     trips.cache_path = tmp_path / "trips.parquet"
     trips.hash_path = tmp_path / "trips.inputs-hash"
@@ -1282,7 +1457,7 @@ def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypa
 
 def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
-    results = setup.results("weekday", scenarios=["default", "project"])
+    results = _test_results(setup, "weekday", scenarios=["default", "project"])
     trips = results.metrics.trip_count(by_variable="mode", steps=1)
     trips.cache_path = tmp_path / "first-trips.parquet"
     trips.hash_path = tmp_path / "first-trips.inputs-hash"
@@ -1314,7 +1489,7 @@ def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, mon
 def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
     setup.parameters.adaptive_search.max_search_batches = 2
-    results = setup.experiment("weekday", scenarios=["default", "project"], replication=0).results()
+    results = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
     flows = results.tables.mnl_od_mode_flows()
     metric = Metric(
         name="custom_flow_rows", results=results, dependencies=[flows],
@@ -1365,7 +1540,7 @@ def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_
 
 def test_cached_metric_does_not_trigger_unneeded_final_costs(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
-    results = setup.experiment("weekday", scenarios=["default", "project"], replication=0).results()
+    results = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
     metric = results.metrics.trip_count(by_variable="mode")
     metric.cache_path = tmp_path / "cached.parquet"
     metric.hash_path = tmp_path / "cached.inputs-hash"
@@ -1440,13 +1615,13 @@ def test_step_and_inner_flow_tables_do_not_build_final_costs(test_data, monkeypa
                 table.close()
         return values
 
-    actual = request_tables(setup.experiment(
+    actual = request_tables(_test_results(_test_model(setup,
         "weekday", scenarios=["default", "project"], replication=0,
-    ).results(), False)
+    ),), False)
     assert finalized == []
-    expected = request_tables(setup.experiment(
+    expected = request_tables(_test_results(_test_model(setup,
         "weekday", scenarios=["default", "project"], replication=0,
-    ).results(), True)
+    ),), True)
     assert finalized == [True]
     for name, value in actual.items():
         keys = [column for column, dtype in value.schema.items() if dtype not in (pl.Float32, pl.Float64)]
@@ -1456,7 +1631,7 @@ def test_step_and_inner_flow_tables_do_not_build_final_costs(test_data, monkeypa
 
 def test_direct_metric_batches_its_required_run_tables(test_data, monkeypatch):
     setup = make_setup(test_data)
-    run = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+    run = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
     steps = []
     advance = MultiScenarioRunAsset._advance_cohort_step
 
@@ -1528,8 +1703,8 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
 
     monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
     monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", check_release)
-    experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    run = experiment.run("weekday")
+    cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    run = _test_run(cohort, "weekday")
     with asset_resolution_context() as resolver:
         marker = InMemoryAsset({"name": "unrelated-caller-value"})
         marker_value = resolver.get_in_memory_asset(marker, object)
@@ -1575,8 +1750,8 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     assert tables["transitions"].schema == pl.Schema(TRANSITION_EVENT_SCHEMA)
     assert not hasattr(run.coordinated_run_asset, "_cached_result")
 
-    other = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    other_run = other.run("weekday")
+    other = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    other_run = _test_run(other, "weekday")
     reference = other_run.coordinated_run_asset.get().final_states_by_run_key[other_run.coordinated_run_key]
     assert len(records) == 10
     assert records[:2] == records[8:]
@@ -1590,7 +1765,7 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
 
 def test_directly_constructed_run_uses_same_cohort_engine(test_data):
     setup = make_setup(test_data, n_steps=1)
-    reference = setup.experiment("weekday", scenarios=["default"], replication=0).run("weekday")
+    reference = _test_run(_test_model(setup, "weekday", scenarios=["default"], replication=0), "weekday")
     expected = reference._execute()
     standalone = Run(
         population=reference.population, transport_costs=reference.transport_costs,
@@ -1622,8 +1797,8 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     monkeypatch.setattr("mobility.trips.group_day_trips.core.run.Iterations", IsolatedIterations)
     setup = make_setup(test_data, n_steps=1, record_events=True)
     setup.parameters.outputs.checkpoint_each_step = True
-    first = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    run = first.run("weekday")
+    first = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    run = _test_run(first, "weekday")
     run._execute()
     asset = run.iterations.iteration(1).checkpoint_assets()["current_plans"]
     original = pl.read_parquet(asset.cache_path)
@@ -1632,7 +1807,7 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     original_events = pl.read_parquet(event_path)
     event_path.unlink()
 
-    # Reusing the same experiment is still a new execution. It must not keep
+    # Reusing the same cohort is still a new execution. It must not keep
     # the previous execution's checkpoint-saved flags.
     run._execute()
     assert_frame_equal(pl.read_parquet(asset.cache_path).sort(original.columns),
@@ -1641,8 +1816,8 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     asset.hash_path.unlink()
     event_path.unlink()
 
-    second = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    second_run = second.run("weekday")
+    second = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    second_run = _test_run(second, "weekday")
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is None
                for member in second_run.coordinated_run_asset.runs.values())
     second_run._execute()
@@ -1651,12 +1826,12 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     rewritten_events = pl.read_parquet(event_path)
     assert rewritten_events.schema == original_events.schema
     assert rewritten_events.height == original_events.height
-    third = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    third_run = third.run("weekday")
+    third = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    third_run = _test_run(third, "weekday")
     assert third_run.coordinated_run_asset._prepare_checkpoint_resume() == 1
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is not None
                for member in third_run.coordinated_run_asset.runs.values())
-    # Recheck files when execution starts, not just when the experiment is built.
+    # Recheck files when execution starts, not just when the cohort is built.
     asset.hash_path.unlink()
     third_run._execute()
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is None
@@ -1692,9 +1867,9 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
         return assets, next_states, search
 
     monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    first = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    first_run = first.run("weekday")
-    first_results = first.results()
+    first = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    first_run = _test_run(first, "weekday")
+    first_results = _test_results(first)
     first_metric = first_results.metrics.trip_count(by_variable="mode", steps="all")
     first_metric.cache_path = tmp_path / "first-metric.parquet"
     first_metric.hash_path = tmp_path / "first-metric.inputs-hash"
@@ -1707,13 +1882,13 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     saved_times = [path.stat().st_mtime_ns for path in saved]
     assert coordinator._checkpoint_manifest_path(2).exists()
 
-    resumed = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    resumed_run = resumed.run("weekday")
+    resumed = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    resumed_run = _test_run(resumed, "weekday")
     assert resumed_run.coordinated_run_asset._prepare_checkpoint_resume() == 2
     assert all(asset.resume_checkpoint_loader is not None
                for member in resumed_run.coordinated_run_asset.runs.values()
                for asset in member.iteration_state_assets)
-    resumed_metric = resumed.results().metrics.trip_count(by_variable="mode", steps="all")
+    resumed_metric = _test_results(resumed).metrics.trip_count(by_variable="mode", steps="all")
     resumed_metric.cache_path = tmp_path / "resumed-metric.parquet"
     resumed_metric.hash_path = tmp_path / "resumed-metric.inputs-hash"
     actual = resumed_metric.get()
@@ -1721,9 +1896,9 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     assert all(asset._loaded_checkpoint for member in resumed_run.coordinated_run_asset.runs.values()
                for asset in member.iteration_state_assets)
     assert_frame_equal(actual, baseline, check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    final_only = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    final_run = final_only.run("weekday")
-    final_metric = final_only.results().metrics.trip_count(by_variable="mode", steps=2)
+    final_only = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    final_run = _test_run(final_only, "weekday")
+    final_metric = _test_results(final_only).metrics.trip_count(by_variable="mode", steps=2)
     final_metric.cache_path = tmp_path / "final-metric.parquet"
     final_metric.hash_path = tmp_path / "final-metric.inputs-hash"
     final_value = final_metric.get()
@@ -1746,9 +1921,9 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     # checkpoint, even if another scenario's step-two files were saved.
     coordinator._checkpoint_manifest_path(2).unlink()
     next(iter(coordinator.runs.values())).iterations.iteration(2).checkpoint_assets()["current_plans"].hash_path.unlink()
-    partial = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    partial_run = partial.run("weekday")
-    partial_metric = partial.results().metrics.trip_count(by_variable="mode", steps=2)
+    partial = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    partial_run = _test_run(partial, "weekday")
+    partial_metric = _test_results(partial).metrics.trip_count(by_variable="mode", steps=2)
     partial_metric.cache_path = tmp_path / "partial-metric.parquet"
     partial_metric.hash_path = tmp_path / "partial-metric.inputs-hash"
     partial_value = partial_metric.get()
@@ -1766,7 +1941,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
                            check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
     # A marker from this cohort cannot authorize a different scenario set.
-    smaller = setup.experiment("weekday", scenarios=["default"], replication=0).run("weekday")
+    smaller = _test_run(_test_model(setup, "weekday", scenarios=["default"], replication=0), "weekday")
     assert smaller.coordinated_run_asset._prepare_checkpoint_resume() == 0
     assert all(asset.resume_checkpoint_loader is None for asset in smaller.iteration_state_assets)
 
@@ -1775,7 +1950,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     membership_path = candidate_files["membership"]
     original_membership = membership_path.read_bytes()
     membership_path.unlink()
-    missing_candidates = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+    missing_candidates = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
     assert missing_candidates.coordinated_run_asset._prepare_checkpoint_resume() == 0
     assert all(asset.resume_checkpoint_loader is None
                for member in missing_candidates.coordinated_run_asset.runs.values()
@@ -1786,7 +1961,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
         event_path = next(iter(coordinator.runs.values())).iteration_state_assets[0].transition_events_asset.cache_path
         original_events = event_path.read_bytes()
         event_path.unlink()
-        missing_events = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+        missing_events = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
         assert missing_events.coordinated_run_asset._prepare_checkpoint_resume() == 0
         assert all(asset.resume_checkpoint_loader is None
                    for member in missing_events.coordinated_run_asset.runs.values()
@@ -1795,7 +1970,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
 
     # A missing file in one member must disable resume for the whole cohort.
     saved[0].unlink()
-    incomplete = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+    incomplete = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
     assert incomplete.coordinated_run_asset._prepare_checkpoint_resume() == 0
     assert all(asset.resume_checkpoint_loader is None
                for member in incomplete.coordinated_run_asset.runs.values()
@@ -1807,17 +1982,17 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     checkpoint_folder = tmp_path / "extended-checkpoints"
     short_setup = make_setup(test_data, n_steps=1, record_events=record_events)
     short_setup.parameters.outputs.checkpoint_each_step = True
-    short_run = short_setup.experiment(
+    short_run = _test_run(_test_model(short_setup,
         "weekday", scenarios=["default", "project"], replication=0
-    ).run("weekday")
+    ), "weekday")
     short_run._execute()
-    extended = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    extended_run = extended.run("weekday")
+    extended = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+    extended_run = _test_run(extended, "weekday")
     assert extended_run.coordinated_run_asset._prepare_checkpoint_resume() == 1
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is not None
                and member.iteration_state_assets[1].resume_checkpoint_loader is None
                for member in extended_run.coordinated_run_asset.runs.values())
-    extended_metric = extended.results().metrics.trip_count(by_variable="mode", steps="all")
+    extended_metric = _test_results(extended).metrics.trip_count(by_variable="mode", steps="all")
     extended_metric.cache_path = tmp_path / "extended-metric.parquet"
     extended_metric.hash_path = tmp_path / "extended-metric.inputs-hash"
     extended_values = extended_metric.get()
@@ -1837,9 +2012,9 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
 def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monkeypatch, tmp_path):
     """A result view and a cache hit must not change shared candidate generation."""
     setup = make_setup(test_data, n_steps=1, sensitivity=True)
-    cases = collect_group_day_trips_sensitivity_cases(setup)
+    cases = setup.sensitivity_cases
     assert len(cases) == 2 and cases[0] is None
-    experiment = setup.experiment(
+    cohort = _test_model(setup,
         "weekday", scenarios=["default", "project"], sensitivity_cases=cases, replication=0
     )
     records = []
@@ -1856,13 +2031,13 @@ def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monk
         return assets, next_states, search
 
     monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    full = experiment.results()
+    full = _test_results(cohort)
     full_metric = full.metrics.trip_count(by_variable="mode")
     full_metric.cache_path = tmp_path / "full-sensitivity.parquet"
     full_metric.hash_path = tmp_path / "full-sensitivity.inputs-hash"
     all_values = full_metric.get()
 
-    selected = experiment.results(scenarios=["project"], sensitivity_cases=[cases[1]])
+    selected = _test_results(cohort, scenarios=["project"], sensitivity_cases=[cases[1]])
     selected_metric = selected.metrics.trip_count(by_variable="mode")
     selected_metric.cache_path = tmp_path / "selected-sensitivity.parquet"
     selected_metric.hash_path = tmp_path / "selected-sensitivity.inputs-hash"

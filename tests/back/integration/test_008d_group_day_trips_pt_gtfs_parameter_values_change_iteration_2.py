@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import os
 import pathlib
 
@@ -157,23 +159,29 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, gtfs_sou
     feed = _build_gtfs_zip(zones, output_name="restart-test-line.zip", segment_travel_time=300.0)
     population = mobility.Population(zones, sample_size=test_data["population_sample_size"])
     setup = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=population,
         modes=_build_modes(zones, [feed], gtfs_sources_folder, congestion=True),
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=population)],
-        surveys=[EMPMobilitySurvey()], scenarios=mobility.Scenarios([mobility.Scenario(name="project")]),
+        surveys=[EMPMobilitySurvey()], scenarios=[mobility.Scenario(name="default"), mobility.Scenario(name="project")],
         parameters=GroupDayTripsParameters(
             run=GroupDayTripsRunParameters(n_steps=2, n_steps_per_cost_update=1),
             outputs=GroupDayTripsOutputParameters(checkpoint_each_step=True),
             mode_sequences=GroupDayTripsModeSequenceParameters(mode_sequence_search_parallel=False),
         ),
     )
-    first = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    first_run = first.run("weekday")
+    first_run = setup._cohort_run("weekday")
     first_run._execute()
     coordinator = first_run.coordinated_run_asset
     expected = {key: run.iterations.iteration(2).load_state() for key, run in coordinator.runs.items()}
     coordinator._checkpoint_manifest_path(2).unlink()
-    resumed = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+    restarted = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=list(setup.scenario_definitions.values()),
+        outputs={"parameters": _test_output_declaration()},
+    )
+    resumed = restarted._cohort_run("weekday")
     assert resumed.coordinated_run_asset._prepare_checkpoint_resume() == 1
     resumed._execute()
     # Identical scenarios can share the same in-memory state asset.
@@ -250,6 +258,7 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     )
 
     static = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=_build_modes(
             transport_zones,
@@ -271,6 +280,7 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     )
 
     dynamic = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=_build_modes(
             transport_zones,
@@ -291,8 +301,8 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
         parameters=common_parameters,
     )
 
-    static_run = static.run("weekday")
-    dynamic_run = dynamic.run("weekday")
+    static_run = static._cohort_run("weekday")
+    dynamic_run = dynamic._cohort_run("weekday")
     static_costs = static_run.table("costs")
     dynamic_costs = dynamic_run.table("costs")
     dynamic_transitions = dynamic_run.table("transitions")

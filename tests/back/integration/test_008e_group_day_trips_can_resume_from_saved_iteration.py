@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import pytest
 
 import mobility
@@ -51,6 +53,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
     )
 
     return PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=[car_mode, walk_mode, bicycle_mode, public_transport_mode],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -86,7 +89,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
 )
 def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data, gtfs_sources_folder):
     pop_trips = _build_group_day_trips(test_data, gtfs_sources_folder)
-    run = pop_trips.run("weekday")
+    run = pop_trips._cohort_run("weekday")
     run.remove()
 
     run._execute()
@@ -104,7 +107,7 @@ def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data,
 
     # Checkpointing is opt-in. The next identical run resumes from these saved
     # states while rebuilding its transient result tables in memory.
-    rerun = _build_group_day_trips(test_data, gtfs_sources_folder).run("weekday")
+    rerun = _build_group_day_trips(test_data, gtfs_sources_folder)._cohort_run("weekday")
     assert rerun.final_iteration_state.inputs_hash == run.final_iteration_state.inputs_hash
 
     rerun._execute()

@@ -7,7 +7,7 @@ import polars as pl
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import get_current_asset_resolver
-from mobility.runtime.temporary import temporary_disk_limit, temporary_file_writer
+from mobility.runtime.temporary import temporary_file_writer
 
 
 class VehicleODFlowsAsset(InMemoryAsset):
@@ -50,6 +50,11 @@ class VehicleODFlowsAsset(InMemoryAsset):
         if resolver is None:
             raise RuntimeError("Vehicle OD flows need an active asset resolution context.")
         self.cache_path = resolver.temporary_asset_path(self, suffix=".parquet")
+        # A previous consumer may still have this file mapped even after the
+        # resolver releases the in-memory asset. Its input hash identifies the
+        # same flows, so reuse it instead of overwriting an open file.
+        if self.cache_path.is_file():
+            return self.cache_path
         person_flows = self.person_od_flows_by_mode.get()
         if person_flows is None:
             person_flows = pl.DataFrame(
@@ -86,11 +91,8 @@ class VehicleODFlowsAsset(InMemoryAsset):
         else:
             df = pd.DataFrame(columns=["from", "to", "vehicle_volume"])
 
-        if temporary_disk_limit() is None:
-            df.to_parquet(self.cache_path, index=False)
-        else:
-            with temporary_file_writer(self.cache_path) as file:
-                df.to_parquet(file, index=False)
+        with temporary_file_writer(self.cache_path) as file:
+            df.to_parquet(file, index=False)
         logging.debug("Transient road vehicle OD flows are ready.")
 
         return self.cache_path

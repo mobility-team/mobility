@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import polars as pl
 import pytest
 
@@ -39,6 +41,7 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
     walk_mode = mobility.WalkMode(transport_zones)
 
     pop_trips = PopulationGroupDayTrips(
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=[car_mode, walk_mode],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -70,7 +73,7 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
         ),
     )
 
-    weekday_run = pop_trips.run("weekday")
+    weekday_run = pop_trips._cohort_run("weekday")
     weekday_plan_steps = weekday_run.table("plan_steps")
     weekday_transitions = weekday_run.table("transitions")
     destination_sequences_1 = weekday_run.iteration_state_assets[0].destination_sequences.get()

@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips import outputs
 import pytest
 import polars as pl
 
@@ -59,6 +61,7 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
     )
 
     baseline = PopulationGroupDayTrips(
+        outputs={"plan_steps": outputs.plan_steps(), "costs": outputs.costs()},
         population=pop,
         modes=[
             baseline_car_mode,
@@ -116,6 +119,7 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
     )
 
     congested = PopulationGroupDayTrips(
+        outputs={"plan_steps": outputs.plan_steps(), "costs": outputs.costs()},
         population=pop,
         modes=[
             congested_car_mode,
@@ -143,13 +147,21 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
         ),
     )
 
-    baseline_run = baseline.run("weekday")
-    congested_run = congested.run("weekday")
+    baseline_outputs = baseline.get()
+    try:
+        baseline_plan_steps = baseline_outputs["plan_steps"].collect()
+        baseline_costs = baseline_outputs["costs"].collect()
+    finally:
+        for table in baseline_outputs.values():
+            table.close()
 
-    baseline_plan_steps = baseline_run.table("plan_steps")
-    congested_plan_steps = congested_run.table("plan_steps")
-    baseline_costs = baseline_run.table("costs")
-    congested_costs = congested_run.table("costs")
+    congested_outputs = congested.get()
+    try:
+        congested_plan_steps = congested_outputs["plan_steps"].collect()
+        congested_costs = congested_outputs["costs"].collect()
+    finally:
+        for table in congested_outputs.values():
+            table.close()
 
     assert baseline_plan_steps.height > 0
     assert congested_plan_steps.height > 0

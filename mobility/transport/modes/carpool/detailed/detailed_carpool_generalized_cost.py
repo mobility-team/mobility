@@ -5,7 +5,7 @@ import numpy as np
 from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from mobility.runtime.parameter_values import PopulationSegmentValue
+from mobility.runtime.parameter_values import PopulationSegmentValue, bind_sensitivity_names
 from mobility.transport.costs.generalized_cost import GeneralizedCost
 from mobility.transport.costs.od_flows_asset import VehicleODFlowsAsset
 from mobility.transport.costs.parameters.cost_of_time_parameters import CostOfTimeParameters
@@ -14,6 +14,7 @@ from mobility.transport.costs.parameters.cost_of_time_parameters import CostOfTi
 class DetailedCarpoolGeneralizedCost(GeneralizedCost):
     
     def __init__(self, travel_costs, parameters):
+        parameters = bind_sensitivity_names(parameters, "carpool.generalized_cost")
         inputs = {
             "travel_costs": travel_costs,
             "parameters": parameters
