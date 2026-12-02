@@ -1,7 +1,8 @@
 
-from mobility.group_day_trips.outputs import parameters as _test_output_declaration
+from mobility.group_day_trips import outputs
 import pytest
 import polars as pl
+from polars.testing import assert_frame_equal
 
 import mobility
 from mobility.activities import HomeActivity, OtherActivity, WorkActivity
@@ -34,7 +35,7 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
     
     # Reuse the results from test 009
     pop_trips = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+        outputs={"trips": outputs.trip_count(by_variable="mode"), "steps": outputs.plan_steps()},
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -56,13 +57,18 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
         )
     )
 
-    metrics_run_1 = pop_trips.run("weekday").results().metrics.aggregate()
+    first = pop_trips.get()
+    try:
+        steps_run_1 = first["steps"].collect()
+    finally:
+        first["steps"].close()
+    metrics_run_1 = first["trips"]
     
     # Remove the results then re run the model with the same inputs
     pop_trips.remove()
     
     pop_trips = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+        outputs={"trips": outputs.trip_count(by_variable="mode"), "steps": outputs.plan_steps()},
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -84,17 +90,25 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
         )
     )
 
-    metrics_run_2 = pop_trips.run("weekday").results().metrics.aggregate()
+    second = pop_trips.get()
+    try:
+        steps_run_2 = second["steps"].collect()
+    finally:
+        second["steps"].close()
+    metrics_run_2 = second["trips"]
     
-    # Compare results between runs
-    comparison = (
-        metrics_run_1 
-        .join(metrics_run_2, on=["country", "variable"])
-        .with_columns(
-            delta=(pl.col("value_right") - pl.col("value")).abs()
+    # Raw tables are transient, so both calls execute the simulation.
+    def represented_travel(steps):
+        return (
+            steps.group_by("mode")
+            .agg(
+                persons=pl.col("n_persons").sum(),
+                distance=(pl.col("n_persons") * pl.col("distance")).sum(),
+            )
+            .sort("mode")
         )
-        .select("delta").sum().item()
-    )
-    
-    assert comparison < 1e-9
 
+    assert_frame_equal(represented_travel(steps_run_1), represented_travel(steps_run_2),
+                       check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
+    assert_frame_equal(metrics_run_1.sort("mode"), metrics_run_2.sort("mode"),
+                       check_exact=False, rel_tol=1e-12, abs_tol=1e-9)

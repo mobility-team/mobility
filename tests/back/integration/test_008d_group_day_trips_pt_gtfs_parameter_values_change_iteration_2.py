@@ -170,13 +170,18 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, gtfs_sou
             mode_sequences=GroupDayTripsModeSequenceParameters(mode_sequence_search_parallel=False),
         ),
     )
-    first = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
-    first_run = first.run("weekday")
+    first_run = setup._cohort_run("weekday")
     first_run._execute()
     coordinator = first_run.coordinated_run_asset
     expected = {key: run.iterations.iteration(2).load_state() for key, run in coordinator.runs.items()}
     coordinator._checkpoint_manifest_path(2).unlink()
-    resumed = setup.experiment("weekday", scenarios=["default", "project"], replication=0).run("weekday")
+    restarted = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, parameters=setup.parameters,
+        scenarios=list(setup.scenario_definitions.values()),
+        outputs={"parameters": _test_output_declaration()},
+    )
+    resumed = restarted._cohort_run("weekday")
     assert resumed.coordinated_run_asset._prepare_checkpoint_resume() == 1
     resumed._execute()
     # Identical scenarios can share the same in-memory state asset.
@@ -296,8 +301,8 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
         parameters=common_parameters,
     )
 
-    static_run = static.run("weekday")
-    dynamic_run = dynamic.run("weekday")
+    static_run = static._cohort_run("weekday")
+    dynamic_run = dynamic._cohort_run("weekday")
     static_costs = static_run.table("costs")
     dynamic_costs = dynamic_run.table("costs")
     dynamic_transitions = dynamic_run.table("transitions")

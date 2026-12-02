@@ -732,7 +732,7 @@ class GroupDayTripsResultMetrics:
             if reference_scenario not in self.results.scenarios:
                 raise ValueError(
                     f"Reference scenario {reference_scenario!r} is not in this result view. "
-                    "Include it in the experiment and select it in the results."
+                    "Include it as an enabled scenario in the model."
                 )
         if reference_kind == "external" and self._has_metric_filter(
             home_zone_ids=home_zone_ids,

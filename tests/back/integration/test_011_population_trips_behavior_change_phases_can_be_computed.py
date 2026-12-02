@@ -73,7 +73,7 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
         ),
     )
 
-    weekday_run = pop_trips.run("weekday")
+    weekday_run = pop_trips._cohort_run("weekday")
     weekday_plan_steps = weekday_run.table("plan_steps")
     weekday_transitions = weekday_run.table("transitions")
     destination_sequences_1 = weekday_run.iteration_state_assets[0].destination_sequences.get()

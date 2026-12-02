@@ -84,6 +84,24 @@ def test_vehicle_od_flows_share_when_upstream_person_flows_are_the_same(project_
     assert first_vehicle_flows.inputs_hash == second_vehicle_flows.inputs_hash
 
 
+def test_vehicle_od_flows_reuse_file_after_value_is_released(project_dir, monkeypatch):
+    flows = pl.DataFrame({"from": [1], "to": [2], "mode": ["car"], "flow_volume": [10.0]})
+    asset = VehicleODFlowsAsset(
+        person_od_flows_by_mode=_PersonODFlowsAsset(source_key="same", flows=flows),
+        road_flow_parameters=[{"mode_name": "car", "vehicles_per_person": 1.0}],
+    )
+    with asset_resolution_context() as resolver:
+        first_path = asset.get()
+        resolver.release_in_memory_asset(asset)
+
+        def unexpected_write(*args, **kwargs):
+            raise AssertionError("Existing temporary flows should not be overwritten.")
+
+        monkeypatch.setattr(pd.DataFrame, "to_parquet", unexpected_write)
+        assert asset.get() == first_path
+        assert pl.read_parquet(first_path)["vehicle_volume"].to_list() == [10.0]
+
+
 def test_vehicle_od_flows_do_not_share_by_flow_content_only(project_dir):
     flows = pl.DataFrame(
         {

@@ -127,8 +127,8 @@ def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, gtf
         ),
     )
 
-    static_run = static.run("weekday")
-    dynamic_run = dynamic.run("weekday")
+    static_run = static._cohort_run("weekday")
+    dynamic_run = dynamic._cohort_run("weekday")
 
     assert dynamic_run.initial_iteration_state.inputs_hash == static_run.initial_iteration_state.inputs_hash
     # The coordinated run identity includes the full scenario and its future

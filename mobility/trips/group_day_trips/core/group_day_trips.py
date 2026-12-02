@@ -59,7 +59,7 @@ def _build_cohort_lane(setup, parameters, day_type, scenarios, sensitivity_cases
     )
     cohort_state_identity = _cohort_state_fingerprint(cohort_inputs, setup.activities, setup.modes)
     logging.info(
-        "Experiment lane | day_type=%s | scenarios=%s | sensitivity_cases=%s | replication=%s | seed=%s | steps=%s",
+        "Simulation lane | day_type=%s | scenarios=%s | sensitivity_cases=%s | replication=%s | seed=%s | steps=%s",
         day_type.value, scenarios,
         ["base" if case is None else case.case_id for case in cases], replication,
         parameters.run.seed_for_replication(replication), parameters.run.n_steps,

@@ -50,6 +50,11 @@ class VehicleODFlowsAsset(InMemoryAsset):
         if resolver is None:
             raise RuntimeError("Vehicle OD flows need an active asset resolution context.")
         self.cache_path = resolver.temporary_asset_path(self, suffix=".parquet")
+        # A previous consumer may still have this file mapped even after the
+        # resolver releases the in-memory asset. Its input hash identifies the
+        # same flows, so reuse it instead of overwriting an open file.
+        if self.cache_path.is_file():
+            return self.cache_path
         person_flows = self.person_od_flows_by_mode.get()
         if person_flows is None:
             person_flows = pl.DataFrame(
