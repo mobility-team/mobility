@@ -18,7 +18,7 @@ from mobility.runtime.assets.graph import asset_graph_key
 from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.activities.activity import (
-    resolve_activity_time_rigidity,
+    activity_time_rigidity,
     resolve_activity_parameters,
 )
 from mobility.trips.group_day_trips.core.progress import get_group_day_trips_progress
@@ -1831,8 +1831,6 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         """Return schedule timing rigidity for the scenario and iteration."""
         if iteration == state_asset.iteration:
             return state_asset.inputs["activity_time_rigidity_by_activity"]
-        return resolve_activity_time_rigidity(
-            run.activities,
-            iteration,
-            scenario=run.scenario_context,
+        return activity_time_rigidity(
+            run.activities, MultiScenarioRunAsset._resolved_activity_parameters(run, state_asset, iteration),
         )

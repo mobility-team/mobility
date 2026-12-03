@@ -307,15 +307,17 @@ def resolve_activity_time_rigidity(
 ) -> dict[str, float]:
     """Resolve activity time rigidity with anchor-based defaults."""
 
+    return activity_time_rigidity(activities, resolve_activity_parameters(activities, iteration, scenario))
+
+
+def activity_time_rigidity(
+    activities: list[Activity], resolved_parameters: dict[str, ActivityParameters],
+) -> dict[str, float]:
+    """Apply anchor defaults to already-resolved activity parameters."""
     rigidity_by_activity: dict[str, float] = {}
     for activity in activities:
-        parameters = activity.get_parameters_for_iteration(
-            iteration,
-            scenario=scenario,
-        )
-        rigidity = parameters.activity_time_rigidity
+        rigidity = resolved_parameters[activity.name].activity_time_rigidity
         if rigidity is None:
             rigidity = 1.0 if activity.is_anchor else 0.0
         rigidity_by_activity[activity.name] = float(rigidity)
-
     return rigidity_by_activity

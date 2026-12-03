@@ -153,14 +153,19 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             raise ValueError("Weekend simulation requires periods.simulate_weekend=True.")
         self._cohort_coordinators = {}
         sensitivity_cases = self._collect_sensitivity_cases()
+        members = expand_scenarios(scenarios, sensitivity_cases)
+        scenario_order = {item.name: index for index, item in enumerate(scenarios)}
+        case_order = {"base" if case is None else case.case_id: index
+                      for index, case in enumerate(sensitivity_cases)}
+        display_members = sorted(members, key=lambda item: (scenario_order[item.name], case_order[item.sensitivity_case_id]))
         _GroupDayTripsScope.__init__(
             self, run=self._cohort_run, day_type=self.day_type.value,
-            scenarios=scenarios,
-            sensitivity_cases=sensitivity_cases,
-            expanded_scenarios=expand_scenarios(scenarios, sensitivity_cases),
+            expanded_scenarios=display_members,
             n_replications=self.parameters.run.n_replications,
             legacy_views=False,
         )
+        # Keep all declarations available on the model, including disabled ones.
+        self.scenario_definitions = {item.name: item for item in scenarios}
         self._fixed_parameters_hash = hash_inputs({"parameters": self.parameters})
         self._fixed_scenarios = tuple(self.scenarios)
         self._fixed_scenario_definitions = hash_inputs({"scenarios": self.scenario_definitions})
@@ -269,7 +274,8 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
     def _cohort_lane(self, replication):
         if replication not in self._cohort_coordinators:
             self._cohort_coordinators[replication] = _build_cohort_lane(
-                self, self.parameters, DayType(self.day_type), self.expanded_scenarios, replication,
+                self, self.parameters, DayType(self.day_type),
+                sorted(self.expanded_scenarios, key=lambda item: item.scenario_id), replication,
             )
         return self._cohort_coordinators[replication]
 

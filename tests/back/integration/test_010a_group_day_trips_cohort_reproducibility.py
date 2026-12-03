@@ -133,9 +133,6 @@ def _test_results(model, day_type="weekday", *, scenarios=None, sensitivity_case
         replications = getattr(model, "_test_replications", None)
     return GroupDayTripsResults(
         run=model._cohort_run, day_type=day_type,
-        scenarios=model.scenarios if scenarios is None else scenarios,
-        scenario_definitions=model.scenario_definitions,
-        sensitivity_cases=model.sensitivity_cases if sensitivity_cases is None else sensitivity_cases,
         expanded_scenarios=[item for item in model.expanded_scenarios
                             if item.name in (model.scenarios if scenarios is None else scenarios)
                             and item.sensitivity_case_id in {"base" if case is None else case.case_id
@@ -2146,8 +2143,8 @@ def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
             scenarios=[Scenario(name=name) for name in names],
             outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
         )
-        ids = [(item.scenario_id, item.name, item.sensitivity_case_id)
-               for item in model.expanded_scenarios]
+        ids = sorted((item.scenario_id, item.name, item.sensitivity_case_id)
+                     for item in model.expanded_scenarios)
         coordinator = _test_run(model).coordinated_run_asset
         states = coordinator.get().final_states_by_run_key
         return ids, {key: (state.rng_state, state.current_plans.clone())
@@ -2171,3 +2168,19 @@ def test_filtered_result_view_reuses_model_member_ids(test_data):
     assert view.expanded_scenarios == (selected,)
     assert view.expanded_scenarios[0] is selected
     assert view.run_contexts[0].scenario_context.scenario_id == selected.scenario_id
+
+
+def test_activity_parameters_resolved_once_per_run_step(test_data, monkeypatch):
+    setup = make_setup(test_data, n_steps=2)
+    observed = []
+    resolve = HomeActivity.get_parameters_for_iteration
+
+    def record(activity, iteration, scenario=None):
+        observed.append(iteration)
+        return resolve(activity, iteration, scenario=scenario)
+
+    monkeypatch.setattr(HomeActivity, "get_parameters_for_iteration", record)
+    model = _test_model(setup, scenarios=["default"])
+    _test_run(model)
+    # Initial state needs step one, followed by one resolution per modeled step.
+    assert observed == [1, 1, 2]

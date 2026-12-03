@@ -42,14 +42,28 @@ from mobility.group_day_trips import outputs as day_trip_outputs
 def GroupDayTripsResults(**kwargs):
     """Build result fixtures from selected members, as a configured model does."""
     from mobility.runtime.scenarios import expand_scenarios
-    scenarios = kwargs.get("scenarios")
+    scenarios = kwargs.pop("scenarios", None)
     names = ["default"] if scenarios is None else [scenarios] if isinstance(scenarios, str) else scenarios
     if not isinstance(names, (list, tuple)) or not all(isinstance(item, (str, Scenario)) for item in names):
-        members = ()
-    else:
-        definitions = kwargs.get("scenario_definitions") or {}
-        declarations = [item if isinstance(item, Scenario) else definitions.get(item, Scenario(name=item)) for item in names]
-        members = expand_scenarios(declarations, kwargs.get("sensitivity_cases") or [None])
+        raise TypeError("GroupDayTripsResults.scenarios should only contain scenario names")
+    if not names:
+        raise ValueError("GroupDayTripsResults needs at least one scenario")
+    name_values = [item.name if isinstance(item, Scenario) else item for item in names]
+    if len(set(name_values)) != len(name_values):
+        raise ValueError("GroupDayTripsResults.scenarios should not contain duplicate names")
+    definitions = kwargs.pop("scenario_definitions", None)
+    if definitions is not None and set(name_values) - set(definitions):
+        raise ValueError("Missing scenarios")
+    definitions = definitions or {}
+    declarations = [item if isinstance(item, Scenario) else definitions.get(item, Scenario(name=item)) for item in names]
+    cases = kwargs.pop("sensitivity_cases", None)
+    cases = [None] if cases is None else cases
+    if not cases:
+        raise ValueError("GroupDayTripsResults needs at least one sensitivity case")
+    members = expand_scenarios(declarations, cases)
+    scenario_order = {name: index for index, name in enumerate(name_values)}
+    case_order = {"base" if case is None else case.case_id: index for index, case in enumerate(cases)}
+    members = sorted(members, key=lambda item: (scenario_order[item.name], case_order[item.sensitivity_case_id]))
     return _Results(expanded_scenarios=members, **kwargs)
 
 
@@ -2952,3 +2966,17 @@ def test_survey_scope_uses_only_selected_scenario_case_pairs():
     assert set(scope.select("scenario", "sensitivity_case").iter_rows()) == {
         ("default", "base"), ("project", "high"),
     }
+
+
+def test_result_scope_derives_metadata_from_selected_members_in_display_order(tmp_path):
+    case = SensitivityValue.relative(1.0, [0.2], name="cost").cases()[0]
+    selected = [Scenario(name="project", title="Project")._for_case(case, 7),
+                Scenario(name="default", title="Reference")._for_case(None, 2)]
+    results = _Results(run=_run_factory(tmp_path), day_type="weekday", n_replications=1,
+                       expanded_scenarios=selected)
+    assert results.scenarios == ["project", "default"]
+    assert results.scenario_titles == {"project": "Project", "default": "Reference"}
+    assert [context.scenario_context.scenario_id for context in results.run_contexts] == [7, 2]
+    assert [(context.scenario, context.sensitivity_case_id) for context in results.run_contexts] == [
+        ("project", "cost_1"), ("default", "base"),
+    ]

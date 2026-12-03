@@ -393,6 +393,7 @@ class Run:
                 activity_schedule_pool=prepared_schedule_pool,
                 parameters=parameters,
             )
+            resolved_activities = resolve_activity_parameters(activities, iteration_index, scenario=scenario)
             destination_sequences = DestinationSequences(
                 is_weekday=is_weekday,
                 iteration=iteration_index,
@@ -400,7 +401,7 @@ class Run:
                 seed_asset=seeds,
                 activity_sequences=activity_sequences,
                 activities=activities,
-                resolved_activity_parameters=resolve_activity_parameters(activities, iteration_index, scenario=scenario),
+                resolved_activity_parameters=resolved_activities,
                 transport_zones=population.transport_zones,
                 transport_costs=resolved_transport_costs,
                 population_segments=population.population_segments,
@@ -431,6 +432,7 @@ class Run:
                 modes=modes,
                 parameters=parameters,
                 scenario=scenario,
+                resolved_activity_parameters=resolved_activities,
                 cache_step_events=parameters.outputs.cache_step_events,
                 cohort_state_identity=cohort_state_identity,
             )
@@ -603,18 +605,20 @@ class Run:
             return self._resolve_run_tables({table_name: iteration})[table_name]
         return self._table_asset(table_name, iteration=iteration).get()
 
-    def _resolve_run_tables(self, tables: dict[str, int | None]) -> dict[str, pl.DataFrame]:
-        """Request this run's tables together while its full cohort advances."""
-        self._ensure_coordinator()
-        results = GroupDayTripsResults(
+    def _result_scope(self) -> GroupDayTripsResults:
+        """Plan outputs for this existing run without reconstructing members."""
+        return GroupDayTripsResults(
             run=lambda *args, **kwargs: self,
             day_type="weekday" if self.is_weekday else "weekend",
-            scenarios=[self.scenario],
-            sensitivity_cases=[self.sensitivity_case],
             expanded_scenarios=[self.scenario_context],
             n_replications=self.replication + 1,
             replication=self.replication,
         )
+
+    def _resolve_run_tables(self, tables: dict[str, int | None]) -> dict[str, pl.DataFrame]:
+        """Request this run's tables together while its full cohort advances."""
+        self._ensure_coordinator()
+        results = self._result_scope()
         requests = {
             name: results.tables._table(
                 name,
@@ -658,13 +662,7 @@ class Run:
             raise ValueError("Related run tables require one shared scenario cohort.")
         requests = {}
         for run in runs:
-            results = GroupDayTripsResults(
-                run=lambda *args, _run=run, **kwargs: _run,
-                day_type="weekday" if run.is_weekday else "weekend",
-                scenarios=[run.scenario], sensitivity_cases=[run.sensitivity_case],
-                expanded_scenarios=[run.scenario_context],
-                n_replications=run.replication + 1, replication=run.replication,
-            )
+            results = run._result_scope()
             for name in table_names:
                 requests[(run.coordinated_run_key, name)] = results.tables._table(name, iterations="last")
         with asset_resolution_context() as resolver:
@@ -689,13 +687,7 @@ class Run:
         requests = []
         cost_requests = []
         for run in runs:
-            results = GroupDayTripsResults(
-                run=lambda *args, _run=run, **kwargs: _run,
-                day_type="weekday" if run.is_weekday else "weekend",
-                scenarios=[run.scenario], sensitivity_cases=[run.sensitivity_case],
-                expanded_scenarios=[run.scenario_context],
-                n_replications=run.replication + 1, replication=run.replication,
-            )
+            results = run._result_scope()
             requests.append(results.tables._table(table_name, iterations=iterations))
             if include_final_costs:
                 cost_requests.append(results.tables.costs())
