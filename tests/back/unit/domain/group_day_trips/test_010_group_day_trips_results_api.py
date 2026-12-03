@@ -25,7 +25,7 @@ from mobility.surveys.mobility_survey import MobilitySurveyParameters
 from mobility.trips.group_day_trips.core.group_day_trips import PopulationGroupDayTrips
 from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters
 import mobility.trips.group_day_trips.core.group_day_trips as group_day_trips
-from mobility.trips.group_day_trips.results import GroupDayTripsResults
+from mobility.trips.group_day_trips.results import GroupDayTripsResults as _Results
 from mobility.trips.group_day_trips.results.metrics import GroupDayTripsResultMetrics
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.survey_time_diagnostics import ActivityTimeSeries, ActivityDurationDistribution
@@ -37,6 +37,20 @@ from mobility.trips.group_day_trips.results.plots import (
     plot_metric_grid_by_zone,
 )
 from mobility.group_day_trips import outputs as day_trip_outputs
+
+
+def GroupDayTripsResults(**kwargs):
+    """Build result fixtures from selected members, as a configured model does."""
+    from mobility.runtime.scenarios import expand_scenarios
+    scenarios = kwargs.get("scenarios")
+    names = ["default"] if scenarios is None else [scenarios] if isinstance(scenarios, str) else scenarios
+    if not isinstance(names, (list, tuple)) or not all(isinstance(item, (str, Scenario)) for item in names):
+        members = ()
+    else:
+        definitions = kwargs.get("scenario_definitions") or {}
+        declarations = [item if isinstance(item, Scenario) else definitions.get(item, Scenario(name=item)) for item in names]
+        members = expand_scenarios(declarations, kwargs.get("sensitivity_cases") or [None])
+    return _Results(expanded_scenarios=members, **kwargs)
 
 
 class _FakeRun(FileAsset):
@@ -647,12 +661,12 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     def build_lane(setup, parameters, day_type, scenarios, replication):
         lane_calls.append([(scenario.name, scenario.sensitivity_case_id) for scenario in scenarios])
         runs = {
-            (scenario.scenario_id, replication): factory(
+            scenario.scenario_id: factory(
                 day_type.value, scenario=scenario.name, sensitivity_case=scenario.sensitivity_case, replication=replication,
             )
             for scenario in scenarios
         }
-        return runs, object()
+        return SimpleNamespace(runs=runs)
 
     monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
     monkeypatch.setattr(
@@ -715,12 +729,12 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
 
     def build_lane(setup, parameters, day_type, scenarios, replication):
         lane_calls.append([(scenario.name, scenario.sensitivity_case_id) for scenario in scenarios])
-        return ({
-            (scenario.scenario_id, replication): factory(
+        return SimpleNamespace(runs={
+            scenario.scenario_id: factory(
                 day_type.value, scenario=scenario.name, sensitivity_case=scenario.sensitivity_case, replication=replication,
             )
             for scenario in scenarios
-        }, object())
+        })
 
     monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
     model = PopulationGroupDayTrips(
@@ -2925,3 +2939,16 @@ def test_results_rejects_invalid_replication(tmp_path, monkeypatch):
             n_replications=2,
             replications=[2],
         )
+
+
+def test_survey_scope_uses_only_selected_scenario_case_pairs():
+    from mobility.trips.group_day_trips.results.assets.survey_time_diagnostics import _with_result_scope
+
+    scope = _with_result_scope(
+        pl.DataFrame({"value": [1]}).lazy(),
+        scenario_cases=[("default", "base"), ("project", "high")],
+        day_type="weekday", iterations=[1], replications=[0],
+    ).collect()
+    assert set(scope.select("scenario", "sensitivity_case").iter_rows()) == {
+        ("default", "base"), ("project", "high"),
+    }

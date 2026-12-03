@@ -599,7 +599,7 @@ def bind_sensitivity_names(value: Any, path: str, *, _unnamed_paths=None) -> Any
     if _unnamed_paths is None:
         _unnamed_paths = {}
     if isinstance(value, SensitivityValue):
-        if value.name is not None:
+        if not value.enabled or value.name is not None:
             return value
         previous = _unnamed_paths.setdefault(id(value), path)
         if previous != path:
@@ -633,7 +633,7 @@ def bind_sensitivity_names(value: Any, path: str, *, _unnamed_paths=None) -> Any
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple, set)):
-        if any(item.name is None for item in collect_sensitivity_values(value)):
+        if any(item.enabled and item.name is None for item in collect_sensitivity_values(value)):
             raise ValueError(
                 f"An unnamed sensitivity under {path!r} is in a sequence. "
                 "Give it an explicit name so its identity does not depend on order."

@@ -384,3 +384,20 @@ def test_conflicting_enabled_settings_for_same_sensitivity_name_are_rejected():
     setup = SimpleNamespace(modes=values, activities=[], parameters={})
     with pytest.raises(ValueError, match="Conflicting name"):
         PopulationGroupDayTrips._collect_sensitivity_cases(setup)
+
+
+def test_disabled_unnamed_sensitivity_can_be_reused_across_fields():
+    value = SensitivityValue.relative(1.0, [0.2], enabled=False)
+    parameters = GeneralizedCostParameters(cost_constant=value, cost_of_distance=value)
+    cost = PathGeneralizedCost(InMemoryAsset({}), parameters, mode_name="car")
+    bound = cost.inputs["parameters"]
+    assert bound.cost_constant.name is None and bound.cost_of_distance.name is None
+    resolved = cost.for_iteration(1, travel_costs=cost.inputs["travel_costs"])
+    assert resolved.inputs["parameters"].cost_constant == 1.0
+    assert resolved.inputs["parameters"].cost_of_distance == 1.0
+
+
+def test_disabled_unnamed_sensitivity_can_occur_in_sequences():
+    value = SensitivityValue.relative(1.0, [0.2], enabled=False)
+    bound = bind_sensitivity_names([value, value], "parameters")
+    assert resolve_parameter_values(bound) == [1.0, 1.0]

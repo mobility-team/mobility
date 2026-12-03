@@ -77,9 +77,6 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         self.runs = dict(runs)
         first_run = next(iter(self.runs.values()))
         self.run_keys = list(self.runs)
-        # Existing scheduler helpers use this name, but the values are integer
-        # run IDs; human-readable scenario names stay on each Run.
-        self.scenarios = self.run_keys
         self.run_keys_by_group: dict[tuple[str, int], list[int]] = {}
         for run_key, run in self.runs.items():
             group = (run.sensitivity_case_id, run.replication)
@@ -602,15 +599,15 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         if pool is None:
             previous_candidates = {
                 scenario: fixed_states[scenario].candidate_plan_steps
-                for scenario in self.scenarios
+                for scenario in self.run_keys
             }
             previous_destination_indices = {
                 scenario: fixed_states[scenario].destination_sequence_index
-                for scenario in self.scenarios
+                for scenario in self.run_keys
             }
             previous_mode_indices = {
                 scenario: fixed_states[scenario].mode_sequence_index
-                for scenario in self.scenarios
+                for scenario in self.run_keys
             }
         else:
             previous_catalogue = pool.candidate_catalogue
@@ -620,9 +617,9 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
 
         plan_id_indices = {
             scenario: fixed_states[scenario].plan_id_index
-            for scenario in self.scenarios
+            for scenario in self.run_keys
         }
-        time_sequence_steps = {scenario: fixed_states[scenario].schedule_steps for scenario in self.scenarios}
+        time_sequence_steps = {scenario: fixed_states[scenario].schedule_steps for scenario in self.run_keys}
         final_evaluations = {}
         # Contexts depend on the fixed pre-step demand and scenario costs, not
         # on the candidate pool. Keep one per scenario only for this inner loop.
@@ -644,36 +641,36 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         }
         population_by_scenario = {
             scenario: self._represented_population(fixed_states[scenario])
-            for scenario in self.scenarios
+            for scenario in self.run_keys
         }
         rng_states: dict[int, object] = {}
-        infeasible_counts = {scenario: 0 for scenario in self.scenarios}
-        missing_cost_row_counts = {scenario: 0 for scenario in self.scenarios}
-        invalid_cost_row_counts = {scenario: 0 for scenario in self.scenarios}
+        infeasible_counts = {scenario: 0 for scenario in self.run_keys}
+        missing_cost_row_counts = {scenario: 0 for scenario in self.run_keys}
+        invalid_cost_row_counts = {scenario: 0 for scenario in self.run_keys}
         batch_diagnostics: list[dict[str, Any]] = []
         batch_index = 0
         stop_reason = "max_search_batches"
         final_convergence_by_run_key = {}
         covered_cells_by_scenario: dict[int, set[tuple[int, str]]] = {
-            scenario: set() for scenario in self.scenarios
+            scenario: set() for scenario in self.run_keys
         }
         covered_profiles_by_scenario: dict[int, set[tuple[int, str, int]]] = {
-            scenario: set() for scenario in self.scenarios
+            scenario: set() for scenario in self.run_keys
         }
         recent_effect_by_scenario: dict[int, dict[int, float]] = {
-            scenario: {} for scenario in self.scenarios
+            scenario: {} for scenario in self.run_keys
         }
         scenario_gap_by_scenario: dict[int, float] = {
-            scenario: 0.0 for scenario in self.scenarios
+            scenario: 0.0 for scenario in self.run_keys
         }
         previous_allocations: dict[int, pl.DataFrame | None] = {
-            scenario: None for scenario in self.scenarios
+            scenario: None for scenario in self.run_keys
         }
         previous_activity_flows: dict[int, pl.DataFrame] = {}
         forced_scoring_contexts = {}
-        scored_candidate_scope = {scenario: "all" for scenario in self.scenarios}
+        scored_candidate_scope = {scenario: "all" for scenario in self.run_keys}
         destination_probabilities = {
-            scenario: {} for scenario in self.scenarios
+            scenario: {} for scenario in self.run_keys
         } if max_search_batches > 1 else None
         # Costs stay fixed within this inner search. Bound retained OD tables
         # across the entire scenario cohort and release them after this step.
@@ -738,7 +735,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                 pool = pool_builder.build()
                 del pool_builder
                 generated_sequences_this_batch = pool.generated_mode_sequences_by_run_key
-                for scenario in self.scenarios:
+                for scenario in self.run_keys:
                     source = source_by_scenario[scenario]
                     run = self.runs[scenario]
                     for generated_asset in (
@@ -1185,7 +1182,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                     for run_key in self.run_keys
                 }
 
-                for scenario in self.scenarios:
+                for scenario in self.run_keys:
                     run = self.runs[scenario]
                     convergence = final_convergence_by_run_key[scenario]
                     requests = generation_requests[scenario]
@@ -1281,14 +1278,14 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
             travel_options_cache.clear()
 
         if batch_diagnostics and stop_reason != "continue_search":
-            for row in batch_diagnostics[-len(self.scenarios):]:
+            for row in batch_diagnostics[-len(self.run_keys):]:
                 row["stop_reason"] = stop_reason
 
         # Only the final candidate set is exposed as the fresh-MNL diagnostic.
         # Wait until search stops, so earlier batches never compute it.
         mnl_flows_by_scenario = {}
         if keep_inner_flows:
-            for scenario in self.scenarios:
+            for scenario in self.run_keys:
                 evaluation = final_evaluations[scenario]
                 allocation, _ = state_assets[scenario].updater.estimate_mnl_allocation(
                     evaluation, fixed_states[scenario].demand_groups,
@@ -1332,19 +1329,19 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
             "generation_effort_used": scheduler.effort_used,
             "activity_profile_cell_count_by_scenario": {
                 scenario: generation_targets[scenario].activity_cells.height
-                for scenario in self.scenarios
+                for scenario in self.run_keys
             },
             "covered_activity_profile_cell_count_by_scenario": {
                 scenario: len(covered_cells_by_scenario[scenario])
-                for scenario in self.scenarios
+                for scenario in self.run_keys
             },
             "utility_profile_cell_count_by_scenario": {
                 scenario: scheduler.utility_profile_cells_by_scenario[scenario]
-                for scenario in self.scenarios
+                for scenario in self.run_keys
             },
             "covered_utility_profile_cell_count_by_scenario": {
                 scenario: len(covered_profiles_by_scenario[scenario])
-                for scenario in self.scenarios
+                for scenario in self.run_keys
             },
         }
 
@@ -1401,7 +1398,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
     def _build_generation_targets(self, fixed_states, state_assets, cost_assets, iteration):
         """Find the activity and transport profiles each run can generate."""
         targets = {}
-        for run_key in self.scenarios:
+        for run_key in self.run_keys:
             run = self.runs[run_key]
             state_asset = state_assets[run_key]
             schedule_pool_asset = state_asset.activity_sequences.activity_schedule_pool
@@ -1428,7 +1425,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
     ):
         """Group scenarios whose complete candidate-evaluation inputs match."""
         groups = []
-        for run_key in self.scenarios:
+        for run_key in self.run_keys:
             run = self.runs[run_key]
             state = states[run_key]
             state_asset = state_assets[run_key]
@@ -1710,7 +1707,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         source_by_scenario: dict[int, ScenarioCandidateSource] = {}
         seeds_by_scenario: dict[int, IterationSeedsAsset] = {}
         shared_activity_sampling_tables: dict = {}
-        for scenario in self.scenarios:
+        for scenario in self.run_keys:
             run = self.runs[scenario]
             state_asset = state_assets[scenario]
             previous_state = (
@@ -1751,7 +1748,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                 activity_sequences=activity_sequences,
                 generation_requests=generation_requests,
                 activities=run.activities,
-                scenario=run.scenario_context,
+                resolved_activity_parameters=self._resolved_activity_parameters(run, state_asset, iteration),
                 transport_zones=run.population.transport_zones,
                 transport_costs=transport_costs,
                 population_segments=run.population.population_segments,

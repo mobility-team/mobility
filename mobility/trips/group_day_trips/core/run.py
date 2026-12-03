@@ -59,6 +59,7 @@ from mobility.runtime.assets.resolver import (
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.runtime.parameter_values import SensitivityCase, resolve_parameter_values
 from mobility.runtime.scenarios import Scenario
+from mobility.activities.activity import resolve_activity_parameters
 from mobility.activities import Activity
 from mobility.surveys import SurveyPlanAssets
 from mobility.surveys.mobility_survey import MobilitySurvey
@@ -146,6 +147,8 @@ class Run:
     ) -> None:
         """Initialize a single weekday or weekend PopulationGroupDayTrips run."""
         scenario_context = scenario if isinstance(scenario, Scenario) else Scenario(name=scenario)
+        if scenario_context.scenario_id is None:
+            scenario_context = scenario_context._for_case(scenario_context.sensitivity_case, 0)
         parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
         # Version changes invalidate results when candidate identity or
@@ -205,7 +208,6 @@ class Run:
         self.enabled = enabled
         self.scenario_context = scenario_context
         self.replication = int(replication)
-        self.coordinated_run_key: int | None = None
 
         self.transport_costs = transport_costs
         self._expected_diagnostics_inputs: ExpectedDiagnosticsInputs | None = None
@@ -321,6 +323,10 @@ class Run:
     def sensitivity_case_id(self) -> str:
         return self.scenario_context.sensitivity_case_id
 
+    @property
+    def coordinated_run_key(self) -> int:
+        return self.scenario_context.scenario_id
+
     def get(self):
         """Explain how to migrate from the former asset interface."""
         raise RuntimeError(
@@ -335,8 +341,7 @@ class Run:
     def _ensure_coordinator(self) -> None:
         """Give a directly constructed run the same coordinated engine."""
         if self.coordinated_run_asset is None:
-            self.coordinated_run_key = 0
-            self.coordinated_run_asset = MultiScenarioRunAsset({0: self})
+            self.coordinated_run_asset = MultiScenarioRunAsset({self.coordinated_run_key: self})
 
     def _build_iteration_state_assets(
         self,
@@ -395,7 +400,7 @@ class Run:
                 seed_asset=seeds,
                 activity_sequences=activity_sequences,
                 activities=activities,
-                scenario=scenario,
+                resolved_activity_parameters=resolve_activity_parameters(activities, iteration_index, scenario=scenario),
                 transport_zones=population.transport_zones,
                 transport_costs=resolved_transport_costs,
                 population_segments=population.population_segments,
@@ -606,6 +611,7 @@ class Run:
             day_type="weekday" if self.is_weekday else "weekend",
             scenarios=[self.scenario],
             sensitivity_cases=[self.sensitivity_case],
+            expanded_scenarios=[self.scenario_context],
             n_replications=self.replication + 1,
             replication=self.replication,
         )
@@ -656,6 +662,7 @@ class Run:
                 run=lambda *args, _run=run, **kwargs: _run,
                 day_type="weekday" if run.is_weekday else "weekend",
                 scenarios=[run.scenario], sensitivity_cases=[run.sensitivity_case],
+                expanded_scenarios=[run.scenario_context],
                 n_replications=run.replication + 1, replication=run.replication,
             )
             for name in table_names:
@@ -686,6 +693,7 @@ class Run:
                 run=lambda *args, _run=run, **kwargs: _run,
                 day_type="weekday" if run.is_weekday else "weekend",
                 scenarios=[run.scenario], sensitivity_cases=[run.sensitivity_case],
+                expanded_scenarios=[run.scenario_context],
                 n_replications=run.replication + 1, replication=run.replication,
             )
             requests.append(results.tables._table(table_name, iterations=iterations))

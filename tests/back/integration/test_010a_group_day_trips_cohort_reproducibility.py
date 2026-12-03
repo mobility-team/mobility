@@ -118,7 +118,8 @@ def _test_run(model, day_type="weekday", *, scenario=None, sensitivity_case=None
     if replication is None:
         replication = getattr(model, "_test_replication", None)
     if sensitivity_case is not None:
-        scenario = Scenario(name=scenario or "default")._for_case(sensitivity_case, 0)
+        scenario = next(item for item in model.expanded_scenarios
+                        if item.name == (scenario or "default") and item.sensitivity_case_id == sensitivity_case.case_id)
     return model._cohort_run(
         day_type, scenario=scenario, replication=0 if replication is None else replication,
     )
@@ -135,6 +136,10 @@ def _test_results(model, day_type="weekday", *, scenarios=None, sensitivity_case
         scenarios=model.scenarios if scenarios is None else scenarios,
         scenario_definitions=model.scenario_definitions,
         sensitivity_cases=model.sensitivity_cases if sensitivity_cases is None else sensitivity_cases,
+        expanded_scenarios=[item for item in model.expanded_scenarios
+                            if item.name in (model.scenarios if scenarios is None else scenarios)
+                            and item.sensitivity_case_id in {"base" if case is None else case.case_id
+                                for case in (model.sensitivity_cases if sensitivity_cases is None else sensitivity_cases)}],
         n_replications=model.n_replications, replication=replication, replications=replications,
     )
 
@@ -2074,19 +2079,15 @@ def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monk
     assert records[0][1:] == records[1][1:] == records[2][1:]
 
 
-def test_other_member_checkpoint_identity_tracks_sensitivity_variation(test_data):
-    """The shared cohort makes every member depend on every variation."""
+def test_other_member_checkpoint_identity_tracks_sensitivity_variation(test_data, monkeypatch):
+    """Only the expanded case changes; every member's shared identity must change."""
     setup = make_setup(test_data, n_steps=1)
 
     def identities(change):
-        car = mobility.CarMode(
-            setup.population.transport_zones,
-            generalized_cost_parameters=mobility.GeneralizedCostParameters(
-                cost_constant=mobility.SensitivityValue.relative(3.0, [change], name="cost"),
-            ),
-        )
+        case = mobility.SensitivityValue.relative(3.0, [change], name="cost").cases()[0]
+        monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda self: [None, case])
         model = PopulationGroupDayTrips(
-            population=setup.population, modes=[car], activities=setup.activities,
+            population=setup.population, modes=setup.modes, activities=setup.activities,
             surveys=setup.surveys, parameters=setup.parameters,
             scenarios=[Scenario(name="default"), Scenario(name="project")],
             outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
@@ -2160,3 +2161,13 @@ def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
         assert first[key][0] == second[key][0]
         plans = first[key][1]
         assert_frame_equal(plans.sort(plans.columns), second[key][1].sort(plans.columns))
+
+
+def test_filtered_result_view_reuses_model_member_ids(test_data):
+    model = make_setup(test_data, n_steps=1, sensitivity=True)
+    selected = next(item for item in model.expanded_scenarios
+                    if item.name == "project" and item.sensitivity_case is not None)
+    view = _test_results(model, scenarios=["project"], sensitivity_cases=[selected.sensitivity_case])
+    assert view.expanded_scenarios == (selected,)
+    assert view.expanded_scenarios[0] is selected
+    assert view.run_contexts[0].scenario_context.scenario_id == selected.scenario_id

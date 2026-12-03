@@ -803,10 +803,10 @@ class IterationStateAsset(InMemoryAsset):
             "transport_costs": transport_costs,
             # These resolved values are the activity/scenario inputs consumed by
             # the plan update. Keeping them here avoids a broad run-level hash.
-            "resolved_activity_parameters": resolve_activity_parameters(
-                activities,
-                iteration,
-                scenario=scenario,
+            "resolved_activity_parameters": (
+                destination_sequences.resolved_activity_parameters
+                if getattr(destination_sequences, "resolved_activity_parameters", None) is not None
+                else resolve_activity_parameters(activities, iteration, scenario=scenario)
             ),
             "activity_time_rigidity_by_activity": resolve_activity_time_rigidity(
                 activities,

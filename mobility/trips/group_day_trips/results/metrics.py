@@ -929,11 +929,10 @@ class GroupDayTripsResultMetrics:
         calculation = ActivityDurationDistribution(
             plan_steps=plan_steps,
             reference_plan_steps=self.results.survey_reference_plan_steps if reference_kind == "external" else None,
-            scenarios=self.results.scenarios,
+            scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
             day_type=self.results.day_type,
             iterations=self.results.selected_iterations(steps),
             replications=self.results.replications,
-            sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
             bin_width_minutes=bin_width_minutes,
         )
 
@@ -948,11 +947,10 @@ class GroupDayTripsResultMetrics:
                     if reference_kind == "external"
                     else None
                 ),
-                scenarios=self.results.scenarios,
+                scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
                 day_type=self.results.day_type,
                 iterations=[iteration],
                 replications=self.results.replications,
-                sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
                 bin_width_minutes=bin_width_minutes,
             )
             return iteration_calculation.get()
@@ -977,10 +975,9 @@ class GroupDayTripsResultMetrics:
             selected_step = "last" if self.results.uses_last_iteration(steps) else iteration
             lane_calculation = ActivityDurationDistribution(
                 plan_steps=[], reference_plan_steps=calculation.reference_plan_steps,
-                scenarios=list(dict.fromkeys(context.scenario for context in contexts)),
+                scenario_cases=list(dict.fromkeys((context.scenario, context.sensitivity_case_id) for context in contexts)),
                 day_type=self.results.day_type, iterations=[iteration],
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
-                sensitivity_cases=list(dict.fromkeys(context.sensitivity_case_id for context in contexts)),
                 bin_width_minutes=bin_width_minutes,
             )
             values = lane_calculation.iteration_by_replication(
@@ -1030,11 +1027,10 @@ class GroupDayTripsResultMetrics:
             plan_steps=plan_steps,
             demand_groups=demand_groups,
             reference_plan_steps=self.results.survey_reference_plan_steps if reference_kind == "external" else None,
-            scenarios=self.results.scenarios,
+            scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
             day_type=self.results.day_type,
             iterations=self.results.selected_iterations(steps),
             replications=self.results.replications,
-            sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
             interval_minutes=interval_minutes,
         )
 
@@ -1053,11 +1049,10 @@ class GroupDayTripsResultMetrics:
                     if reference_kind == "external"
                     else None
                 ),
-                scenarios=self.results.scenarios,
+                scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
                 day_type=self.results.day_type,
                 iterations=[iteration],
                 replications=self.results.replications,
-                sensitivity_cases=["base" if case is None else case.case_id for case in self.results.sensitivity_cases],
                 interval_minutes=interval_minutes,
             )
             return iteration_calculation.get()
@@ -1082,10 +1077,9 @@ class GroupDayTripsResultMetrics:
             selected_step = "last" if self.results.uses_last_iteration(steps) else iteration
             lane_calculation = ActivityTimeSeries(
                 plan_steps=[], demand_groups=[], reference_plan_steps=calculation.reference_plan_steps,
-                scenarios=list(dict.fromkeys(context.scenario for context in contexts)),
+                scenario_cases=list(dict.fromkeys((context.scenario, context.sensitivity_case_id) for context in contexts)),
                 day_type=self.results.day_type, iterations=[iteration],
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
-                sensitivity_cases=list(dict.fromkeys(context.sensitivity_case_id for context in contexts)),
                 interval_minutes=interval_minutes,
             )
             values = lane_calculation.series_by_replication(

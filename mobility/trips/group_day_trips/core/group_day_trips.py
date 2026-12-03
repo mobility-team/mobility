@@ -12,7 +12,7 @@ from mobility.runtime.parameter_values import (
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.runtime.assets.asset import Asset
-from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes
+from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes, expand_scenarios
 from mobility.transport.costs.transport_costs import TransportCosts
 from ..results.results import _GroupDayTripsScope
 from ..results.result_table import ResultTable
@@ -67,7 +67,6 @@ def _build_cohort_lane(setup, parameters, day_type, scenarios, replication):
     survey_assets = SurveyPlanAssets(surveys=setup.surveys, activities=setup.activities, modes=setup.modes)
     costs = TransportCosts(setup.modes)
     runs = {}
-    scoped_runs = {}
     for variant, timetable_hashes, road_hashes in cohort_inputs:
         run = Run(
             population=setup.population, transport_costs=costs, activities=setup.activities,
@@ -78,13 +77,11 @@ def _build_cohort_lane(setup, parameters, day_type, scenarios, replication):
             cohort_state_identity=cohort_state_identity,
             timetable_hashes=timetable_hashes, road_geometry_hashes=road_hashes,
         )
-        run.coordinated_run_key = variant.scenario_id
-        scoped_runs[(variant.scenario_id, replication)] = run
         runs[variant.scenario_id] = run
     coordinator = MultiScenarioRunAsset(runs)
     for run in runs.values():
         run.coordinated_run_asset = coordinator
-    return scoped_runs, coordinator
+    return coordinator
 
 
 class PopulationGroupDayTrips(_GroupDayTripsScope):
@@ -154,13 +151,13 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         self.day_type = DayType(day_type)
         if self.day_type is DayType.WEEKEND and not parameters.periods.simulate_weekend:
             raise ValueError("Weekend simulation requires periods.simulate_weekend=True.")
-        self._cohort_runs = {}
         self._cohort_coordinators = {}
         sensitivity_cases = self._collect_sensitivity_cases()
         _GroupDayTripsScope.__init__(
             self, run=self._cohort_run, day_type=self.day_type.value,
             scenarios=scenarios,
             sensitivity_cases=sensitivity_cases,
+            expanded_scenarios=expand_scenarios(scenarios, sensitivity_cases),
             n_replications=self.parameters.run.n_replications,
             legacy_views=False,
         )
@@ -262,23 +259,19 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         if isinstance(scenario, str):
             scenario = next((item for item in self.expanded_scenarios
                              if item.name == scenario and item.sensitivity_case is None), None)
-        elif isinstance(scenario, Scenario):
-            # Filtered legacy views may have constructed their own local IDs.
-            if not any(item is scenario for item in self.expanded_scenarios):
-                identity = hash_inputs({"member": scenario.computational_identity()})
-                scenario = next((item for item in self.expanded_scenarios
-                                 if hash_inputs({"member": item.computational_identity()}) == identity), None)
-        else:
+        elif not isinstance(scenario, Scenario):
             scenario = None
-        if DayType(day_type) != self.day_type or scenario is None:
+        if (DayType(day_type) != self.day_type or scenario is None
+                or not any(item is scenario for item in self.expanded_scenarios)):
             raise ValueError("The requested run is not part of this simulation.")
+        return self._cohort_lane(replication).runs[scenario.scenario_id]
+
+    def _cohort_lane(self, replication):
         if replication not in self._cohort_coordinators:
-            runs, coordinator = _build_cohort_lane(
+            self._cohort_coordinators[replication] = _build_cohort_lane(
                 self, self.parameters, DayType(self.day_type), self.expanded_scenarios, replication,
             )
-            self._cohort_runs.update(runs)
-            self._cohort_coordinators[replication] = coordinator
-        return self._cohort_runs[(scenario.scenario_id, replication)]
+        return self._cohort_coordinators[replication]
 
     def _output_requests(self):
         """Bind declarations to one fixed scenario and sensitivity cohort."""
@@ -370,16 +363,9 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
     def remove(self):
         """Remove restart checkpoints belonging to this joint cohort."""
         self._validate_model_scope()
-        for replication in range(self.parameters.run.n_replications):
-            if replication not in self._cohort_coordinators:
-                runs, coordinator = _build_cohort_lane(
-                    self, self.parameters, DayType(self.day_type), self.expanded_scenarios, replication,
-                )
-                self._cohort_runs.update(runs)
-                self._cohort_coordinators[replication] = coordinator
-        for run in self._cohort_runs.values():
-            run.remove()
-        self._cohort_runs.clear()
+        for replication in self.replications:
+            for run in self._cohort_lane(replication).runs.values():
+                run.remove()
         self._cohort_coordinators.clear()
         self._run_contexts = None
 

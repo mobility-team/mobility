@@ -53,6 +53,7 @@ class _GroupDayTripsScope:
         n_replications: int,
         scenario_definitions: dict[str, Scenario] | None = None,
         sensitivity_cases: list[SensitivityCase | None] | None = None,
+        expanded_scenarios: tuple[Scenario, ...] | list[Scenario],
         replication: int | None = None,
         replications: list[int] | range | None = None,
         legacy_views: bool = True,
@@ -80,16 +81,7 @@ class _GroupDayTripsScope:
         )
         if not self.sensitivity_cases:
             raise ValueError("GroupDayTripsResults needs at least one sensitivity case.")
-        definitions = scenario_definitions or {name: Scenario(name=name) for name in self.scenarios}
-        ordered_cases = sorted(
-            self.sensitivity_cases, key=lambda case: (case is not None, "" if case is None else case.case_id),
-        )
-        self.expanded_scenarios = tuple(
-            definitions[name]._for_case(case, index)
-            for index, (case, name) in enumerate(
-                (case, name) for case in ordered_cases for name in sorted(self.scenarios)
-            )
-        )
+        self.expanded_scenarios = tuple(expanded_scenarios)
         self.replications = self._validate_replications(
             replication=replication,
             replications=replications,
