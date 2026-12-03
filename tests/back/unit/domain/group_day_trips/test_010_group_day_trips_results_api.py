@@ -640,13 +640,13 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     lane_calls = []
     factory = _run_factory(tmp_path)
 
-    def build_lane(setup, parameters, day_type, scenarios, cases, replication):
-        lane_calls.append((list(scenarios), [None if case is None else case.case_id for case in cases]))
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        lane_calls.append([(scenario.name, scenario.sensitivity_case_id) for scenario in scenarios])
         runs = {
-            (scenario, "base" if case is None else case.case_id, replication): factory(
-                day_type.value, scenario=scenario, sensitivity_case=case, replication=replication,
+            (scenario.scenario_id, replication): factory(
+                day_type.value, scenario=scenario.name, sensitivity_case=scenario.sensitivity_case, replication=replication,
             )
-            for scenario in scenarios for case in cases
+            for scenario in scenarios
         }
         return runs, object()
 
@@ -676,7 +676,7 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     assert plan["outputs"]["plot"]["type"] == "plot"
     assert "self" in plan["outputs"]
     assert plan["cohort_member_count"] == 2
-    assert lane_calls == [(["default", "test"], [None])]
+    assert lane_calls == [[("default", "base"), ("test", "base")]]
     model.modes.append(InMemoryAsset({"name": "changed"}))
     with pytest.raises(ValueError, match="simulation scope has changed"):
         model.get()
@@ -709,13 +709,13 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
     factory = _run_factory(tmp_path)
     lane_calls = []
 
-    def build_lane(setup, parameters, day_type, scenarios, cases, replication):
-        lane_calls.append((list(scenarios), ["base" if case is None else case.case_id for case in cases]))
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        lane_calls.append([(scenario.name, scenario.sensitivity_case_id) for scenario in scenarios])
         return ({
-            (scenario, "base" if case is None else case.case_id, replication): factory(
-                day_type.value, scenario=scenario, sensitivity_case=case, replication=replication,
+            (scenario.scenario_id, replication): factory(
+                day_type.value, scenario=scenario.name, sensitivity_case=scenario.sensitivity_case, replication=replication,
             )
-            for scenario in scenarios for case in cases
+            for scenario in scenarios
         }, object())
 
     monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
@@ -728,10 +728,11 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
     assert plan["cohort_member_count"] == 6
     assert plan["sensitivity_cases"][1]["label"] == "Car · cost constant"
     values = model.get()["trips"]
-    assert lane_calls == [(
-        ["default", "test"],
-        ["base", "car.generalized_cost.cost_constant_1", "car.generalized_cost.cost_constant_2"],
-    )]
+    assert lane_calls == [[
+        (name, case)
+        for case in ["base", "car.generalized_cost.cost_constant_1", "car.generalized_cost.cost_constant_2"]
+        for name in ["default", "test"]
+    ]]
     assert values.select("scenario", "sensitivity_case").unique().height == 6
 
 

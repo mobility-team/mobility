@@ -58,6 +58,7 @@ from mobility.runtime.assets.resolver import (
 )
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.runtime.parameter_values import SensitivityCase, resolve_parameter_values
+from mobility.runtime.scenarios import Scenario
 from mobility.activities import Activity
 from mobility.surveys import SurveyPlanAssets
 from mobility.surveys.mobility_survey import MobilitySurvey
@@ -138,7 +139,7 @@ class Run:
         parameters: GroupDayTripsParameters,
         is_weekday: bool,
         enabled: bool = True,
-        scenario: str,
+        scenario: str | Scenario,
         sensitivity_case: SensitivityCase | None = None,
         replication: int = 0,
         cohort_identity: object = None,
@@ -147,19 +148,22 @@ class Run:
         road_geometry_hashes: dict | None = None,
     ) -> None:
         """Initialize a single weekday or weekend PopulationGroupDayTrips run."""
-        sensitivity_case_id = (
-            "base"
-            if sensitivity_case is None
-            else sensitivity_case.case_id
-        )
-        parameters_for_cache = parameters.model_dump(mode="python")
+        if isinstance(scenario, Scenario):
+            if sensitivity_case is not None:
+                raise ValueError("A scenario context already includes its sensitivity case.")
+            scenario_context = scenario
+            scenario = scenario_context.name
+            sensitivity_case = scenario_context.sensitivity_case
+        else:
+            scenario_context = Scenario(name=scenario)._for_case(sensitivity_case, 0)
+        parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
         # Version changes invalidate results when candidate identity or
         # numerical calculations used by the model change.
         run_context_inputs = {
             # Stay-home utility uses the full 24 hours, including when scoring
             # candidates through the shared-section path.
-            "version": 63 if parameters.destination_sequences.sampling_method == "utility" else 58,
+            "version": 64 if parameters.destination_sequences.sampling_method == "utility" else 59,
             "population": population,
             "activities": activities,
             "modes": modes,
@@ -167,19 +171,18 @@ class Run:
             "survey_plan_assets": survey_plan_assets,
             "timetable_file_hashes": (
                 timetable_hashes if timetable_hashes is not None else _timetable_file_hashes(
-                    modes, scenario, sensitivity_case, parameters.run.n_steps,
+                    modes, scenario_context, None, parameters.run.n_steps,
                 )
             ),
             "road_geometry_hashes": (
                 road_geometry_hashes if road_geometry_hashes is not None else _road_geometry_hashes(
-                    modes, scenario, sensitivity_case, parameters.run.n_steps,
+                    modes, scenario_context, None, parameters.run.n_steps,
                 )
             ),
             "parameters": parameters_for_cache,
             "is_weekday": is_weekday,
             "enabled": enabled,
-            "scenario": scenario,
-            "sensitivity_case": sensitivity_case,
+            "scenario_member": scenario_context.computational_identity(),
             "cohort": cohort_identity,
         }
         run_context_hash = hash_inputs(run_context_inputs)
@@ -198,7 +201,7 @@ class Run:
             # Other cohort members can change this run's shared candidates.
             "cohort_state_identity": cohort_state_identity,
             # Compact candidate checkpoints use a different set of files.
-            "checkpoint_version": 39 if parameters.destination_sequences.sampling_method == "utility" else 34,
+            "checkpoint_version": 40 if parameters.destination_sequences.sampling_method == "utility" else 35,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
         self.run_context = SimpleNamespace(
@@ -217,9 +220,7 @@ class Run:
         self.parameters = parameters
         self.is_weekday = is_weekday
         self.enabled = enabled
-        self.scenario = scenario
-        self.sensitivity_case = sensitivity_case
-        self.sensitivity_case_id = sensitivity_case_id
+        self.scenario_context = scenario_context
         self.replication = int(replication)
         self.coordinated_run_key: int | None = None
 
@@ -242,14 +243,12 @@ class Run:
             activities=activities,
             modes=modes,
             parameters=parameters,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
+            scenario=scenario_context,
             initial_transport_costs=IterationTransportCostsAsset(
                 is_weekday=is_weekday,
                 iteration=1,
                 transport_costs=transport_costs,
-                scenario=scenario,
-                sensitivity_case=sensitivity_case,
+                scenario=scenario_context,
                 previous_state=None,
                 n_steps_per_cost_update=parameters.run.n_steps_per_cost_update,
             ),
@@ -263,8 +262,7 @@ class Run:
             activities=activities,
             modes=modes,
             parameters=parameters,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
+            scenario=scenario_context,
             initial_state=self.initial_iteration_state,
             cohort_state_identity=cohort_state_identity if cohort_state_identity is not None else cohort_identity,
         )
@@ -292,9 +290,9 @@ class Run:
     def _validate_external_inputs(self) -> None:
         """Reject a run whose declared external files have changed in place."""
         if (
-            _timetable_file_hashes(self.modes, self.scenario, self.sensitivity_case, self.parameters.run.n_steps)
+            _timetable_file_hashes(self.modes, self.scenario_context, None, self.parameters.run.n_steps)
             != self._timetable_hashes
-            or _road_geometry_hashes(self.modes, self.scenario, self.sensitivity_case, self.parameters.run.n_steps)
+            or _road_geometry_hashes(self.modes, self.scenario_context, None, self.parameters.run.n_steps)
             != self._geometry_hashes
         ):
             raise RuntimeError(
@@ -328,6 +326,18 @@ class Run:
             raise RuntimeError("The final simulation state is only available after the last step.")
         return state
 
+    @property
+    def scenario(self) -> str:
+        return self.scenario_context.name
+
+    @property
+    def sensitivity_case(self) -> SensitivityCase | None:
+        return self.scenario_context.sensitivity_case
+
+    @property
+    def sensitivity_case_id(self) -> str:
+        return self.scenario_context.sensitivity_case_id
+
     def get(self):
         """Explain how to migrate from the former asset interface."""
         raise RuntimeError(
@@ -355,8 +365,7 @@ class Run:
         activities: List[Activity],
         modes: List[TransportMode],
         parameters: GroupDayTripsParameters,
-        scenario: str,
-        sensitivity_case: SensitivityCase | None,
+        scenario: Scenario,
         initial_state: Asset,
         cohort_state_identity: object = None,
     ) -> list[IterationStateAsset]:
@@ -378,7 +387,6 @@ class Run:
                 iteration=iteration_index,
                 transport_costs=transport_costs,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
                 previous_state=(None if iteration_index == 1 else previous_state),
                 n_steps_per_cost_update=parameters.run.n_steps_per_cost_update,
             )
@@ -405,7 +413,6 @@ class Run:
                 activity_sequences=activity_sequences,
                 activities=activities,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
                 transport_zones=population.transport_zones,
                 transport_costs=resolved_transport_costs,
                 population_segments=population.population_segments,
@@ -436,7 +443,6 @@ class Run:
                 modes=modes,
                 parameters=parameters,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
                 cache_step_events=parameters.outputs.cache_step_events,
                 cohort_state_identity=cohort_state_identity,
             )

@@ -344,3 +344,43 @@ def test_partial_share_value_is_more_specific_than_its_full_segment():
         memberships={"pupils", "localist_pupils"},
         segments=segments,
     ) == 3.0
+
+
+def test_scenario_context_selects_step_before_sensitivity_and_disabled_is_plain():
+    from mobility.runtime.scenarios import Scenario
+
+    sensitivity = SensitivityValue.relative(4.0, [0.5], name="cost")
+    case = sensitivity.cases()[0]
+    context = Scenario(name="project")._for_case(case, 7)
+    parameter = ParameterValue.by_scenario_and_step({
+        "default": {1: 1.0},
+        "project": {1: 2.0, 3: sensitivity, 5: SensitivityValue.relative(8.0, [0.5], name="other")},
+    })
+    assert resolve_parameter_values(parameter, scenario=context, iteration=1) == 2.0
+    assert resolve_parameter_values(parameter, scenario=context, iteration=3) == 6.0
+    assert resolve_parameter_values(parameter, scenario=context, iteration=5) == 8.0
+    disabled = SensitivityValue.relative(4.0, [0.5], name="cost", enabled=False)
+    assert disabled.cases() == []
+    assert resolve_parameter_values(disabled, scenario=context) == 4.0
+    assert disabled.model_copy(update={"enabled": True}).cases()[0].case_id == case.case_id
+
+
+def test_scenario_member_hash_excludes_labels_and_id_but_includes_full_case():
+    from mobility.runtime.scenarios import Scenario
+
+    value = SensitivityValue.relative(4.0, [0.5], name="cost", label="Cost", labels=["High"])
+    changed_label = SensitivityValue.relative(4.0, [0.5], name="cost", label="Price", labels=["More"])
+    changed_value = SensitivityValue.relative(4.0, [0.7], name="cost")
+    first = Scenario(name="project", title="Project")._for_case(value.cases()[0], 1)
+    same = Scenario(name="project", title="Plan")._for_case(changed_label.cases()[0], 9)
+    changed = Scenario(name="project", title="Project")._for_case(changed_value.cases()[0], 1)
+    assert hash_inputs({"member": first}) == hash_inputs({"member": same})
+    assert hash_inputs({"member": first}) != hash_inputs({"member": changed})
+
+
+def test_conflicting_enabled_settings_for_same_sensitivity_name_are_rejected():
+    values = [SensitivityValue.relative(1.0, [0.2], name="cost"),
+              SensitivityValue.relative(1.0, [0.2], name="cost", enabled=False)]
+    setup = SimpleNamespace(modes=values, activities=[], parameters={})
+    with pytest.raises(ValueError, match="Conflicting name"):
+        PopulationGroupDayTrips._collect_sensitivity_cases(setup)

@@ -52,3 +52,24 @@ def test_collect_parameter_value_changes_finds_values_inside_nested_objects():
             iteration_points_by_scenario={"saleve-jura": (1, 2)},
         ),
     ]
+
+
+def test_expanded_scenarios_have_case_first_ids_independent_of_declaration_order():
+    from mobility.runtime.parameter_values import SensitivityValue
+    from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
+
+    case = SensitivityValue.relative(1.0, [0.2], name="cost").cases()[0]
+
+    def expand(names):
+        scope = _GroupDayTripsScope(
+            run=lambda *args, **kwargs: None, day_type="weekday",
+            scenarios=[Scenario(name=name) for name in names],
+            sensitivity_cases=[None, case], n_replications=1,
+        )
+        return [(item.scenario_id, item.name, item.sensitivity_case_id)
+                for item in scope.expanded_scenarios]
+
+    assert expand(["project", "default"]) == expand(["default", "project"]) == [
+        (0, "default", "base"), (1, "project", "base"),
+        (2, "default", "cost_1"), (3, "project", "cost_1"),
+    ]

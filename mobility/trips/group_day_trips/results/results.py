@@ -25,14 +25,24 @@ IterationSelector = str | int | list[int] | range
 
 @dataclass(frozen=True)
 class ResultRun:
-    """One concrete run included in a result set."""
+    """One expanded scenario in a day type and replication."""
 
     run: object
-    scenario: str
-    sensitivity_case: SensitivityCase | None
-    sensitivity_case_id: str
+    scenario_context: Scenario
     day_type: str
     replication: int
+
+    @property
+    def scenario(self) -> str:
+        return self.scenario_context.name
+
+    @property
+    def sensitivity_case(self) -> SensitivityCase | None:
+        return self.scenario_context.sensitivity_case
+
+    @property
+    def sensitivity_case_id(self) -> str:
+        return self.scenario_context.sensitivity_case_id
 
 
 class _GroupDayTripsScope:
@@ -74,6 +84,16 @@ class _GroupDayTripsScope:
         )
         if not self.sensitivity_cases:
             raise ValueError("GroupDayTripsResults needs at least one sensitivity case.")
+        definitions = scenario_definitions or {name: Scenario(name=name) for name in self.scenarios}
+        ordered_cases = sorted(
+            self.sensitivity_cases, key=lambda case: (case is not None, "" if case is None else case.case_id),
+        )
+        self.expanded_scenarios = tuple(
+            definitions[name]._for_case(case, index)
+            for index, (case, name) in enumerate(
+                (case, name) for case in ordered_cases for name in sorted(self.scenarios)
+            )
+        )
         self.replications = self._validate_replications(
             replication=replication,
             replications=replications,
@@ -258,26 +278,25 @@ class _GroupDayTripsScope:
     def run_contexts(self) -> list[ResultRun]:
         """Return the concrete runs included in this result set."""
         if self._run_contexts is None:
+            # Preserve public result order independently of coordinator order.
+            scenario_order = {name: index for index, name in enumerate(self.scenarios)}
+            case_order = {"base" if case is None else case.case_id: index
+                          for index, case in enumerate(self.sensitivity_cases)}
+            display_order = sorted(
+                self.expanded_scenarios,
+                key=lambda item: (scenario_order[item.name], case_order[item.sensitivity_case_id]),
+            )
             self._run_contexts = [
                 ResultRun(
                     run=self._run(
-                        self.day_type,
-                        scenario=scenario,
-                        sensitivity_case=sensitivity_case,
-                        replication=replication,
+                        self.day_type, scenario=variant.name,
+                        sensitivity_case=variant.sensitivity_case, replication=replication,
                     ),
-                    scenario=scenario,
-                    sensitivity_case=sensitivity_case,
-                    sensitivity_case_id=(
-                        "base"
-                        if sensitivity_case is None
-                        else sensitivity_case.case_id
-                    ),
+                    scenario_context=variant,
                     day_type=self.day_type,
                     replication=replication,
                 )
-                for scenario in self.scenarios
-                for sensitivity_case in self.sensitivity_cases
+                for variant in display_order
                 for replication in self.replications
             ]
         return list(self._run_contexts)

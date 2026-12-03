@@ -231,6 +231,11 @@ population = mobility.Population(transport_zones, sample_size=2000)
 
 Then compare `trip_count_by_mode`. This is a small sensitivity exercise: it shows how sampling variability and runtime change before you add scenario assumptions, public transport, or a more detailed activity set.
 
+To vary a model parameter across the same scenarios, use a
+`mobility.SensitivityValue`. Set `enabled=False` to keep its base value while
+temporarily omitting its variations. See [scenarios](scenarios.md) for an
+example and how sensitivity cases share work.
+
 ## Next Steps
 
 After this first run, read:

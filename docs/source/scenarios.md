@@ -176,7 +176,9 @@ from its location. For example, a car generalized-cost constant becomes
 `car.generalized_cost.cost_constant`. The base, −20% and +20% cases run with
 each scenario and seed. Variations change one parameter at a time; they are
 not combined with each other. Supply the same explicit `name` on compatible
-values when they should vary together.
+values when they should vary together. Set `enabled=False` to exclude a
+sensitivity from the analysis while retaining its base value. Values sharing
+an explicit name must agree on whether they are enabled.
 
 Request `outputs.trip_count(by_variable="mode", output="plot",
 show_sensitivity=True)` to show each scenario and case as a separate series.

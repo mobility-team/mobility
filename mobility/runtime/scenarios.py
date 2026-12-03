@@ -3,10 +3,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, PrivateAttr, model_serializer, model_validator
 
 from mobility.runtime.assets.asset import Asset
-from mobility.runtime.parameter_values import ParameterValue
+from mobility.runtime.parameter_values import ParameterValue, SensitivityCase
 
 
 class Scenario(BaseModel):
@@ -19,6 +19,42 @@ class Scenario(BaseModel):
     description: str | None = None
     reference: str | None = None
     enabled: bool = True
+    _sensitivity_case: SensitivityCase | None = PrivateAttr(default=None)
+    _scenario_id: int | None = PrivateAttr(default=None)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler, info):
+        if info.context and info.context.get("asset_hash"):
+            return {"member": self.computational_identity()}
+        return handler(self)
+
+    @property
+    def sensitivity_case(self) -> SensitivityCase | None:
+        return self._sensitivity_case
+
+    @property
+    def sensitivity_case_id(self) -> str:
+        return "base" if self._sensitivity_case is None else self._sensitivity_case.case_id
+
+    @property
+    def scenario_id(self) -> int | None:
+        return self._scenario_id
+
+    def computational_identity(self) -> tuple:
+        """Identity for simulation caches, independent of presentation and local ID."""
+        case = self._sensitivity_case
+        return (
+            self.name,
+            None if case is None else (
+                case.case_id, case.parameter_name, case.variation_type, case.variation_value,
+            ),
+        )
+
+    def _for_case(self, case: SensitivityCase | None, scenario_id: int) -> "Scenario":
+        scenario = self.model_copy()
+        scenario._sensitivity_case = case
+        scenario._scenario_id = scenario_id
+        return scenario
 
     @model_validator(mode="after")
     def validate_name(self) -> "Scenario":

@@ -53,6 +53,7 @@ class SensitivityValue(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     value: Any
+    enabled: bool = True
     name: str | None = None
     label: str | None = None
     variation_type: Literal["values", "relative", "absolute"]
@@ -79,6 +80,7 @@ class SensitivityValue(BaseModel):
         name: str | None = None,
         label: str | None = None,
         labels: list[str] | tuple[str, ...] | None = None,
+        enabled: bool = True,
     ) -> "SensitivityValue":
         """Return a value with explicit candidate values for sensitivity runs."""
         return cls._build(
@@ -88,6 +90,7 @@ class SensitivityValue(BaseModel):
             name=name,
             label=label,
             labels=labels,
+            enabled=enabled,
         )
 
     @classmethod
@@ -99,6 +102,7 @@ class SensitivityValue(BaseModel):
         name: str | None = None,
         label: str | None = None,
         labels: list[str] | tuple[str, ...] | None = None,
+        enabled: bool = True,
     ) -> "SensitivityValue":
         """Return a value varied by relative changes around its base value."""
         return cls._build(
@@ -108,6 +112,7 @@ class SensitivityValue(BaseModel):
             name=name,
             label=label,
             labels=labels,
+            enabled=enabled,
         )
 
     @classmethod
@@ -119,6 +124,7 @@ class SensitivityValue(BaseModel):
         name: str | None = None,
         label: str | None = None,
         labels: list[str] | tuple[str, ...] | None = None,
+        enabled: bool = True,
     ) -> "SensitivityValue":
         """Return a value varied by absolute changes around its base value."""
         return cls._build(
@@ -128,6 +134,7 @@ class SensitivityValue(BaseModel):
             name=name,
             label=label,
             labels=labels,
+            enabled=enabled,
         )
 
     @classmethod
@@ -140,6 +147,7 @@ class SensitivityValue(BaseModel):
         name: str | None,
         label: str | None,
         labels: list[str] | tuple[str, ...] | None,
+        enabled: bool,
     ) -> "SensitivityValue":
         if name == "":
             raise ValueError("SensitivityValue.name should not be empty.")
@@ -154,6 +162,7 @@ class SensitivityValue(BaseModel):
             )
         return cls(
             value=value,
+            enabled=enabled,
             name=name,
             label=label,
             variation_type=variation_type,
@@ -173,6 +182,8 @@ class SensitivityValue(BaseModel):
 
     def cases(self) -> list[SensitivityCase]:
         """Return sensitivity cases generated from this value."""
+        if not self.enabled:
+            return []
         if self.name is None:
             raise ValueError(
                 "This sensitivity value has no parameter identity. "
@@ -203,7 +214,7 @@ class SensitivityValue(BaseModel):
     ) -> Any:
         """Return the base value or the value for the active sensitivity case."""
         base_value = self._copy_plain_value(self.value)
-        if sensitivity_case is None or not sensitivity_case.matches(self.name):
+        if not self.enabled or sensitivity_case is None or not sensitivity_case.matches(self.name):
             return self._copy_plain_value(base_value)
         if sensitivity_case.variation_type == "values":
             return self._copy_plain_value(sensitivity_case.variation_value)
@@ -506,94 +517,36 @@ def resolve_parameter_values(
     iteration: int = 1,
     sensitivity_case: SensitivityCase | None = None,
 ) -> Any:
-    """Return a copy of ``value`` where ParameterValue objects are plain values."""
-    if isinstance(value, SensitivityValue):
-        resolved_value = value.at(
-            sensitivity_case=sensitivity_case,
-        )
-        return resolve_parameter_values(
-            resolved_value,
-            scenario=scenario,
-            iteration=iteration,
-            sensitivity_case=sensitivity_case,
-        )
+    """Resolve scenario and step before applying the active sensitivity case."""
+    # Scenario is also the internal execution context. Keep string callers at
+    # the public boundary while the engine migrates to the single context.
+    from mobility.runtime.scenarios import Scenario
+    if isinstance(scenario, Scenario):
+        if sensitivity_case is not None:
+            raise ValueError("Pass either a scenario context or a sensitivity case, not both.")
+        sensitivity_case = scenario.sensitivity_case
+        scenario = scenario.name
+    def resolve(item: Any) -> Any:
+        if isinstance(item, SensitivityValue):
+            return resolve(item.at(sensitivity_case=sensitivity_case))
+        if isinstance(item, ParameterValue):
+            return resolve(item.at(scenario=scenario, step=iteration))
+        if isinstance(item, BaseModel):
+            return item.__class__.model_validate({
+                field_name: resolve(getattr(item, field_name))
+                for field_name in item.__class__.model_fields
+            })
+        if isinstance(item, dict):
+            return {resolve(key): resolve(child) for key, child in item.items()}
+        if isinstance(item, list):
+            return [resolve(child) for child in item]
+        if isinstance(item, tuple):
+            return tuple(resolve(child) for child in item)
+        if isinstance(item, set):
+            return {resolve(child) for child in item}
+        return item
 
-    if isinstance(value, ParameterValue):
-        resolved_value = value.at(
-            scenario=scenario,
-            step=iteration,
-        )
-        return resolve_parameter_values(
-            resolved_value,
-            scenario=scenario,
-            iteration=iteration,
-            sensitivity_case=sensitivity_case,
-        )
-
-    if isinstance(value, BaseModel):
-        resolved_data = {
-            field_name: resolve_parameter_values(
-                getattr(value, field_name),
-                scenario=scenario,
-                iteration=iteration,
-                sensitivity_case=sensitivity_case,
-            )
-            for field_name in value.__class__.model_fields
-        }
-        return value.__class__.model_validate(resolved_data)
-
-    if isinstance(value, dict):
-        return {
-            resolve_parameter_values(
-                key,
-                scenario=scenario,
-                iteration=iteration,
-                sensitivity_case=sensitivity_case,
-            ): (
-                resolve_parameter_values(
-                    item,
-                    scenario=scenario,
-                    iteration=iteration,
-                    sensitivity_case=sensitivity_case,
-                )
-            )
-            for key, item in value.items()
-        }
-
-    if isinstance(value, list):
-        return [
-            resolve_parameter_values(
-                item,
-                scenario=scenario,
-                iteration=iteration,
-                sensitivity_case=sensitivity_case,
-            )
-            for item in value
-        ]
-
-    if isinstance(value, tuple):
-        return tuple(
-            resolve_parameter_values(
-                item,
-                scenario=scenario,
-                iteration=iteration,
-                sensitivity_case=sensitivity_case,
-            )
-            for item in value
-        )
-
-    if isinstance(value, set):
-        return {
-            resolve_parameter_values(
-                item,
-                scenario=scenario,
-                iteration=iteration,
-                sensitivity_case=sensitivity_case,
-            )
-            for item in value
-        }
-
-    return value
+    return resolve(value)
 
 
 def collect_parameter_value_scenarios(value: Any) -> set[str]:

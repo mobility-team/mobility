@@ -1751,8 +1751,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                 activity_sequences=activity_sequences,
                 generation_requests=generation_requests,
                 activities=run.activities,
-                scenario=run.scenario,
-                sensitivity_case=run.sensitivity_case,
+                scenario=run.scenario_context,
                 transport_zones=run.population.transport_zones,
                 transport_costs=transport_costs,
                 population_segments=run.population.population_segments,
@@ -1806,8 +1805,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
             is_weekday=run.is_weekday,
             iteration=iteration,
             transport_costs=run.transport_costs,
-            scenario=run.scenario,
-            sensitivity_case=run.sensitivity_case,
+            scenario=run.scenario_context,
             previous_state=previous_state,
             n_steps_per_cost_update=run.parameters.run.n_steps_per_cost_update,
         )
@@ -1824,8 +1822,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         return resolve_activity_parameters(
             run.activities,
             iteration,
-            scenario=run.scenario,
-            sensitivity_case=run.sensitivity_case,
+            scenario=run.scenario_context,
         )
 
     @staticmethod
@@ -1840,6 +1837,5 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         return resolve_activity_time_rigidity(
             run.activities,
             iteration,
-            scenario=run.scenario,
-            sensitivity_case=run.sensitivity_case,
+            scenario=run.scenario_context,
         )

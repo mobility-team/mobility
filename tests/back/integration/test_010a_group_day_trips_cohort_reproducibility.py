@@ -2071,3 +2071,91 @@ def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monk
     }
     assert all(members == expected_members for members, _, _ in records)
     assert records[0][1:] == records[1][1:] == records[2][1:]
+
+
+def test_other_member_checkpoint_identity_tracks_sensitivity_variation(test_data):
+    """The shared cohort makes every member depend on every variation."""
+    setup = make_setup(test_data, n_steps=1)
+
+    def identities(change):
+        car = mobility.CarMode(
+            setup.population.transport_zones,
+            generalized_cost_parameters=mobility.GeneralizedCostParameters(
+                cost_constant=mobility.SensitivityValue.relative(3.0, [change], name="cost"),
+            ),
+        )
+        model = PopulationGroupDayTrips(
+            population=setup.population, modes=[car], activities=setup.activities,
+            surveys=setup.surveys, parameters=setup.parameters,
+            scenarios=[Scenario(name="default"), Scenario(name="project")],
+            outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+        )
+        run = _test_run(model, scenario="project")
+        variant = next(item for item in model.expanded_scenarios
+                       if item.name == "project" and item.sensitivity_case_id == "cost_1")
+        return variant.scenario_id, run.iterations.run_inputs_hash
+
+    low, high = identities(-0.2), identities(-0.3)
+    assert low[0] == high[0]
+    assert low[1] != high[1]
+
+
+def test_display_changes_reuse_simulation_cache_and_render_new_labels(test_data, monkeypatch):
+    setup = make_setup(test_data, n_steps=1)
+
+    def model(title, label, variation_label):
+        car = mobility.CarMode(
+            setup.population.transport_zones,
+            generalized_cost_parameters=mobility.GeneralizedCostParameters(
+                cost_constant=mobility.SensitivityValue.relative(
+                    3.0, [-0.2], name="cost", label=label, labels=[variation_label],
+                ),
+            ),
+        )
+        return PopulationGroupDayTrips(
+            population=setup.population, modes=[car], activities=setup.activities,
+            surveys=setup.surveys, parameters=setup.parameters,
+            scenarios=[Scenario(name="default", title=title)],
+            outputs={"plot": day_trip_outputs.trip_count(
+                by_variable="mode", output="plot", show_sensitivity=True,
+            )},
+        )
+
+    first = model("Original scenario", "Original cost", "Original change")
+    first.get()
+    second = model("Updated scenario", "Updated cost", "Updated change")
+    monkeypatch.setattr(
+        MultiScenarioRunAsset, "_advance_cohort_step",
+        lambda *args, **kwargs: pytest.fail("Display changes must reuse the simulation cache"),
+    )
+    figure = second.get()["plot"]
+    names = [trace.name for trace in figure.data]
+    assert any("Updated scenario" in name for name in names)
+    assert any("Updated cost" in name and "Updated change" in name for name in names)
+
+
+def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
+    setup = make_setup(test_data, n_steps=1, sensitivity=True)
+
+    def run(names):
+        model = PopulationGroupDayTrips(
+            population=setup.population, modes=setup.modes, activities=setup.activities,
+            surveys=setup.surveys, parameters=setup.parameters,
+            scenarios=[Scenario(name=name) for name in names],
+            outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+        )
+        ids = [(item.scenario_id, item.name, item.sensitivity_case_id)
+               for item in model.expanded_scenarios]
+        coordinator = _test_run(model).coordinated_run_asset
+        states = coordinator.get().final_states_by_run_key
+        return ids, {key: (state.rng_state, state.current_plans.clone())
+                     for key, state in states.items()}
+
+    first_ids, first = run(["default", "project"])
+    second_ids, second = run(["project", "default"])
+    assert first_ids == second_ids
+    assert first.keys() == second.keys()
+    for key in first:
+        assert first[key][0] == second[key][0]
+        plans = first[key][1]
+        assert_frame_equal(plans.sort(plans.columns), second[key][1].sort(plans.columns))
