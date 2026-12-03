@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_serializer, model_validator
 
 from mobility.runtime.assets.asset import Asset
+
+if TYPE_CHECKING:
+    from mobility.runtime.scenarios import Scenario
 
 DEFAULT_SCENARIO = "default"
 DEFAULT_SENSITIVITY_CASE = "base"
@@ -513,19 +516,16 @@ def _contains_parameter_value(value: Any) -> bool:
 def resolve_parameter_values(
     value: Any,
     *,
-    scenario: str | None = None,
+    scenario: Scenario | str | None = None,
     iteration: int = 1,
-    sensitivity_case: SensitivityCase | None = None,
 ) -> Any:
     """Resolve scenario and step before applying the active sensitivity case."""
-    # Scenario is also the internal execution context. Keep string callers at
-    # the public boundary while the engine migrates to the single context.
+    # A name alone selects the base case; a Scenario carries its variation.
     from mobility.runtime.scenarios import Scenario
+    sensitivity_case = scenario.sensitivity_case if isinstance(scenario, Scenario) else None
     if isinstance(scenario, Scenario):
-        if sensitivity_case is not None:
-            raise ValueError("Pass either a scenario context or a sensitivity case, not both.")
-        sensitivity_case = scenario.sensitivity_case
         scenario = scenario.name
+
     def resolve(item: Any) -> Any:
         if isinstance(item, SensitivityValue):
             return resolve(item.at(sensitivity_case=sensitivity_case))

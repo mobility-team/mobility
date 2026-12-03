@@ -11,6 +11,7 @@ import polars as pl
 
 from mobility.trips.group_day_trips.core.performance_trace import trace_simulation_step
 
+from mobility.runtime.scenarios import Scenario
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.cache_schema import read_cached_parquet
 from mobility.runtime.assets.file_asset import FileAsset
@@ -25,7 +26,6 @@ from mobility.activities.activity import (
     resolve_activity_time_rigidity,
     resolve_activity_parameters,
 )
-from mobility.runtime.parameter_values import SensitivityCase
 from mobility.trips.group_day_trips.core.run_state import RunState
 from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import (
     PopulationWeightedPlanSteps,
@@ -177,17 +177,14 @@ class InitialIterationStateAsset(InMemoryAsset):
         activities: list[Any],
         modes: list[Any],
         parameters: Any,
-        scenario: str,
+        scenario: Scenario | str,
         initial_transport_costs: Any,
-        sensitivity_case: SensitivityCase | None = None,
     ) -> None:
         self.population = population
         self.survey_plan_assets = survey_plan_assets
         self.activities = activities
         self.modes = modes
         self.parameters = parameters
-        self.scenario = scenario
-        self.sensitivity_case = sensitivity_case
         self.initial_transport_costs = initial_transport_costs
         self.initializer = PlanInitializer()
         self.population_weighted_plan_steps = PopulationWeightedPlanSteps(
@@ -199,12 +196,10 @@ class InitialIterationStateAsset(InMemoryAsset):
             activities,
             1,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
         inputs = {
             "version": 10,
             "is_weekday": is_weekday,
-            "sensitivity_case": sensitivity_case,
             "population": population,
             "survey_plan_assets": survey_plan_assets,
             "population_weighted_plan_steps": self.population_weighted_plan_steps,
@@ -585,17 +580,15 @@ class IterationTransportCostsAsset(InMemoryAsset):
         is_weekday: bool,
         iteration: int,
         transport_costs: Any,
-        scenario: str,
+        scenario: Scenario | str,
         previous_state: Asset | None,
         n_steps_per_cost_update: int,
-        sensitivity_case: SensitivityCase | None = None,
     ) -> None:
         self.is_weekday = is_weekday
         self.iteration = iteration
         self.transport_costs = transport_costs.for_iteration(
             iteration,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
         self.congestion_flows = CongestionFlowsAsset(
             is_weekday=is_weekday,
@@ -611,7 +604,6 @@ class IterationTransportCostsAsset(InMemoryAsset):
             "version": 2,
             "is_weekday": is_weekday,
             "iteration": iteration,
-            "sensitivity_case": sensitivity_case,
             "transport_costs": self.transport_costs,
             "congestion_flows": self.congestion_flows,
         }
@@ -766,9 +758,8 @@ class IterationStateAsset(InMemoryAsset):
         activities: list[Any],
         modes: list[Any],
         parameters: Any,
-        scenario: str,
+        scenario: Scenario | str,
         cache_step_events: bool,
-        sensitivity_case: SensitivityCase | None = None,
         cohort_state_identity: object = None,
     ) -> None:
         self.previous_state = previous_state
@@ -782,8 +773,6 @@ class IterationStateAsset(InMemoryAsset):
         self.activities = activities
         self.modes = modes
         self.parameters = parameters
-        self.scenario = scenario
-        self.sensitivity_case = sensitivity_case
         self.cache_step_events = cache_step_events
         self.updater = PlanUpdater()
         self.checkpoint_callback = None
@@ -805,7 +794,6 @@ class IterationStateAsset(InMemoryAsset):
             "version": 42,
             "is_weekday": is_weekday,
             "iteration": iteration,
-            "sensitivity_case": sensitivity_case,
             "previous_state": previous_state,
             "initial_state": initial_state,
             "seeds": seeds,
@@ -819,13 +807,11 @@ class IterationStateAsset(InMemoryAsset):
                 activities,
                 iteration,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
             ),
             "activity_time_rigidity_by_activity": resolve_activity_time_rigidity(
                 activities,
                 iteration,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
             ),
             "plan_update_parameters": parameters.plan_update,
             # Shared candidate search affects each completed state, and hence

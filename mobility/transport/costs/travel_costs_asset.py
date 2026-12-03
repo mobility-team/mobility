@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from mobility.runtime.scenarios import Scenario
+
 
 class TravelCostsBase:
     """Shared helpers for travel-cost selectors and file-backed assets."""
@@ -7,8 +9,7 @@ class TravelCostsBase:
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case=None,
+        scenario: Scenario | str | None = None,
     ):
         """Return this travel-cost asset for one iteration.
 

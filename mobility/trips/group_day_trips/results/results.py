@@ -37,10 +37,6 @@ class ResultRun:
         return self.scenario_context.name
 
     @property
-    def sensitivity_case(self) -> SensitivityCase | None:
-        return self.scenario_context.sensitivity_case
-
-    @property
     def sensitivity_case_id(self) -> str:
         return self.scenario_context.sensitivity_case_id
 
@@ -289,8 +285,7 @@ class _GroupDayTripsScope:
             self._run_contexts = [
                 ResultRun(
                     run=self._run(
-                        self.day_type, scenario=variant.name,
-                        sensitivity_case=variant.sensitivity_case, replication=replication,
+                        self.day_type, scenario=variant, replication=replication,
                     ),
                     scenario_context=variant,
                     day_type=self.day_type,

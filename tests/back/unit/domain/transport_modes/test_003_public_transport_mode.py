@@ -28,13 +28,13 @@ def test_run_timetable_identity_tracks_selected_file_contents(tmp_path):
             other=[str(missing)],
         )
     ))
-    assert _timetable_file_hashes([mode], "default", None, 2) == {}
-    first = _timetable_file_hashes([mode], "project", None, 2)
+    assert _timetable_file_hashes([mode], "default", 2) == {}
+    first = _timetable_file_hashes([mode], "project", 2)
     assert list(first) == [str(feed)]
     feed.write_bytes(b"other")
-    assert _timetable_file_hashes([mode], "project", None, 2) != first
+    assert _timetable_file_hashes([mode], "project", 2) != first
     # Final costs may use the timetable selected just after the last step.
-    assert _timetable_file_hashes([mode], "project", None, 1) != {}
+    assert _timetable_file_hashes([mode], "project", 1) != {}
 
 
 @pytest.mark.parametrize("generated", [False, True])
@@ -112,7 +112,7 @@ def test_additional_gtfs_files_are_selected_for_each_scenario_and_iteration(
     if generated:
         # Generated feeds are identified by their asset inputs; requesting a
         # run identity must not require creating their archive first.
-        assert _timetable_file_hashes([mode], "serm", None, 5) == {}
+        assert _timetable_file_hashes([mode], "serm", 5) == {}
         # Recreating an unchanged service must reuse the graph.
         parameters = mode.routing_parameters
         parameters.additional_gtfs_files = ParameterValue.by_scenario_and_step(

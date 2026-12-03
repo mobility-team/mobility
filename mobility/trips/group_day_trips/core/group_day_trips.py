@@ -49,8 +49,8 @@ def _build_cohort_lane(setup, parameters, day_type, scenarios, replication):
     cohort_inputs = tuple(
         (
             scenario,
-            _timetable_file_hashes(setup.modes, scenario, None, parameters.run.n_steps),
-            _road_geometry_hashes(setup.modes, scenario, None, parameters.run.n_steps),
+            _timetable_file_hashes(setup.modes, scenario, parameters.run.n_steps),
+            _road_geometry_hashes(setup.modes, scenario, parameters.run.n_steps),
         )
         for scenario in scenarios
     )
@@ -164,9 +164,6 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             n_replications=self.parameters.run.n_replications,
             legacy_views=False,
         )
-        self._scenario_by_name_case = {
-            (item.name, item.sensitivity_case_id): item for item in self.expanded_scenarios
-        }
         self._fixed_parameters_hash = hash_inputs({"parameters": self.parameters})
         self._fixed_scenarios = tuple(self.scenarios)
         self._fixed_scenario_definitions = hash_inputs({"scenarios": self.scenario_definitions})
@@ -257,11 +254,23 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
     def surveys(self, value):
         self._surveys = value
 
-    def _cohort_run(self, day_type, *, scenario=None, sensitivity_case=None, replication=0):
-        """Return one member of the configured joint simulation."""
+    def _cohort_run(self, day_type, *, scenario=None, replication=0):
+        """Return one expanded scenario in the configured joint simulation."""
         self._validate_model_scope()
-        scenario = DEFAULT_SCENARIO if scenario is None else scenario
-        if DayType(day_type) != self.day_type or scenario not in self.scenarios:
+        if scenario is None:
+            scenario = DEFAULT_SCENARIO
+        if isinstance(scenario, str):
+            scenario = next((item for item in self.expanded_scenarios
+                             if item.name == scenario and item.sensitivity_case is None), None)
+        elif isinstance(scenario, Scenario):
+            # Filtered legacy views may have constructed their own local IDs.
+            if not any(item is scenario for item in self.expanded_scenarios):
+                identity = hash_inputs({"member": scenario.computational_identity()})
+                scenario = next((item for item in self.expanded_scenarios
+                                 if hash_inputs({"member": item.computational_identity()}) == identity), None)
+        else:
+            scenario = None
+        if DayType(day_type) != self.day_type or scenario is None:
             raise ValueError("The requested run is not part of this simulation.")
         if replication not in self._cohort_coordinators:
             runs, coordinator = _build_cohort_lane(
@@ -269,9 +278,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             )
             self._cohort_runs.update(runs)
             self._cohort_coordinators[replication] = coordinator
-        case_id = "base" if sensitivity_case is None else sensitivity_case.case_id
-        variant = self._scenario_by_name_case[(scenario, case_id)]
-        return self._cohort_runs[(variant.scenario_id, replication)]
+        return self._cohort_runs[(scenario.scenario_id, replication)]
 
     def _output_requests(self):
         """Bind declarations to one fixed scenario and sensitivity cohort."""

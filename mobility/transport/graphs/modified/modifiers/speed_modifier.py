@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from mobility.runtime.scenarios import Scenario
+
 import geopandas as gpd
 import hashlib
 import pathlib
@@ -8,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.parameter_values import (
     ParameterValue,
-    SensitivityCase,
     SensitivityValue,
     resolve_parameter_values,
 )
@@ -93,8 +96,7 @@ class SpeedModifier(InMemoryAsset):
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "SpeedModifier":
         """Return this modifier with plain values for one run iteration."""
         parameters = self.inputs["parameters"]
@@ -102,7 +104,6 @@ class SpeedModifier(InMemoryAsset):
             parameters,
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
         path = getattr(resolved_parameters, "zones_geometry_file_path", None)
         geometry_unchanged = (

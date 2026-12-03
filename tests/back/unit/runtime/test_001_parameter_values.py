@@ -8,6 +8,7 @@ from mobility.runtime.parameter_values import (
     bind_sensitivity_names,
     resolve_parameter_values,
 )
+from mobility.runtime.scenarios import Scenario
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.transport.costs.parameters.generalized_cost_parameters import GeneralizedCostParameters
@@ -110,7 +111,7 @@ def test_sensitivity_value_applies_matching_relative_case():
     )
     case = value.cases()[1]
 
-    assert resolve_parameter_values(value, sensitivity_case=case) == pytest.approx(3.6)
+    assert resolve_parameter_values(value, scenario=Scenario(name="default")._for_case(case, 0)) == pytest.approx(3.6)
 
 
 def test_unnamed_sensitivity_uses_its_mode_parameter_path():
@@ -123,7 +124,7 @@ def test_unnamed_sensitivity_uses_its_mode_parameter_path():
     assert bound.name == "car.generalized_cost.cost_constant"
     assert bound.cases()[0].parameter_label == "Car · cost constant"
     assert bound.cases()[0].variation_label == "-20%"
-    resolved = cost.for_iteration(1, travel_costs=cost.inputs["travel_costs"], sensitivity_case=bound.cases()[0])
+    resolved = cost.for_iteration(1, travel_costs=cost.inputs["travel_costs"], scenario=Scenario(name="default")._for_case(bound.cases()[0], 0))
     assert resolved.inputs["parameters"].cost_constant == pytest.approx(2.4)
 
 
@@ -136,7 +137,7 @@ def test_scenario_specific_values_share_the_same_logical_parameter_name():
     default = bound.values_by_scenario["default"][1]
     project = bound.values_by_scenario["project"][1]
     assert default.name == project.name == "car.generalized_cost.cost_constant"
-    assert resolve_parameter_values(bound, scenario="project", sensitivity_case=default.cases()[0]) == pytest.approx(3.2)
+    assert resolve_parameter_values(bound, scenario=Scenario(name="project")._for_case(default.cases()[0], 0)) == pytest.approx(3.2)
 
 
 def test_unnamed_sensitivity_in_sequence_needs_an_explicit_name():
@@ -173,7 +174,7 @@ def test_home_stay_value_and_its_legacy_alias_share_one_sensitivity():
     sensitivity = parameters.value_of_time_stay_home
     assert sensitivity.name == "activity.home.value_of_time_stay_home"
     assert parameters.value_of_time_v2.name == sensitivity.name
-    resolved = home.get_parameters_for_iteration(1, sensitivity_case=sensitivity.cases()[0])
+    resolved = home.get_parameters_for_iteration(1, scenario=Scenario(name="default")._for_case(sensitivity.cases()[0], 0))
     assert resolved.value_of_time_stay_home == pytest.approx(2.4)
     assert resolved.value_of_time_v2 == pytest.approx(2.4)
 
@@ -206,7 +207,7 @@ def test_sensitivity_value_ignores_non_matching_case():
         variation_value=10.0,
     )
 
-    assert resolve_parameter_values(value, sensitivity_case=other_case) == 3.0
+    assert resolve_parameter_values(value, scenario=Scenario(name="default")._for_case(other_case, 0)) == 3.0
 
 
 def test_sensitivity_value_rejects_wrapping_parameter_value():
@@ -237,9 +238,8 @@ def test_sensitivity_value_inside_scenario_iteration_value():
     assert resolve_parameter_values(value, scenario="carbon_tax", iteration=5) == 0.12
     assert resolve_parameter_values(
         value,
-        scenario="carbon_tax",
+        scenario=Scenario(name="carbon_tax")._for_case(case, 0),
         iteration=5,
-        sensitivity_case=case,
     ) == pytest.approx(0.144)
 
 

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from mobility.runtime.scenarios import Scenario
+
 import logging
 
 import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.parameter_values import SensitivityCase
 from mobility.runtime.population_segments import (
     PopulationSegment,
     population_segment_defaults,
@@ -51,8 +52,7 @@ class TransportCosts(InMemoryAsset):
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "TransportCosts":
         """Return the static transport-cost variant for one iteration.
 
@@ -70,7 +70,6 @@ class TransportCosts(InMemoryAsset):
             mode.for_iteration(
                 iteration,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
             )
             for mode in self.modes
         ]

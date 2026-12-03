@@ -258,6 +258,8 @@ def _run_factory(base_folder: Path):
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         sensitivity_case_id = "base" if sensitivity_case is None else sensitivity_case.case_id
         scenario_distance_shift = 3.0 if scenario == "test" else 0.0
         demand_groups = pl.DataFrame(
@@ -523,6 +525,8 @@ def test_sensitivity_metric_compares_cases_to_base(tmp_path, monkeypatch):
     base_factory = _run_factory(tmp_path)
 
     def run(day_type: str, *, scenario: str | None = None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         fake_scenario = scenario
         if sensitivity_case is not None:
             fake_scenario = f"{scenario}-{sensitivity_case.case_id}"
@@ -1517,6 +1521,8 @@ def test_zone_person_count_normalization_aligns_zone_id_types(tmp_path, monkeypa
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         demand_groups = pl.DataFrame(
             {
                 "home_zone_id": ["1", "2"],
@@ -1581,6 +1587,8 @@ def test_metrics_can_filter_to_inner_zone_residents(tmp_path, monkeypatch):
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         transport_zones = TransportZonesWithOuterZone(base_folder=tmp_path)
         demand_groups = pl.DataFrame(
             {
@@ -1689,6 +1697,8 @@ def test_weighted_metrics_count_zero_trip_groups_in_each_replication(tmp_path, m
     base_factory = _run_factory(tmp_path)
 
     def run(day_type: str, *, scenario=None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         run_asset = base_factory(
             day_type,
             scenario=scenario,
@@ -1823,6 +1833,8 @@ def test_metric_projection_accepts_plan_steps_without_demand_group_id(tmp_path):
     )
 
     def run(day_type: str, *, scenario=None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         plan_steps = pl.DataFrame(
             {
                 "activity_seq_id": [1, 1],
@@ -1985,6 +1997,8 @@ def test_external_reference_person_count_uses_reference_population(tmp_path, mon
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         demand_groups = pl.DataFrame(
             {
                 "demand_group_id": [1, 2],
@@ -2096,6 +2110,8 @@ def test_scenario_reference_pairs_replications_within_sensitivity_case(tmp_path,
     )
 
     def run(day_type: str, *, scenario: str | None = None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         run_asset = base_factory(
             day_type,
             scenario=scenario,
@@ -2139,6 +2155,8 @@ def test_scenario_reference_compares_missing_dimension_rows_to_zero(tmp_path, mo
     base_factory = _run_factory(tmp_path)
 
     def run(day_type: str, *, scenario: str | None = None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         run_asset = base_factory(
             day_type,
             scenario=scenario,
@@ -2245,6 +2263,8 @@ def test_sparse_dimension_groups_count_missing_seed_as_zero(tmp_path, monkeypatc
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         demand_groups = pl.DataFrame(
             {
                 "home_zone_id": ["z1", "z2"],

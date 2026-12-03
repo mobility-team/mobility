@@ -70,7 +70,7 @@ from mobility.transport.modes.public_transport.custom_gtfs import CustomGTFS
 from mobility.transport.graphs.modified.modifiers.speed_modifier import SpeedModifier, geometry_file_hashes
 
 
-def _timetable_file_hashes(modes, scenario, sensitivity_case, n_steps):
+def _timetable_file_hashes(modes, scenario, n_steps):
     """Identify external timetables used by this run, including final costs."""
     hashes = {}
     for mode in modes:
@@ -81,7 +81,6 @@ def _timetable_file_hashes(modes, scenario, sensitivity_case, n_steps):
         for iteration in range(1, n_steps + 2):
             selected = resolve_parameter_values(
                 sources, scenario=scenario, iteration=iteration,
-                sensitivity_case=sensitivity_case,
             )
             if selected is None:
                 continue
@@ -91,7 +90,7 @@ def _timetable_file_hashes(modes, scenario, sensitivity_case, n_steps):
     return hashes
 
 
-def _road_geometry_hashes(modes, scenario, sensitivity_case, n_steps):
+def _road_geometry_hashes(modes, scenario, n_steps):
     """Identify road geometry files selected during this run."""
     hashes = {}
     for mode in modes:
@@ -107,8 +106,7 @@ def _road_geometry_hashes(modes, scenario, sensitivity_case, n_steps):
             for iteration in range(1, n_steps + 2):
                 selected = resolve_parameter_values(
                     path, scenario=scenario, iteration=iteration,
-                    sensitivity_case=sensitivity_case,
-                )
+                    )
                 if selected is not None and str(selected) not in hashes:
                     hashes[str(selected)] = geometry_file_hashes(selected)
     return hashes
@@ -140,7 +138,6 @@ class Run:
         is_weekday: bool,
         enabled: bool = True,
         scenario: str | Scenario,
-        sensitivity_case: SensitivityCase | None = None,
         replication: int = 0,
         cohort_identity: object = None,
         cohort_state_identity: object = None,
@@ -148,14 +145,7 @@ class Run:
         road_geometry_hashes: dict | None = None,
     ) -> None:
         """Initialize a single weekday or weekend PopulationGroupDayTrips run."""
-        if isinstance(scenario, Scenario):
-            if sensitivity_case is not None:
-                raise ValueError("A scenario context already includes its sensitivity case.")
-            scenario_context = scenario
-            scenario = scenario_context.name
-            sensitivity_case = scenario_context.sensitivity_case
-        else:
-            scenario_context = Scenario(name=scenario)._for_case(sensitivity_case, 0)
+        scenario_context = scenario if isinstance(scenario, Scenario) else Scenario(name=scenario)
         parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
         # Version changes invalidate results when candidate identity or
@@ -171,12 +161,12 @@ class Run:
             "survey_plan_assets": survey_plan_assets,
             "timetable_file_hashes": (
                 timetable_hashes if timetable_hashes is not None else _timetable_file_hashes(
-                    modes, scenario_context, None, parameters.run.n_steps,
+                    modes, scenario_context, parameters.run.n_steps,
                 )
             ),
             "road_geometry_hashes": (
                 road_geometry_hashes if road_geometry_hashes is not None else _road_geometry_hashes(
-                    modes, scenario_context, None, parameters.run.n_steps,
+                    modes, scenario_context, parameters.run.n_steps,
                 )
             ),
             "parameters": parameters_for_cache,
@@ -204,14 +194,7 @@ class Run:
             "checkpoint_version": 40 if parameters.destination_sequences.sampling_method == "utility" else 35,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
-        self.run_context = SimpleNamespace(
-            inputs_hash=run_context_hash,
-            parameters=parameters,
-            is_weekday=is_weekday,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
-            replication=replication,
-        )
+        self.run_context = SimpleNamespace(inputs_hash=run_context_hash)
         self.population = population
         self.activities = activities
         self.modes = modes
@@ -290,9 +273,9 @@ class Run:
     def _validate_external_inputs(self) -> None:
         """Reject a run whose declared external files have changed in place."""
         if (
-            _timetable_file_hashes(self.modes, self.scenario_context, None, self.parameters.run.n_steps)
+            _timetable_file_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
             != self._timetable_hashes
-            or _road_geometry_hashes(self.modes, self.scenario_context, None, self.parameters.run.n_steps)
+            or _road_geometry_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
             != self._geometry_hashes
         ):
             raise RuntimeError(

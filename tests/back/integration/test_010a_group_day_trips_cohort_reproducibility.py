@@ -117,9 +117,10 @@ def _test_run(model, day_type="weekday", *, scenario=None, sensitivity_case=None
     """Access one internal run while preserving its full coordinated cohort."""
     if replication is None:
         replication = getattr(model, "_test_replication", None)
+    if sensitivity_case is not None:
+        scenario = Scenario(name=scenario or "default")._for_case(sensitivity_case, 0)
     return model._cohort_run(
-        day_type, scenario=scenario, sensitivity_case=sensitivity_case,
-        replication=0 if replication is None else replication,
+        day_type, scenario=scenario, replication=0 if replication is None else replication,
     )
 
 
