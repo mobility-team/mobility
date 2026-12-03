@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from mobility.runtime.scenarios import Scenario
+
 import pandas as pd
 import polars as pl
 
@@ -8,7 +10,6 @@ from typing import Annotated, List, Dict
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.parameter_values import (
     ParameterValue,
-    SensitivityCase,
     SensitivityValue,
     bind_sensitivity_names,
     resolve_parameter_values,
@@ -92,8 +93,7 @@ class Activity(InMemoryAsset):
     def get_parameters_for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "ActivityParameters":
         """Returns the activity parameters in effect at one simulation iteration.
 
@@ -109,7 +109,6 @@ class Activity(InMemoryAsset):
             self.inputs["parameters"],
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
 
     def enforce_opportunities_schema(self, opportunities):
@@ -288,8 +287,7 @@ class ActivityParameters(BaseModel):
 def resolve_activity_parameters(
     activities: list[Activity],
     iteration: int,
-    scenario: str | None = None,
-    sensitivity_case: SensitivityCase | None = None,
+    scenario: Scenario | str | None = None,
 ) -> dict[str, ActivityParameters]:
     """Resolve all activity parameter models for one simulation iteration."""
 
@@ -297,7 +295,6 @@ def resolve_activity_parameters(
         activity.name: activity.get_parameters_for_iteration(
             iteration,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
         for activity in activities
     }
@@ -306,21 +303,21 @@ def resolve_activity_parameters(
 def resolve_activity_time_rigidity(
     activities: list[Activity],
     iteration: int,
-    scenario: str | None = None,
-    sensitivity_case: SensitivityCase | None = None,
+    scenario: Scenario | str | None = None,
 ) -> dict[str, float]:
     """Resolve activity time rigidity with anchor-based defaults."""
 
+    return activity_time_rigidity(activities, resolve_activity_parameters(activities, iteration, scenario))
+
+
+def activity_time_rigidity(
+    activities: list[Activity], resolved_parameters: dict[str, ActivityParameters],
+) -> dict[str, float]:
+    """Apply anchor defaults to already-resolved activity parameters."""
     rigidity_by_activity: dict[str, float] = {}
     for activity in activities:
-        parameters = activity.get_parameters_for_iteration(
-            iteration,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
-        )
-        rigidity = parameters.activity_time_rigidity
+        rigidity = resolved_parameters[activity.name].activity_time_rigidity
         if rigidity is None:
             rigidity = 1.0 if activity.is_anchor else 0.0
         rigidity_by_activity[activity.name] = float(rigidity)
-
     return rigidity_by_activity

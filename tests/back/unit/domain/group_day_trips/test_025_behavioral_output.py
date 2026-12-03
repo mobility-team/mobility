@@ -150,7 +150,7 @@ def test_direct_run_get_requests_only_the_final_state(monkeypatch):
     run.is_weekday = True
     run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2))
     run.coordinated_run_asset = Coordinator()
-    run.coordinated_run_key = 0
+    run.scenario_context = SimpleNamespace(scenario_id=0)
     monkeypatch.setattr(
         "mobility.trips.group_day_trips.core.run.is_group_day_trips_progress_active",
         lambda: True,

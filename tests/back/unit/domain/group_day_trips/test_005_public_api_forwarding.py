@@ -39,10 +39,11 @@ class _FakeRun:
         self.is_weekday = is_weekday
         self.enabled = enabled
         self.survey_plan_assets = survey_plan_assets
-        self.scenario = scenario
+        self.scenario_context = scenario if isinstance(scenario, Scenario) else Scenario(name=scenario)
+        self.scenario = self.scenario_context.name
         self.replication = kwargs.get("replication")
         self.cohort_identity = kwargs.get("cohort_identity")
-        sensitivity_case = kwargs.get("sensitivity_case")
+        sensitivity_case = self.scenario_context.sensitivity_case or kwargs.get("sensitivity_case")
         self.sensitivity_case_id = (
             "base" if sensitivity_case is None else sensitivity_case.case_id
         )

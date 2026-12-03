@@ -267,3 +267,16 @@ def test_long_trip_between_rigid_activities_can_make_the_first_one_infeasible():
     assert result["next_departure_time"][0] == pytest.approx(8.5)
     assert result["arrival_time"][0] == pytest.approx(9.0)
     assert result["next_departure_time"][0] < result["arrival_time"][0]
+
+
+def test_activity_time_rigidity_uses_resolved_parameters_and_anchor_defaults():
+    from types import SimpleNamespace
+    from mobility.activities.activity import activity_time_rigidity
+
+    activities = [SimpleNamespace(name="work", is_anchor=True),
+                  SimpleNamespace(name="shop", is_anchor=False),
+                  SimpleNamespace(name="home", is_anchor=True)]
+    resolved = {"work": SimpleNamespace(activity_time_rigidity=None),
+                "shop": SimpleNamespace(activity_time_rigidity=None),
+                "home": SimpleNamespace(activity_time_rigidity=0.25)}
+    assert activity_time_rigidity(activities, resolved) == {"work": 1.0, "shop": 0.0, "home": 0.25}

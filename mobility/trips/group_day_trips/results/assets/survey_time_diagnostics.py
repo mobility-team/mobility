@@ -28,35 +28,32 @@ class ActivityDurationDistribution(InMemoryAsset):
         *,
         plan_steps: list[Asset],
         reference_plan_steps: Asset | None = None,
-        scenarios: list[str],
+        scenario_cases: list[tuple[str, str]],
         day_type: str,
         iterations: list[int],
         replications: list[int],
         bin_width_minutes: int,
-        sensitivity_cases: list[str] | None = None,
     ) -> None:
         if bin_width_minutes <= 0:
             raise ValueError("bin_width_minutes must be positive.")
 
         self.plan_steps = list(plan_steps)
         self.reference_plan_steps = reference_plan_steps
-        self.scenarios = list(scenarios)
+        self.scenario_cases = list(scenario_cases)
         self.day_type = day_type
         self.iterations = list(iterations)
         self.replications = list(replications)
-        self.sensitivity_cases = list(sensitivity_cases or ["base"])
         self.bin_width_minutes = bin_width_minutes
 
         super().__init__(
             {
-                "version": 3,
+                "version": 4,
                 "plan_steps": tuple(self.plan_steps),
                 "reference_plan_steps": reference_plan_steps,
-                "scenarios": tuple(scenarios),
+                "scenario_cases": tuple(self.scenario_cases),
                 "day_type": day_type,
                 "iterations": tuple(iterations),
                 "replications": tuple(replications),
-                "sensitivity_cases": tuple(self.sensitivity_cases),
                 "bin_width_minutes": bin_width_minutes,
             }
         )
@@ -80,9 +77,8 @@ class ActivityDurationDistribution(InMemoryAsset):
         duration_tables = [_activity_duration_samples(plan_steps_asset.get(), source="model")]
         if self.reference_plan_steps is not None:
             survey_steps = _with_result_scope(
-                self.reference_plan_steps.get(), scenarios=self.scenarios,
+                self.reference_plan_steps.get(), scenario_cases=self.scenario_cases,
                 day_type=self.day_type, iterations=[iteration], replications=self.replications,
-                sensitivity_cases=self.sensitivity_cases,
             )
             duration_tables.append(_activity_duration_samples(survey_steps, source="survey"))
         durations = pl.concat(duration_tables, how="vertical_relaxed")
@@ -168,12 +164,11 @@ class ActivityTimeSeries(InMemoryAsset):
         plan_steps: list[Asset],
         demand_groups: list[Asset],
         reference_plan_steps: Asset | None = None,
-        scenarios: list[str],
+        scenario_cases: list[tuple[str, str]],
         day_type: str,
         iterations: list[int],
         replications: list[int],
         interval_minutes: int,
-        sensitivity_cases: list[str] | None = None,
     ) -> None:
         if interval_minutes <= 0 or 1440 % interval_minutes != 0:
             raise ValueError("interval_minutes must be a positive divisor of 1440.")
@@ -181,24 +176,22 @@ class ActivityTimeSeries(InMemoryAsset):
         self.plan_steps = list(plan_steps)
         self.demand_groups = list(demand_groups)
         self.reference_plan_steps = reference_plan_steps
-        self.scenarios = list(scenarios)
+        self.scenario_cases = list(scenario_cases)
         self.day_type = day_type
         self.iterations = list(iterations)
         self.replications = list(replications)
-        self.sensitivity_cases = list(sensitivity_cases or ["base"])
         self.interval_minutes = interval_minutes
 
         super().__init__(
             {
-                "version": 3,
+                "version": 4,
                 "plan_steps": tuple(self.plan_steps),
                 "demand_groups": tuple(self.demand_groups),
                 "reference_plan_steps": reference_plan_steps,
-                "scenarios": tuple(scenarios),
+                "scenario_cases": tuple(self.scenario_cases),
                 "day_type": day_type,
                 "iterations": tuple(iterations),
                 "replications": tuple(replications),
-                "sensitivity_cases": tuple(self.sensitivity_cases),
                 "interval_minutes": interval_minutes,
             }
         )
@@ -261,11 +254,10 @@ class ActivityTimeSeries(InMemoryAsset):
         if self.reference_plan_steps is not None:
             survey_steps = _with_result_scope(
                 self.reference_plan_steps.get(),
-                scenarios=self.scenarios,
+                scenario_cases=self.scenario_cases,
                 day_type=self.day_type,
                 iterations=[iteration],
                 replications=self.replications,
-                sensitivity_cases=self.sensitivity_cases,
             )
             survey_series = _add_residual_home_time(
                 _time_series_from_plan_steps(survey_steps, interval_minutes=self.interval_minutes),
@@ -297,27 +289,25 @@ class ActivityTimeSeries(InMemoryAsset):
 def _with_result_scope(
     plan_steps: pl.LazyFrame,
     *,
-    scenarios: list[str],
+    scenario_cases: list[tuple[str, str]],
     day_type: str,
     iterations: list[int],
     replications: list[int],
-    sensitivity_cases: list[str],
 ) -> pl.LazyFrame:
     """Duplicate a reference table for each result scope."""
     scoped_tables = []
-    for scenario in scenarios:
-        for sensitivity_case in sensitivity_cases:
-            for iteration in iterations:
-                for replication in replications:
-                    scoped_tables.append(
-                        plan_steps.with_columns(
-                            scenario=pl.lit(scenario, dtype=pl.String),
-                            sensitivity_case=pl.lit(sensitivity_case, dtype=pl.String),
-                            day_type=pl.lit(day_type, dtype=pl.String),
-                            step=pl.lit(iteration, dtype=pl.Int32),
-                            replication=pl.lit(replication, dtype=pl.Int64),
-                        )
+    for scenario, sensitivity_case in scenario_cases:
+        for iteration in iterations:
+            for replication in replications:
+                scoped_tables.append(
+                    plan_steps.with_columns(
+                        scenario=pl.lit(scenario, dtype=pl.String),
+                        sensitivity_case=pl.lit(sensitivity_case, dtype=pl.String),
+                        day_type=pl.lit(day_type, dtype=pl.String),
+                        step=pl.lit(iteration, dtype=pl.Int32),
+                        replication=pl.lit(replication, dtype=pl.Int64),
                     )
+                )
     return pl.concat(scoped_tables, how="vertical_relaxed")
 
 

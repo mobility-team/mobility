@@ -98,21 +98,21 @@ def test_compact_lookup_takes_priority_over_reusable_section_scores():
 
 def test_candidate_evaluations_share_only_matching_inputs():
     coordinator = object.__new__(MultiScenarioRunAsset)
-    coordinator.scenarios = list(range(5))
+    coordinator.run_keys = list(range(5))
     table = pl.DataFrame({"x": [1]})
     state = SimpleNamespace(
         candidate_plan_steps=None, current_plans=table, current_plan_steps=table,
         demand_groups=table, destination_saturation=table, activity_dur=table,
         home_night_dur=table, stay_home_plan=table,
     )
-    states = {key: state for key in coordinator.scenarios}
+    states = {key: state for key in coordinator.run_keys}
     costs = object()
     state_assets = {
         key: SimpleNamespace(
             iteration=1, transport_costs=costs, updater=PlanUpdater(),
             inputs={"resolved_activity_parameters": {"home": 1}, "activity_time_rigidity_by_activity": {"home": 1}},
         )
-        for key in coordinator.scenarios
+        for key in coordinator.run_keys
     }
     zones = object()
     plan_update = SimpleNamespace(min_activity_time_constant=1.0)
@@ -122,20 +122,20 @@ def test_candidate_evaluations_share_only_matching_inputs():
             population=SimpleNamespace(transport_zones=zones),
             parameters=SimpleNamespace(plan_update=plan_update, behavior_change=behavior),
         )
-        for key in coordinator.scenarios
+        for key in coordinator.run_keys
     }
     sources = {key: SimpleNamespace(mode_sequences=SimpleNamespace(population_segments=[]))
-               for key in coordinator.scenarios}
+               for key in coordinator.run_keys}
     shared_steps, shared_factored = object(), object()
-    parts = {key: (shared_steps, None) for key in coordinator.scenarios}
-    factored = {key: shared_factored for key in coordinator.scenarios}
+    parts = {key: (shared_steps, None) for key in coordinator.run_keys}
+    factored = {key: shared_factored for key in coordinator.run_keys}
     factored[2] = object()
     pool = SimpleNamespace(
         candidate_step_parts_by_run_key=parts, scoring_candidate_steps_by_run_key=factored,
-        candidate_plan_steps_by_run_key={}, time_sequence_steps_by_run_key={key: table for key in coordinator.scenarios},
+        candidate_plan_steps_by_run_key={}, time_sequence_steps_by_run_key={key: table for key in coordinator.run_keys},
     )
     contexts = object()
-    setups = {key: (contexts, table, table) for key in coordinator.scenarios}
+    setups = {key: (contexts, table, table) for key in coordinator.run_keys}
     state_assets[3].transport_costs = object()
     state_assets[4].inputs = {
         "resolved_activity_parameters": {"home": 2}, "activity_time_rigidity_by_activity": {"home": 1},

@@ -51,38 +51,6 @@ class Iteration:
         self.iteration = iteration
 
 
-    def destination_sequences(
-        self,
-        *,
-        activity_sequences: ActivitySequences | None = None,
-        activities: list[Any] | None = None,
-        resolved_activity_parameters: dict[str, Any] | None = None,
-        transport_zones: Any = None,
-        current_plans: pl.DataFrame | None = None,
-        current_plan_steps: pl.DataFrame | None = None,
-        destination_saturation: pl.DataFrame | None = None,
-        demand_groups: pl.DataFrame | None = None,
-        costs: pl.DataFrame | None = None,
-        parameters: Any = None,
-        seed: int | None = None,
-    ) -> DestinationSequences:
-        """Return the destination-sequences asset for this iteration."""
-        return DestinationSequences(
-            is_weekday=self.iterations.is_weekday,
-            iteration=self.iteration,
-            activity_sequences=activity_sequences,
-            activities=activities,
-            resolved_activity_parameters=resolved_activity_parameters,
-            transport_zones=transport_zones,
-            current_plans=current_plans,
-            current_plan_steps=current_plan_steps,
-            destination_saturation=destination_saturation,
-            demand_groups=demand_groups,
-            costs=costs,
-            parameters=parameters,
-            seed=seed,
-        )
-
     def activity_sequences(
         self,
         *,

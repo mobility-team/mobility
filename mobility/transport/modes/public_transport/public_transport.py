@@ -1,8 +1,12 @@
+from __future__ import annotations
+
+from mobility.runtime.scenarios import Scenario
+
 import logging
 
 from typing import List
 
-from mobility.runtime.parameter_values import SensitivityCase, bind_sensitivity_names, resolve_parameter_values
+from mobility.runtime.parameter_values import bind_sensitivity_names, resolve_parameter_values
 from mobility.spatial.transport_zones import TransportZones
 from mobility.transport.modes.core.transport_mode import TransportMode, TransportModeParameters
 from mobility.transport.modes.core.mode_registry import ModeRegistry
@@ -165,8 +169,7 @@ class PublicTransportMode(TransportMode):
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "PublicTransportMode":
         """Return a PT mode with all leg parameters resolved for one iteration."""
         
@@ -175,24 +178,20 @@ class PublicTransportMode(TransportMode):
             routing_parameters,
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
         generalized_cost = self.inputs["generalized_cost"]
         resolved_mid_parameters = resolve_parameter_values(
             generalized_cost.inputs["mid_parameters"],
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
         resolved_first_leg_mode = self.first_leg_mode.for_iteration(
             iteration,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
         resolved_last_leg_mode = self.last_leg_mode.for_iteration(
             iteration,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
 
         if (

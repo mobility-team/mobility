@@ -25,7 +25,7 @@ from mobility.surveys.mobility_survey import MobilitySurveyParameters
 from mobility.trips.group_day_trips.core.group_day_trips import PopulationGroupDayTrips
 from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters
 import mobility.trips.group_day_trips.core.group_day_trips as group_day_trips
-from mobility.trips.group_day_trips.results import GroupDayTripsResults
+from mobility.trips.group_day_trips.results import GroupDayTripsResults as _Results
 from mobility.trips.group_day_trips.results.metrics import GroupDayTripsResultMetrics
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.survey_time_diagnostics import ActivityTimeSeries, ActivityDurationDistribution
@@ -37,6 +37,34 @@ from mobility.trips.group_day_trips.results.plots import (
     plot_metric_grid_by_zone,
 )
 from mobility.group_day_trips import outputs as day_trip_outputs
+
+
+def GroupDayTripsResults(**kwargs):
+    """Build result fixtures from selected members, as a configured model does."""
+    from mobility.runtime.scenarios import expand_scenarios
+    scenarios = kwargs.pop("scenarios", None)
+    names = ["default"] if scenarios is None else [scenarios] if isinstance(scenarios, str) else scenarios
+    if not isinstance(names, (list, tuple)) or not all(isinstance(item, (str, Scenario)) for item in names):
+        raise TypeError("GroupDayTripsResults.scenarios should only contain scenario names")
+    if not names:
+        raise ValueError("GroupDayTripsResults needs at least one scenario")
+    name_values = [item.name if isinstance(item, Scenario) else item for item in names]
+    if len(set(name_values)) != len(name_values):
+        raise ValueError("GroupDayTripsResults.scenarios should not contain duplicate names")
+    definitions = kwargs.pop("scenario_definitions", None)
+    if definitions is not None and set(name_values) - set(definitions):
+        raise ValueError("Missing scenarios")
+    definitions = definitions or {}
+    declarations = [item if isinstance(item, Scenario) else definitions.get(item, Scenario(name=item)) for item in names]
+    cases = kwargs.pop("sensitivity_cases", None)
+    cases = [None] if cases is None else cases
+    if not cases:
+        raise ValueError("GroupDayTripsResults needs at least one sensitivity case")
+    members = expand_scenarios(declarations, cases)
+    scenario_order = {name: index for index, name in enumerate(name_values)}
+    case_order = {"base" if case is None else case.case_id: index for index, case in enumerate(cases)}
+    members = sorted(members, key=lambda item: (scenario_order[item.name], case_order[item.sensitivity_case_id]))
+    return _Results(expanded_scenarios=members, **kwargs)
 
 
 class _FakeRun(FileAsset):
@@ -258,6 +286,8 @@ def _run_factory(base_folder: Path):
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         sensitivity_case_id = "base" if sensitivity_case is None else sensitivity_case.case_id
         scenario_distance_shift = 3.0 if scenario == "test" else 0.0
         demand_groups = pl.DataFrame(
@@ -523,6 +553,8 @@ def test_sensitivity_metric_compares_cases_to_base(tmp_path, monkeypatch):
     base_factory = _run_factory(tmp_path)
 
     def run(day_type: str, *, scenario: str | None = None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         fake_scenario = scenario
         if sensitivity_case is not None:
             fake_scenario = f"{scenario}-{sensitivity_case.case_id}"
@@ -640,15 +672,15 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     lane_calls = []
     factory = _run_factory(tmp_path)
 
-    def build_lane(setup, parameters, day_type, scenarios, cases, replication):
-        lane_calls.append((list(scenarios), [None if case is None else case.case_id for case in cases]))
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        lane_calls.append([(scenario.name, scenario.sensitivity_case_id) for scenario in scenarios])
         runs = {
-            (scenario, "base" if case is None else case.case_id, replication): factory(
-                day_type.value, scenario=scenario, sensitivity_case=case, replication=replication,
+            scenario.scenario_id: factory(
+                day_type.value, scenario=scenario.name, sensitivity_case=scenario.sensitivity_case, replication=replication,
             )
-            for scenario in scenarios for case in cases
+            for scenario in scenarios
         }
-        return runs, object()
+        return SimpleNamespace(runs=runs)
 
     monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
     monkeypatch.setattr(
@@ -676,7 +708,7 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     assert plan["outputs"]["plot"]["type"] == "plot"
     assert "self" in plan["outputs"]
     assert plan["cohort_member_count"] == 2
-    assert lane_calls == [(["default", "test"], [None])]
+    assert lane_calls == [[("default", "base"), ("test", "base")]]
     model.modes.append(InMemoryAsset({"name": "changed"}))
     with pytest.raises(ValueError, match="simulation scope has changed"):
         model.get()
@@ -709,14 +741,14 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
     factory = _run_factory(tmp_path)
     lane_calls = []
 
-    def build_lane(setup, parameters, day_type, scenarios, cases, replication):
-        lane_calls.append((list(scenarios), ["base" if case is None else case.case_id for case in cases]))
-        return ({
-            (scenario, "base" if case is None else case.case_id, replication): factory(
-                day_type.value, scenario=scenario, sensitivity_case=case, replication=replication,
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        lane_calls.append([(scenario.name, scenario.sensitivity_case_id) for scenario in scenarios])
+        return SimpleNamespace(runs={
+            scenario.scenario_id: factory(
+                day_type.value, scenario=scenario.name, sensitivity_case=scenario.sensitivity_case, replication=replication,
             )
-            for scenario in scenarios for case in cases
-        }, object())
+            for scenario in scenarios
+        })
 
     monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
     model = PopulationGroupDayTrips(
@@ -728,10 +760,11 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
     assert plan["cohort_member_count"] == 6
     assert plan["sensitivity_cases"][1]["label"] == "Car · cost constant"
     values = model.get()["trips"]
-    assert lane_calls == [(
-        ["default", "test"],
-        ["base", "car.generalized_cost.cost_constant_1", "car.generalized_cost.cost_constant_2"],
-    )]
+    assert lane_calls == [[
+        (name, case)
+        for case in ["base", "car.generalized_cost.cost_constant_1", "car.generalized_cost.cost_constant_2"]
+        for name in ["default", "test"]
+    ]]
     assert values.select("scenario", "sensitivity_case").unique().height == 6
 
 
@@ -1516,6 +1549,8 @@ def test_zone_person_count_normalization_aligns_zone_id_types(tmp_path, monkeypa
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         demand_groups = pl.DataFrame(
             {
                 "home_zone_id": ["1", "2"],
@@ -1580,6 +1615,8 @@ def test_metrics_can_filter_to_inner_zone_residents(tmp_path, monkeypatch):
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         transport_zones = TransportZonesWithOuterZone(base_folder=tmp_path)
         demand_groups = pl.DataFrame(
             {
@@ -1688,6 +1725,8 @@ def test_weighted_metrics_count_zero_trip_groups_in_each_replication(tmp_path, m
     base_factory = _run_factory(tmp_path)
 
     def run(day_type: str, *, scenario=None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         run_asset = base_factory(
             day_type,
             scenario=scenario,
@@ -1822,6 +1861,8 @@ def test_metric_projection_accepts_plan_steps_without_demand_group_id(tmp_path):
     )
 
     def run(day_type: str, *, scenario=None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         plan_steps = pl.DataFrame(
             {
                 "activity_seq_id": [1, 1],
@@ -1984,6 +2025,8 @@ def test_external_reference_person_count_uses_reference_population(tmp_path, mon
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         demand_groups = pl.DataFrame(
             {
                 "demand_group_id": [1, 2],
@@ -2095,6 +2138,8 @@ def test_scenario_reference_pairs_replications_within_sensitivity_case(tmp_path,
     )
 
     def run(day_type: str, *, scenario: str | None = None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         run_asset = base_factory(
             day_type,
             scenario=scenario,
@@ -2138,6 +2183,8 @@ def test_scenario_reference_compares_missing_dimension_rows_to_zero(tmp_path, mo
     base_factory = _run_factory(tmp_path)
 
     def run(day_type: str, *, scenario: str | None = None, sensitivity_case=None, replication: int = 0):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         run_asset = base_factory(
             day_type,
             scenario=scenario,
@@ -2244,6 +2291,8 @@ def test_sparse_dimension_groups_count_missing_seed_as_zero(tmp_path, monkeypatc
         sensitivity_case=None,
         replication: int = 0,
     ):
+        if isinstance(scenario, Scenario):
+            sensitivity_case, scenario = scenario.sensitivity_case, scenario.name
         demand_groups = pl.DataFrame(
             {
                 "home_zone_id": ["z1", "z2"],
@@ -2904,3 +2953,30 @@ def test_results_rejects_invalid_replication(tmp_path, monkeypatch):
             n_replications=2,
             replications=[2],
         )
+
+
+def test_survey_scope_uses_only_selected_scenario_case_pairs():
+    from mobility.trips.group_day_trips.results.assets.survey_time_diagnostics import _with_result_scope
+
+    scope = _with_result_scope(
+        pl.DataFrame({"value": [1]}).lazy(),
+        scenario_cases=[("default", "base"), ("project", "high")],
+        day_type="weekday", iterations=[1], replications=[0],
+    ).collect()
+    assert set(scope.select("scenario", "sensitivity_case").iter_rows()) == {
+        ("default", "base"), ("project", "high"),
+    }
+
+
+def test_result_scope_derives_metadata_from_selected_members_in_display_order(tmp_path):
+    case = SensitivityValue.relative(1.0, [0.2], name="cost").cases()[0]
+    selected = [Scenario(name="project", title="Project")._for_case(case, 7),
+                Scenario(name="default", title="Reference")._for_case(None, 2)]
+    results = _Results(run=_run_factory(tmp_path), day_type="weekday", n_replications=1,
+                       expanded_scenarios=selected)
+    assert results.scenarios == ["project", "default"]
+    assert results.scenario_titles == {"project": "Project", "default": "Reference"}
+    assert [context.scenario_context.scenario_id for context in results.run_contexts] == [7, 2]
+    assert [(context.scenario, context.sensitivity_case_id) for context in results.run_contexts] == [
+        ("project", "cost_1"), ("default", "base"),
+    ]

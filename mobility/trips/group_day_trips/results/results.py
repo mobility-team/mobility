@@ -7,7 +7,6 @@ from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
 from mobility.runtime.assets.resolver import (
     asset_resolution_context,
 )
-from mobility.runtime.parameter_values import DEFAULT_SCENARIO, SensitivityCase
 from mobility.runtime.scenarios import Scenario
 from mobility.runtime.temporary import managed_temporary_disk_usage, temporary_disk_limit
 from mobility.trips.group_day_trips.core.coordinated_run_result import current_coordinated_result
@@ -25,14 +24,20 @@ IterationSelector = str | int | list[int] | range
 
 @dataclass(frozen=True)
 class ResultRun:
-    """One concrete run included in a result set."""
+    """One expanded scenario in a day type and replication."""
 
     run: object
-    scenario: str
-    sensitivity_case: SensitivityCase | None
-    sensitivity_case_id: str
+    scenario_context: Scenario
     day_type: str
     replication: int
+
+    @property
+    def scenario(self) -> str:
+        return self.scenario_context.name
+
+    @property
+    def sensitivity_case_id(self) -> str:
+        return self.scenario_context.sensitivity_case_id
 
 
 class _GroupDayTripsScope:
@@ -43,10 +48,8 @@ class _GroupDayTripsScope:
         *,
         run: Callable,
         day_type: str,
-        scenarios: str | list[str] | tuple[str, ...] | list[Scenario] | None,
         n_replications: int,
-        scenario_definitions: dict[str, Scenario] | None = None,
-        sensitivity_cases: list[SensitivityCase | None] | None = None,
+        expanded_scenarios: tuple[Scenario, ...] | list[Scenario],
         replication: int | None = None,
         replications: list[int] | range | None = None,
         legacy_views: bool = True,
@@ -57,23 +60,14 @@ class _GroupDayTripsScope:
 
         self._run = run
         self.day_type = str(day_type)
-        if isinstance(scenarios, list) and scenarios and all(isinstance(item, Scenario) for item in scenarios):
-            scenario_definitions = {scenario.name: scenario for scenario in scenarios}
-            scenarios = [scenario.name for scenario in scenarios if scenario.enabled]
-        self.scenarios = self._validate_selected_scenarios(scenarios)
-        self.scenario_definitions = scenario_definitions
-        if scenario_definitions is not None:
-            missing = sorted(set(self.scenarios) - set(scenario_definitions))
-            if missing:
-                raise ValueError(f"Missing scenarios: {missing}.")
+        self.expanded_scenarios = tuple(expanded_scenarios)
+        if not self.expanded_scenarios:
+            raise ValueError("GroupDayTripsResults needs at least one scenario member.")
+        self.scenario_definitions = {item.name: item for item in self.expanded_scenarios}
+        self.scenarios = list(self.scenario_definitions)
+        cases = {item.sensitivity_case_id: item.sensitivity_case for item in self.expanded_scenarios}
+        self.sensitivity_cases = list(cases.values())
         self.n_replications = int(n_replications)
-        self.sensitivity_cases = (
-            [None]
-            if sensitivity_cases is None
-            else list(sensitivity_cases)
-        )
-        if not self.sensitivity_cases:
-            raise ValueError("GroupDayTripsResults needs at least one sensitivity case.")
         self.replications = self._validate_replications(
             replication=replication,
             replications=replications,
@@ -261,23 +255,13 @@ class _GroupDayTripsScope:
             self._run_contexts = [
                 ResultRun(
                     run=self._run(
-                        self.day_type,
-                        scenario=scenario,
-                        sensitivity_case=sensitivity_case,
-                        replication=replication,
+                        self.day_type, scenario=variant, replication=replication,
                     ),
-                    scenario=scenario,
-                    sensitivity_case=sensitivity_case,
-                    sensitivity_case_id=(
-                        "base"
-                        if sensitivity_case is None
-                        else sensitivity_case.case_id
-                    ),
+                    scenario_context=variant,
                     day_type=self.day_type,
                     replication=replication,
                 )
-                for scenario in self.scenarios
-                for sensitivity_case in self.sensitivity_cases
+                for variant in self.expanded_scenarios
                 for replication in self.replications
             ]
         return list(self._run_contexts)
@@ -337,13 +321,11 @@ class _GroupDayTripsScope:
 
     @property
     def scenario_titles(self) -> dict[str, str]:
-        """Return display titles for selected scenarios."""
-        if self.scenario_definitions is None:
+        """Return display titles for selected scenario members."""
+        definitions = {item.name: item for item in self.expanded_scenarios}
+        if not any(item.title is not None for item in definitions.values()):
             return {}
-        return {
-            scenario: self.scenario_definitions[scenario].display_title
-            for scenario in self.scenarios
-        }
+        return {name: item.display_title for name, item in definitions.items()}
 
     @property
     def survey_reference_plan_steps(self):
@@ -411,41 +393,6 @@ class _GroupDayTripsScope:
         if not selected_replications:
             raise ValueError("GroupDayTripsResults needs at least one replication.")
         return selected_replications
-
-    def _validate_selected_scenarios(
-        self,
-        scenarios: str | list[str] | tuple[str, ...] | None,
-    ) -> list[str]:
-        """Return validated scenario names included in this result set."""
-        if scenarios is None:
-            selected_scenarios = [DEFAULT_SCENARIO]
-        elif isinstance(scenarios, str):
-            selected_scenarios = [scenarios]
-        elif isinstance(scenarios, (list, tuple)):
-            selected_scenarios = list(scenarios)
-        else:
-            raise TypeError(
-                "GroupDayTripsResults.scenarios should be None, one scenario name, "
-                "or a list of scenario names."
-            )
-
-        if not selected_scenarios:
-            raise ValueError("GroupDayTripsResults needs at least one scenario.")
-        if not all(isinstance(scenario, str) for scenario in selected_scenarios):
-            raise TypeError("GroupDayTripsResults.scenarios should only contain scenario names.")
-
-        duplicate_scenarios = sorted(
-            scenario
-            for scenario in set(selected_scenarios)
-            if selected_scenarios.count(scenario) > 1
-        )
-        if duplicate_scenarios:
-            raise ValueError(
-                "GroupDayTripsResults.scenarios should not contain duplicate names. "
-                f"Received duplicates: {duplicate_scenarios}."
-            )
-
-        return selected_scenarios
 
     def _validate_iterations(
         self,

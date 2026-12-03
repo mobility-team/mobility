@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from mobility.runtime.scenarios import Scenario
+
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.parameter_values import (
-    SensitivityCase,
     resolve_parameter_values,
 )
 
@@ -15,15 +16,13 @@ class GeneralizedCost(InMemoryAsset):
         iteration: int,
         *,
         travel_costs,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "GeneralizedCost":
         """Return a generalized-cost variant with resolved parameter values."""
         resolved_inputs = resolve_parameter_values(
             self.inputs,
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
         resolved_inputs["travel_costs"] = travel_costs
 

@@ -58,6 +58,8 @@ from mobility.runtime.assets.resolver import (
 )
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.runtime.parameter_values import SensitivityCase, resolve_parameter_values
+from mobility.runtime.scenarios import Scenario
+from mobility.activities.activity import resolve_activity_parameters
 from mobility.activities import Activity
 from mobility.surveys import SurveyPlanAssets
 from mobility.surveys.mobility_survey import MobilitySurvey
@@ -69,7 +71,7 @@ from mobility.transport.modes.public_transport.custom_gtfs import CustomGTFS
 from mobility.transport.graphs.modified.modifiers.speed_modifier import SpeedModifier, geometry_file_hashes
 
 
-def _timetable_file_hashes(modes, scenario, sensitivity_case, n_steps):
+def _timetable_file_hashes(modes, scenario, n_steps):
     """Identify external timetables used by this run, including final costs."""
     hashes = {}
     for mode in modes:
@@ -80,7 +82,6 @@ def _timetable_file_hashes(modes, scenario, sensitivity_case, n_steps):
         for iteration in range(1, n_steps + 2):
             selected = resolve_parameter_values(
                 sources, scenario=scenario, iteration=iteration,
-                sensitivity_case=sensitivity_case,
             )
             if selected is None:
                 continue
@@ -90,7 +91,7 @@ def _timetable_file_hashes(modes, scenario, sensitivity_case, n_steps):
     return hashes
 
 
-def _road_geometry_hashes(modes, scenario, sensitivity_case, n_steps):
+def _road_geometry_hashes(modes, scenario, n_steps):
     """Identify road geometry files selected during this run."""
     hashes = {}
     for mode in modes:
@@ -106,8 +107,7 @@ def _road_geometry_hashes(modes, scenario, sensitivity_case, n_steps):
             for iteration in range(1, n_steps + 2):
                 selected = resolve_parameter_values(
                     path, scenario=scenario, iteration=iteration,
-                    sensitivity_case=sensitivity_case,
-                )
+                    )
                 if selected is not None and str(selected) not in hashes:
                     hashes[str(selected)] = geometry_file_hashes(selected)
     return hashes
@@ -138,8 +138,7 @@ class Run:
         parameters: GroupDayTripsParameters,
         is_weekday: bool,
         enabled: bool = True,
-        scenario: str,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: str | Scenario,
         replication: int = 0,
         cohort_identity: object = None,
         cohort_state_identity: object = None,
@@ -147,19 +146,17 @@ class Run:
         road_geometry_hashes: dict | None = None,
     ) -> None:
         """Initialize a single weekday or weekend PopulationGroupDayTrips run."""
-        sensitivity_case_id = (
-            "base"
-            if sensitivity_case is None
-            else sensitivity_case.case_id
-        )
-        parameters_for_cache = parameters.model_dump(mode="python")
+        scenario_context = scenario if isinstance(scenario, Scenario) else Scenario(name=scenario)
+        if scenario_context.scenario_id is None:
+            scenario_context = scenario_context._for_case(scenario_context.sensitivity_case, 0)
+        parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
         # Version changes invalidate results when candidate identity or
         # numerical calculations used by the model change.
         run_context_inputs = {
             # Stay-home utility uses the full 24 hours, including when scoring
             # candidates through the shared-section path.
-            "version": 63 if parameters.destination_sequences.sampling_method == "utility" else 58,
+            "version": 64 if parameters.destination_sequences.sampling_method == "utility" else 59,
             "population": population,
             "activities": activities,
             "modes": modes,
@@ -167,19 +164,18 @@ class Run:
             "survey_plan_assets": survey_plan_assets,
             "timetable_file_hashes": (
                 timetable_hashes if timetable_hashes is not None else _timetable_file_hashes(
-                    modes, scenario, sensitivity_case, parameters.run.n_steps,
+                    modes, scenario_context, parameters.run.n_steps,
                 )
             ),
             "road_geometry_hashes": (
                 road_geometry_hashes if road_geometry_hashes is not None else _road_geometry_hashes(
-                    modes, scenario, sensitivity_case, parameters.run.n_steps,
+                    modes, scenario_context, parameters.run.n_steps,
                 )
             ),
             "parameters": parameters_for_cache,
             "is_weekday": is_weekday,
             "enabled": enabled,
-            "scenario": scenario,
-            "sensitivity_case": sensitivity_case,
+            "scenario_member": scenario_context.computational_identity(),
             "cohort": cohort_identity,
         }
         run_context_hash = hash_inputs(run_context_inputs)
@@ -198,17 +194,10 @@ class Run:
             # Other cohort members can change this run's shared candidates.
             "cohort_state_identity": cohort_state_identity,
             # Compact candidate checkpoints use a different set of files.
-            "checkpoint_version": 39 if parameters.destination_sequences.sampling_method == "utility" else 34,
+            "checkpoint_version": 40 if parameters.destination_sequences.sampling_method == "utility" else 35,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
-        self.run_context = SimpleNamespace(
-            inputs_hash=run_context_hash,
-            parameters=parameters,
-            is_weekday=is_weekday,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
-            replication=replication,
-        )
+        self.run_context = SimpleNamespace(inputs_hash=run_context_hash)
         self.population = population
         self.activities = activities
         self.modes = modes
@@ -217,11 +206,8 @@ class Run:
         self.parameters = parameters
         self.is_weekday = is_weekday
         self.enabled = enabled
-        self.scenario = scenario
-        self.sensitivity_case = sensitivity_case
-        self.sensitivity_case_id = sensitivity_case_id
+        self.scenario_context = scenario_context
         self.replication = int(replication)
-        self.coordinated_run_key: int | None = None
 
         self.transport_costs = transport_costs
         self._expected_diagnostics_inputs: ExpectedDiagnosticsInputs | None = None
@@ -242,14 +228,12 @@ class Run:
             activities=activities,
             modes=modes,
             parameters=parameters,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
+            scenario=scenario_context,
             initial_transport_costs=IterationTransportCostsAsset(
                 is_weekday=is_weekday,
                 iteration=1,
                 transport_costs=transport_costs,
-                scenario=scenario,
-                sensitivity_case=sensitivity_case,
+                scenario=scenario_context,
                 previous_state=None,
                 n_steps_per_cost_update=parameters.run.n_steps_per_cost_update,
             ),
@@ -263,8 +247,7 @@ class Run:
             activities=activities,
             modes=modes,
             parameters=parameters,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
+            scenario=scenario_context,
             initial_state=self.initial_iteration_state,
             cohort_state_identity=cohort_state_identity if cohort_state_identity is not None else cohort_identity,
         )
@@ -292,9 +275,9 @@ class Run:
     def _validate_external_inputs(self) -> None:
         """Reject a run whose declared external files have changed in place."""
         if (
-            _timetable_file_hashes(self.modes, self.scenario, self.sensitivity_case, self.parameters.run.n_steps)
+            _timetable_file_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
             != self._timetable_hashes
-            or _road_geometry_hashes(self.modes, self.scenario, self.sensitivity_case, self.parameters.run.n_steps)
+            or _road_geometry_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
             != self._geometry_hashes
         ):
             raise RuntimeError(
@@ -328,6 +311,22 @@ class Run:
             raise RuntimeError("The final simulation state is only available after the last step.")
         return state
 
+    @property
+    def scenario(self) -> str:
+        return self.scenario_context.name
+
+    @property
+    def sensitivity_case(self) -> SensitivityCase | None:
+        return self.scenario_context.sensitivity_case
+
+    @property
+    def sensitivity_case_id(self) -> str:
+        return self.scenario_context.sensitivity_case_id
+
+    @property
+    def coordinated_run_key(self) -> int:
+        return self.scenario_context.scenario_id
+
     def get(self):
         """Explain how to migrate from the former asset interface."""
         raise RuntimeError(
@@ -342,8 +341,7 @@ class Run:
     def _ensure_coordinator(self) -> None:
         """Give a directly constructed run the same coordinated engine."""
         if self.coordinated_run_asset is None:
-            self.coordinated_run_key = 0
-            self.coordinated_run_asset = MultiScenarioRunAsset({0: self})
+            self.coordinated_run_asset = MultiScenarioRunAsset({self.coordinated_run_key: self})
 
     def _build_iteration_state_assets(
         self,
@@ -355,8 +353,7 @@ class Run:
         activities: List[Activity],
         modes: List[TransportMode],
         parameters: GroupDayTripsParameters,
-        scenario: str,
-        sensitivity_case: SensitivityCase | None,
+        scenario: Scenario,
         initial_state: Asset,
         cohort_state_identity: object = None,
     ) -> list[IterationStateAsset]:
@@ -378,7 +375,6 @@ class Run:
                 iteration=iteration_index,
                 transport_costs=transport_costs,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
                 previous_state=(None if iteration_index == 1 else previous_state),
                 n_steps_per_cost_update=parameters.run.n_steps_per_cost_update,
             )
@@ -397,6 +393,7 @@ class Run:
                 activity_schedule_pool=prepared_schedule_pool,
                 parameters=parameters,
             )
+            resolved_activities = resolve_activity_parameters(activities, iteration_index, scenario=scenario)
             destination_sequences = DestinationSequences(
                 is_weekday=is_weekday,
                 iteration=iteration_index,
@@ -404,8 +401,7 @@ class Run:
                 seed_asset=seeds,
                 activity_sequences=activity_sequences,
                 activities=activities,
-                scenario=scenario,
-                sensitivity_case=sensitivity_case,
+                resolved_activity_parameters=resolved_activities,
                 transport_zones=population.transport_zones,
                 transport_costs=resolved_transport_costs,
                 population_segments=population.population_segments,
@@ -436,7 +432,7 @@ class Run:
                 modes=modes,
                 parameters=parameters,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
+                resolved_activity_parameters=resolved_activities,
                 cache_step_events=parameters.outputs.cache_step_events,
                 cohort_state_identity=cohort_state_identity,
             )
@@ -609,17 +605,20 @@ class Run:
             return self._resolve_run_tables({table_name: iteration})[table_name]
         return self._table_asset(table_name, iteration=iteration).get()
 
-    def _resolve_run_tables(self, tables: dict[str, int | None]) -> dict[str, pl.DataFrame]:
-        """Request this run's tables together while its full cohort advances."""
-        self._ensure_coordinator()
-        results = GroupDayTripsResults(
+    def _result_scope(self) -> GroupDayTripsResults:
+        """Plan outputs for this existing run without reconstructing members."""
+        return GroupDayTripsResults(
             run=lambda *args, **kwargs: self,
             day_type="weekday" if self.is_weekday else "weekend",
-            scenarios=[self.scenario],
-            sensitivity_cases=[self.sensitivity_case],
+            expanded_scenarios=[self.scenario_context],
             n_replications=self.replication + 1,
             replication=self.replication,
         )
+
+    def _resolve_run_tables(self, tables: dict[str, int | None]) -> dict[str, pl.DataFrame]:
+        """Request this run's tables together while its full cohort advances."""
+        self._ensure_coordinator()
+        results = self._result_scope()
         requests = {
             name: results.tables._table(
                 name,
@@ -663,12 +662,7 @@ class Run:
             raise ValueError("Related run tables require one shared scenario cohort.")
         requests = {}
         for run in runs:
-            results = GroupDayTripsResults(
-                run=lambda *args, _run=run, **kwargs: _run,
-                day_type="weekday" if run.is_weekday else "weekend",
-                scenarios=[run.scenario], sensitivity_cases=[run.sensitivity_case],
-                n_replications=run.replication + 1, replication=run.replication,
-            )
+            results = run._result_scope()
             for name in table_names:
                 requests[(run.coordinated_run_key, name)] = results.tables._table(name, iterations="last")
         with asset_resolution_context() as resolver:
@@ -693,12 +687,7 @@ class Run:
         requests = []
         cost_requests = []
         for run in runs:
-            results = GroupDayTripsResults(
-                run=lambda *args, _run=run, **kwargs: _run,
-                day_type="weekday" if run.is_weekday else "weekend",
-                scenarios=[run.scenario], sensitivity_cases=[run.sensitivity_case],
-                n_replications=run.replication + 1, replication=run.replication,
-            )
+            results = run._result_scope()
             requests.append(results.tables._table(table_name, iterations=iterations))
             if include_final_costs:
                 cost_requests.append(results.tables.costs())
