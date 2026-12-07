@@ -385,6 +385,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         mnl_od_mode_flows_by_run_key=mnl_od_mode_flows or {},
                         current_iteration=iteration,
                         current_states_by_run_key=current_states,
+                        iteration_metrics_by_run_key={int(key): row for key, row in manifest["iteration_metrics"].items()},
                     )
                     previous_coordinator = resolver.active_pooled_run if resolver is not None else None
                     previous_step_result = resolver.simulation_step_result if resolver is not None else None
@@ -482,10 +483,21 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         }
                     )
 
+                iteration_metrics = None
+                if self.parameters.outputs.checkpoint_each_step:
+                    iteration_metrics = {
+                        run_key: self.runs[run_key]._build_iteration_metrics_builder().history_row(
+                            iteration=iteration, current_plans=state.current_plans,
+                            current_plan_steps=state.current_plan_steps,
+                            destination_saturation=state.destination_saturation,
+                        )
+                        for run_key, state in next_states.items()
+                    }
                 self._write_checkpoint_manifest(
                     iteration,
                     diagnostics=[row for row in diagnostics if row["outer_step"] == iteration],
                     mnl_flows=inner_result["mnl_od_mode_flows"] if iteration == last_step else None,
+                    iteration_metrics=iteration_metrics,
                 )
 
                 # This diagnostic describes the final search estimate, before
@@ -524,6 +536,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                     mnl_od_mode_flows_by_run_key=mnl_od_mode_flows or {},
                     current_iteration=iteration,
                     current_states_by_run_key=current_states,
+                    iteration_metrics_by_run_key=iteration_metrics,
                 )
                 previous_coordinator = resolver.active_pooled_run if resolver is not None else None
                 previous_step_result = resolver.simulation_step_result if resolver is not None else None

@@ -24,6 +24,7 @@ class PooledRunResult:
     mnl_od_mode_flows_by_run_key: dict[int, pl.DataFrame]
     current_iteration: int = 0
     current_states_by_run_key: dict[int, RunState] | None = None
+    iteration_metrics_by_run_key: dict[int, dict] | None = None
 
 
 def current_pooled_run_result(coordinator) -> PooledRunResult | None:

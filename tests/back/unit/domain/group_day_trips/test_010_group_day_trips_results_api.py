@@ -1028,7 +1028,7 @@ def test_raw_tables_stream_one_replication_lane_at_a_time(tmp_path, monkeypatch)
         def get(self, *, step_consumer=None, requirements=None):
             if step_consumer is None:
                 return SimpleNamespace(current_iteration=self.current_step)
-            for step in (1, 2):
+            for step in range(1, self.parameters.run.n_steps + 1):
                 self.current_step = step
                 events.append((self.replication, step))
                 step_consumer(step, None)
@@ -3417,7 +3417,7 @@ def test_configured_waterfall_views_share_calculation_and_require_event_capture(
         calculations.append(transitions.collect().height)
         totals = pl.DataFrame({"step": [0, 1], "quantity_total": [3.0, 4.0],
                                "quantity_per_person": [1.5, 2.0]})
-        pairs = pl.DataFrame({"step": [1], "delta_quantity_per_person": [0.5]})
+        pairs = pl.DataFrame({"step": [1], "state_pair": ["a → b"], "delta_quantity_per_person": [0.5]})
         return totals, pairs, {}
 
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
@@ -3444,7 +3444,8 @@ def test_configured_waterfall_views_share_calculation_and_require_event_capture(
     assert actual_tables == []
     values = model.get()
     assert values["summary"]["utility_per_person"].to_list() == [1.5, 2.0]
-    assert values["detail"]["delta_utility_per_person"].to_list() == [0.5]
+    assert values["detail"]["step"].to_list() == [0, 1]
+    assert values["detail"]["delta_utility_per_person"].to_list() == [1.5, 0.5]
     assert values["plot"] == "figure"
     assert calculations == [1]
     assert set(actual_tables) == set(plan["outputs"]["summary"]["inputs"])
@@ -3894,7 +3895,8 @@ def test_routing_outputs_are_graph_only_and_distinguish_route_inputs(tmp_path, m
 
     def build_pooled_run(setup, parameters, day_type, scenarios, replication):
         run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
-        run.modes = [mode]
+        run.modes = []
+        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode]) for _ in range(run.parameters.run.n_steps)]
         return SimpleNamespace(runs={scenarios[0].scenario_id: run})
 
     monkeypatch.setattr(RoutingEvaluation, "calculate", calculate)
@@ -3963,7 +3965,8 @@ def test_network_outputs_share_graph_work_and_do_not_advance_runs(tmp_path, monk
 
     def build_pooled_run(setup, parameters, day_type, scenarios, replication):
         run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
-        run.modes = [mode]
+        run.modes = []
+        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode]) for _ in range(run.parameters.run.n_steps)]
         return SimpleNamespace(runs={scenarios[0].scenario_id: run})
 
     monkeypatch.setattr(PublicTransportNetworkEvaluation, "calculate", calculate)
@@ -3992,6 +3995,49 @@ def test_network_outputs_share_graph_work_and_do_not_advance_runs(tmp_path, monk
         assert gpd.read_file(path)["replication"].tolist() == [replication]
 
 
+def test_transit_network_uses_each_scenarios_resolved_graph(tmp_path, monkeypatch):
+    from shapely.geometry import Point
+    from mobility.trips.group_day_trips.evaluation.public_transport_network_evaluation import PublicTransportNetworkEvaluation
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    graphs = {
+        name: _FakeLazyFrameAsset(base_folder=tmp_path, name=name, frame=pl.DataFrame({"x": [value]}))
+        for name, value in (("default", 1), ("test", 2))
+    }
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            mode = SimpleNamespace(inputs={
+                "parameters": SimpleNamespace(name="walk/public_transport/walk"),
+                "travel_costs": SimpleNamespace(intermodal_graph=SimpleNamespace(public_transport_graph=graphs[scenario.name])),
+            })
+            run.modes = []
+            run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode])]
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    def calculate(self):
+        graph = self.results.modes[0].inputs["travel_costs"].intermodal_graph.public_transport_graph
+        x = 1 if graph is graphs["default"] else 2
+        return gpd.GeoDataFrame({"time": [1.0]}, geometry=[Point(x, 1)], crs="EPSG:4326")
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(PublicTransportNetworkEvaluation, "calculate", calculate)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"network": day_trip_outputs.public_transport_network()},
+    )
+    networks = model.get()["network"]
+    assert networks[("default", "base", "weekday", 0)].geometry.iloc[0].x == 1
+    assert networks[("test", "base", "weekday", 0)].geometry.iloc[0].x == 2
+
+
 def test_car_traffic_output_preserves_selected_steps(tmp_path, monkeypatch):
     from shapely.geometry import Point
     from mobility.trips.group_day_trips.evaluation.car_traffic_evaluation import CarTrafficEvaluation
@@ -4011,7 +4057,8 @@ def test_car_traffic_output_preserves_selected_steps(tmp_path, monkeypatch):
 
     def build_pooled_run(setup, parameters, day_type, scenarios, replication):
         run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
-        run.modes = [mode]
+        run.modes = []
+        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode]) for _ in range(run.parameters.run.n_steps)]
         return SimpleNamespace(runs={scenarios[0].scenario_id: run})
 
     monkeypatch.setattr(CarTrafficEvaluation, "calculate", calculate)
@@ -4138,6 +4185,31 @@ def test_comparison_rejects_a_run_that_stopped_before_the_requested_step(tmp_pat
     model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
                                     outputs={"comparison": declaration})
     with pytest.raises(ValueError, match=rf"{side}.*requested steps \[2\]"):
+        model.get()
+
+
+def test_national_scenario_comparison_rejects_an_incomplete_reference(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            run.pooled_run = SimpleNamespace(get=lambda: SimpleNamespace(current_iteration=1)) if scenario.name == "default" else None
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"comparison": day_trip_outputs.trip_count(
+            by_variable="mode", steps=2, reference=("scenario", "default"), per_replication=True,
+        )},
+    )
+    with pytest.raises(ValueError, match=r"reference.*requested steps \[2\]"):
         model.get()
 
 
@@ -4774,7 +4846,7 @@ def test_independent_comparison_batches_each_pooled_run_once(tmp_path, monkeypat
             self.side = side
             self.replication = replication
             self.runs = runs
-            self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
+            self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1 if side == "reference" else 2),
                                               outputs=SimpleNamespace(checkpoint_each_step=False))
             self.current_step = 0
 
@@ -4785,7 +4857,7 @@ def test_independent_comparison_batches_each_pooled_run_once(tmp_path, monkeypat
             if step_consumer is None:
                 return SimpleNamespace(current_iteration=self.current_step)
             executions.append((self.side, self.replication))
-            for step in (1, 2):
+            for step in range(1, self.parameters.run.n_steps + 1):
                 self.current_step = step
                 step_consumer(step, None)
 
@@ -4794,6 +4866,7 @@ def test_independent_comparison_batches_each_pooled_run_once(tmp_path, monkeypat
         run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
         if side == "reference":
             run.frames["demand_groups"] = run.frames["demand_groups"].with_columns(pl.col("n_persons") * 2)
+            run.parameters.run.n_steps = 1
         run.inputs["name"] += f"-{side}"
         run.inputs_hash = run.compute_inputs_hash()
         runs = {scenarios[0].scenario_id: run}
@@ -4813,6 +4886,7 @@ def test_independent_comparison_batches_each_pooled_run_once(tmp_path, monkeypat
             "delta": day_trip_outputs.trip_count(by_variable="mode", steps=1,
                 reference=("model", reference, "default", "base")),
             "trips": day_trip_outputs.trip_count(by_variable="mode", steps=1),
+            "later_trips": day_trip_outputs.trip_count(by_variable="mode", steps=2),
             "map": day_trip_outputs.zone_map(metric="modal_share", mode="car", steps=1,
                 reference=("model", reference, "default", "base")),
             "origin_map": day_trip_outputs.zone_map(metric="trip_count", by_zone="origin_zone", steps=1,

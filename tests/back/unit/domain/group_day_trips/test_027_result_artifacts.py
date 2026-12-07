@@ -8,6 +8,39 @@ from mobility.trips.group_day_trips.results import artifacts
 from mobility.trips.group_day_trips.results.artifacts import ArtifactExport, publish_artifacts
 
 
+def test_export_rejects_directory_even_when_overwriting(tmp_path):
+    destination = tmp_path / "existing"
+    destination.mkdir()
+    (destination / "important.txt").write_text("keep")
+
+    with pytest.raises(IsADirectoryError):
+        publish_artifacts(ArtifactExport(destination, lambda path: path.write_text("new"), overwrite=True))
+    assert (destination / "important.txt").read_text() == "keep"
+
+
+def test_export_destination_named_previous_does_not_collide_with_backup(tmp_path):
+    destination = tmp_path / "previous"
+    destination.write_text("old")
+    publish_artifacts(ArtifactExport(destination, lambda path: path.write_text("new"), overwrite=True))
+    assert destination.read_text() == "new"
+
+
+def test_cached_waterfall_is_invalid_when_captured_events_are_missing(monkeypatch):
+    from types import SimpleNamespace
+    from mobility.trips.group_day_trips.results.assets.metric import Metric
+    from mobility.trips.group_day_trips.results.waterfall import _WaterfallMetric
+
+    present = {"value": True}
+    event = SimpleNamespace(is_update_needed=lambda: not present["value"])
+    run = SimpleNamespace(iteration_state_assets=[SimpleNamespace(transition_events_asset=event)])
+    metric = object.__new__(_WaterfallMetric)
+    metric.results = SimpleNamespace(run_contexts=[SimpleNamespace(run=run)])
+    monkeypatch.setattr(Metric, "is_update_needed", lambda self: False)
+    assert not metric.is_update_needed()
+    present["value"] = False
+    assert metric.is_update_needed()
+
+
 def test_exports_are_published_after_every_artifact_is_staged(tmp_path):
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
@@ -126,7 +159,7 @@ def test_network_evaluators_resolve_graph_before_reading_sidecars(tmp_path, eval
         costs = SimpleNamespace(modified_path_graph=graph, inputs={"congested_path_graph": graph})
         mode = SimpleNamespace(inputs={"parameters": SimpleNamespace(name="car"), "travel_costs": costs})
         flow = SimpleNamespace(get=lambda: None)
-        run = SimpleNamespace(iteration_transport_cost_assets=[SimpleNamespace(congestion_flows=flow)])
+        run = SimpleNamespace(iteration_transport_cost_assets=[SimpleNamespace(congestion_flows=flow, modes=[mode])])
         geometry = CarTrafficEvaluation(SimpleNamespace(modes=[mode], run=run)).calculate(1)
         assert geometry["edge_id"].tolist() == [0]
         assert geometry["time_ratio"].tolist() == [1.0]
@@ -154,10 +187,10 @@ def test_car_traffic_uses_selected_step_congestion_and_preserves_edge_ids(monkey
     monkeypatch.setattr(car_traffic_evaluation, "graph_lines", graph_lines)
     costs = SimpleNamespace(modified_path_graph=free_graph, asset_for_road_flows=asset_for_road_flows)
     mode = SimpleNamespace(inputs={"parameters": SimpleNamespace(name="car"), "travel_costs": costs})
-    runs = [SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: None)),
-            SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: road_flows))]
+    runs = [SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: None), modes=[]),
+            SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: road_flows), modes=[mode])]
     result = car_traffic_evaluation.CarTrafficEvaluation(
-        SimpleNamespace(modes=[mode], run=SimpleNamespace(iteration_transport_cost_assets=runs))
+        SimpleNamespace(modes=[], run=SimpleNamespace(iteration_transport_cost_assets=runs))
     ).calculate(2)
     assert selected == [road_flows]
     assert result["edge_id"].tolist() == [5, 9]

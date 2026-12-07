@@ -828,7 +828,7 @@ class RunTableAsset(InMemoryAsset):
             dependencies = (run.final_iteration_state,)
         super().__init__(
             {
-                "version": 6 if table_name == "adaptive_search_diagnostics" else 5,
+                "version": 6 if table_name in {"adaptive_search_diagnostics", "iteration_metrics"} else 5,
                 # Members share a coordinator but return different rows.
                 "scenario": run.scenario,
                 "sensitivity_case": run.sensitivity_case,
@@ -857,12 +857,15 @@ class RunTableAsset(InMemoryAsset):
             resolver.retain_assets_shared_by_roots([self])
         if self.iteration is not None:
             if self.table_name == "iteration_metrics":
-                builder = self.run._build_iteration_metrics_builder()
                 coordinated = current_pooled_run_result(self.run.pooled_run)
                 if coordinated is None:
                     raise RuntimeError("No simulation step is currently available.")
                 if self.iteration != coordinated.current_iteration:
                     raise RuntimeError("Only the current simulation step is available during execution.")
+                recorded = coordinated.iteration_metrics_by_run_key
+                if recorded is not None:
+                    return IterationMetricsHistory.from_records([recorded[self.run.pooled_run_key]])
+                builder = self.run._build_iteration_metrics_builder()
                 state = coordinated.current_states_by_run_key[self.run.pooled_run_key]
                 row = builder.history_row(
                     iteration=self.iteration,

@@ -311,6 +311,23 @@ def test_run_once_terminates_timed_out_process_and_raises_timeout_error(monkeypa
     assert process.wait_calls == [3, 10]
 
 
+def test_run_once_stops_process_before_joining_on_interrupt(monkeypatch, tmp_path):
+    script_path = _make_script(tmp_path)
+    runner = RScriptRunner(script_path, max_retries=0)
+    process = _TimeoutProcess()
+    def interrupt(timeout=None):
+        raise KeyboardInterrupt()
+    process.wait = interrupt
+    stopped = []
+    monkeypatch.setattr(r_script_runner_module.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(r_script_runner_module.threading, "Thread", _FakeThread)
+    monkeypatch.setattr(runner, "_stop_process", lambda child, reason: stopped.append((child, reason)))
+
+    with pytest.raises(KeyboardInterrupt):
+        runner._run_once(["Rscript", str(script_path)], ["pkg-root"], 1, 1)
+    assert stopped == [(process, "interruption")]
+
+
 def test_handle_timeout_kills_process_if_terminate_does_not_finish(monkeypatch, tmp_path, caplog):
     script_path = _make_script(tmp_path)
     runner = RScriptRunner(script_path)

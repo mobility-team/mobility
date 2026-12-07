@@ -42,11 +42,15 @@ def publish_artifacts(values):
         staged = []
         for item, destination in zip(exports, destinations):
             destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.is_dir():
+                raise IsADirectoryError(f"Export destination is a directory: {destination}")
             if destination.exists() and not item.overwrite:
                 raise FileExistsError(f"Export destination already exists: {destination}")
             directory = Path(tempfile.mkdtemp(prefix=".mobility-export-", dir=destination.parent))
             directories.append(directory)
-            temporary = directory / destination.name
+            staged_directory = directory / "staged"
+            staged_directory.mkdir()
+            temporary = staged_directory / destination.name
             item.write(temporary)
             if not temporary.is_file():
                 raise RuntimeError(f"Export did not create its staged file: {destination}")
@@ -55,6 +59,8 @@ def publish_artifacts(values):
             for item, destination, temporary, backup in staged:
                 if item.overwrite:
                     if destination.exists():
+                        if destination.is_dir():
+                            raise IsADirectoryError(f"Export destination is a directory: {destination}")
                         os.replace(destination, backup)
                         published.append((destination, backup))
                         os.replace(temporary, destination)

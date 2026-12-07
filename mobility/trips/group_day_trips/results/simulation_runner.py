@@ -395,12 +395,18 @@ class SimulationRunner:
                     coordinator = getattr(context.run, "pooled_run", None)
                     if not any(coordinator is item for item in coordinators):
                         coordinators.append(coordinator)
+                def belongs_to(request, coordinator):
+                    contexts = (request.run_contexts if isinstance(request, ScopedRunTable)
+                                else request.results.run_contexts)
+                    return any(context.run.pooled_run is coordinator for context in contexts)
+
                 if coordinators and all(
                     coordinator is not None
                     and hasattr(coordinator, "_advance_pooled_run_step")
                     and all(
                         1 <= iteration <= coordinator.parameters.run.n_steps
                         for request in [*live_requests, *table_dependencies.values()]
+                        if belongs_to(request, coordinator)
                         for iteration in request.selected_iterations
                     )
                     for coordinator in coordinators
@@ -462,6 +468,7 @@ class SimulationRunner:
                         required_iterations = {
                             iteration
                             for request in [*live_requests, *table_dependencies.values()]
+                            if belongs_to(request, coordinator)
                             for iteration in request.selected_iterations
                         }
                         requirements = self._simulation_requirements(

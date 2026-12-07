@@ -61,11 +61,12 @@ class PooledRunCheckpoints:
         manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
         return (
             isinstance(manifest, dict)
-            and manifest.get("version") == 4
+            and manifest.get("version") == 5
             and manifest.get("pooled_run_hash") == self._pooled_run_checkpoint_hash
             and type(manifest.get("iteration")) is int
             and manifest.get("iteration") == iteration
             and isinstance(manifest.get("diagnostics"), list)
+            and set(manifest.get("iteration_metrics", {})) == {str(key) for key in self.runs}
             and (not self.parameters.outputs.cache_step_events or all(
                 not run.iteration_state_assets[iteration - 1].transition_events_asset.is_update_needed()
                 for run in self.runs.values()
@@ -79,7 +80,7 @@ class PooledRunCheckpoints:
         )
 
     @trace_simulation_step("checkpoint manifest")
-    def _write_checkpoint_manifest(self, iteration: int, diagnostics=None, mnl_flows=None) -> None:
+    def _write_checkpoint_manifest(self, iteration: int, diagnostics=None, mnl_flows=None, iteration_metrics=None) -> None:
         """Mark an outer iteration resumable only after every scenario completes."""
         if not self.parameters.outputs.checkpoint_each_step:
             return
@@ -97,10 +98,11 @@ class PooledRunCheckpoints:
             flow_files[str(run_key)] = {"path": str(path)}
         payload = json.dumps(
             {
-                "version": 4,
+                "version": 5,
                 "pooled_run_hash": self._pooled_run_checkpoint_hash,
                 "iteration": iteration,
                 "diagnostics": diagnostics or [],
+                "iteration_metrics": iteration_metrics or {},
                 "mnl_flows": flow_files,
             },
         )

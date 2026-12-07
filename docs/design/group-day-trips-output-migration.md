@@ -1,6 +1,6 @@
 # Migrate direct-run analyses to configured outputs
 
-Status: configured output migration implemented and focused validation complete. This specification builds on `group-day-trips-public-workflow.md`; the checklist records the evidence and remaining integration verification gaps.
+Status: configured output migration implemented; review fixes passed focused validation. This specification builds on `group-day-trips-public-workflow.md`; the checklist records the evidence and remaining integration verification gaps.
 
 ## Goal
 
@@ -177,6 +177,10 @@ Acceptance requires a completed parity checklist, tests through normal `Populati
 - Network outputs return scoped GeoDataFrames or explicit GeoPackage paths;
   multiple scopes return dictionaries. Animations return GIF bytes keyed by
   scenario, sensitivity case, day type and mode, or explicit GIF paths.
+- Graph-only routing and transit geometry use the scenario's resolved first-step
+  graph. Traffic geometry uses the graph resolved for each selected step.
+- Step checkpoints include recorded diagnostic rows. Earlier checkpoint formats
+  are invalidated; compatibility with saved data is not required.
 - Diagnostic observations can be supplied as an unscoped Polars DataFrame or
   asset. Plots return figures unless an explicit destination requests export;
   cross-model comparisons are declarations using the reference selector above.

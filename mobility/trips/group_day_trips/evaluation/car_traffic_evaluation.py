@@ -16,7 +16,10 @@ class CarTrafficEvaluation:
         if iteration is None:
             iteration = int(self.results.parameters.run.n_steps)
 
-        car_mode = [m for m in self.results.modes if m.inputs["parameters"].name == "car"]
+        iteration_transport_costs = self.results.run.iteration_transport_cost_assets[
+            iteration - 1
+        ]
+        car_mode = [m for m in iteration_transport_costs.modes if m.inputs["parameters"].name == "car"]
         
         if len(car_mode) == 0:
             raise ValueError("No car mode in the model.")
@@ -24,9 +27,6 @@ class CarTrafficEvaluation:
         car_mode = car_mode[0]
         travel_costs = car_mode.inputs["travel_costs"]
 
-        iteration_transport_costs = self.results.run.iteration_transport_cost_assets[
-            iteration - 1
-        ]
         road_flow_asset = iteration_transport_costs.congestion_flows.get()
         if road_flow_asset is None:
             congested_graph_asset = travel_costs.inputs["congested_path_graph"]

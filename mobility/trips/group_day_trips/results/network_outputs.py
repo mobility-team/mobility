@@ -51,30 +51,31 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
     destinations = []
     for context in results.run_contexts:
         run = context.run
-        if kind == "routing":
-            graph = RoutingEvaluation(SimpleNamespace(modes=run.modes)).get_mode_graph(run.modes, "car")
-            dependencies.append(run.population.transport_zones)
-        elif kind == "car_traffic":
-            modes = [mode for mode in run.modes if mode.inputs["parameters"].name == "car"]
-            if not modes:
-                raise ValueError("No car mode in the model.")
-            graph = modes[0].inputs["travel_costs"].modified_path_graph
-        else:
-            modes = [mode for mode in run.modes if mode.inputs["parameters"].name == "walk/public_transport/walk"]
-            if not modes:
-                raise ValueError("No public transport mode in the model.")
-            graph = modes[0].inputs["travel_costs"].intermodal_graph.public_transport_graph
-        dependencies.append(graph)
         for step in selected_steps:
             if step is not None and step > run.parameters.run.n_steps:
                 raise ValueError(f"Step {step} is unavailable for scenario {context.scenario!r}.")
+            modes = run.iteration_transport_cost_assets[(step or 1) - 1].modes
+            if kind == "routing":
+                graph = RoutingEvaluation(SimpleNamespace(modes=modes)).get_mode_graph(modes, "car")
+                dependencies.append(run.population.transport_zones)
+            elif kind == "car_traffic":
+                car_modes = [mode for mode in modes if mode.inputs["parameters"].name == "car"]
+                if not car_modes:
+                    raise ValueError("No car mode in the model.")
+                graph = car_modes[0].inputs["travel_costs"].modified_path_graph
+            else:
+                transit_modes = [mode for mode in modes if mode.inputs["parameters"].name == "walk/public_transport/walk"]
+                if not transit_modes:
+                    raise ValueError("No public transport mode in the model.")
+                graph = transit_modes[0].inputs["travel_costs"].intermodal_graph.public_transport_graph
+            dependencies.append(graph)
             scope = {
                 "scenario": context.scenario, "sensitivity_case": context.sensitivity_case_id,
                 "day_type": context.day_type, "replication": context.replication,
             }
             if step is not None:
                 scope["step"] = step
-            entries.append((context, graph, scope))
+            entries.append((context, graph, scope, modes))
             if destination is not None:
                 try:
                     destinations.append(Path(str(destination).format_map(scope)))
@@ -88,14 +89,14 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
             costs.get()
         rows = []
         computed = {}
-        for context, graph, scope in entries:
+        for context, graph, scope, modes in entries:
             run = context.run
             zones = run.population.transport_zones
             key = (graph.inputs_hash, zones.inputs_hash if kind == "routing" else None)
             if kind == "car_traffic":
                 key += (run.inputs_hash, scope["step"])
             if key not in computed:
-                data = SimpleNamespace(modes=run.modes, transport_zones=zones, run=run, parameters=run.parameters)
+                data = SimpleNamespace(modes=modes, transport_zones=zones, run=run, parameters=run.parameters)
                 if kind == "routing":
                     frame = RoutingEvaluation(data).calculate(routes)
                 elif kind == "car_traffic":
@@ -111,9 +112,10 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
     metric = Metric(
         name=kind, results=results, dependencies=dependencies, planned_outputs=planned_outputs,
         query={
+            "resolved_modes_version": 1,
             "route_hash": route_hash,
             "runs": tuple((context.scenario_context.computational_identity(), tuple(scope.items()))
-                          for context, _, scope in entries),
+                          for context, _, scope, _ in entries),
         },
         compute=calculate, selected_iterations=() if costs is None else selected_steps,
         requires_simulation=costs is not None,

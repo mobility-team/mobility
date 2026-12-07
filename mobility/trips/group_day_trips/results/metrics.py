@@ -253,8 +253,8 @@ class GroupDayTripsResultMetrics:
             raise ValueError("relative_delta is not available for modal share.")
         if isinstance(reference, tuple) and len(reference) == 3 and reference[0] == "scenario":
             reference = ("model", self.results, reference[1], reference[2])
-        if ((relative_delta or (by_zone is not None and reference_view == "gap"))
-                and isinstance(reference, tuple) and len(reference) == 2 and reference[0] == "scenario"):
+        if (reference_view == "gap" and isinstance(reference, tuple)
+                and len(reference) == 2 and reference[0] == "scenario"):
             reference = ("model", self.results, reference[1], None)
         if isinstance(reference, tuple) and len(reference) == 4 and reference[0] == "model":
             from .model_comparison import model_comparison

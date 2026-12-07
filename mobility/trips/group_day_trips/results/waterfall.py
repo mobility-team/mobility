@@ -10,6 +10,20 @@ from .assets.scoped_tables import ScopedRunTable
 from .rendered_request import RenderedRequest
 
 
+class _WaterfallMetric(Metric):
+    """Invalidate a cached waterfall when its captured event files disappear."""
+
+    def is_update_needed(self):
+        if super().is_update_needed():
+            return True
+        return any(
+            event is not None and event.is_update_needed()
+            for context in self.results.run_contexts
+            for state in getattr(context.run, "iteration_state_assets", ())
+            for event in (getattr(state, "transition_events_asset", None),)
+        )
+
+
 def transition_waterfall(
     results, *, quantity="distance", steps="all", top_n=5,
     demand_group_ids=None, view="summary",
@@ -69,7 +83,7 @@ def transition_waterfall(
             })
         return pl.DataFrame(rows)
 
-    metric = Metric(
+    metric = _WaterfallMetric(
         name="transition_waterfall", results=results,
         dependencies=[transitions, demand_groups], planned_outputs=planned_outputs,
         query={"quantity": quantity, "top_n": top_n, "demand_group_ids": demand_group_ids,
@@ -91,8 +105,17 @@ def transition_waterfall(
                 rendered.append((tuple(scope.values()), figure))
                 continue
             summary, detail = transition_metrics._format_outputs(totals, pairs, transition_metrics._METRIC_SPECS[quantity])
-            table = summary if view == "summary" else detail
-            allowed_steps = [0, *selected_steps] if view == "summary" else selected_steps
+            if view == "summary":
+                table = summary
+            else:
+                spec = transition_metrics._METRIC_SPECS[quantity]
+                baseline_value = summary.filter(pl.col("step") == 0)[str(spec["per_person_col"])].item()
+                baseline = pl.DataFrame({
+                    "step": [0], "state_pair": ["baseline"],
+                    str(spec["delta_col"]): [baseline_value],
+                }).cast({name: detail.schema[name] for name in ("step", "state_pair", str(spec["delta_col"]))})
+                table = pl.concat([baseline, detail], how="diagonal_relaxed")
+            allowed_steps = [0, *selected_steps]
             rendered.append(table.filter(pl.col("step").is_in(allowed_steps)).with_columns(
                 *(pl.lit(value).alias(name) for name, value in scope.items())
             ))

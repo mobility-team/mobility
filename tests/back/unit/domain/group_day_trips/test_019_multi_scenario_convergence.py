@@ -262,7 +262,8 @@ def test_checkpoint_resume_requires_the_complete_scenario_cohort(
     coordinator = PooledRunAsset(runs)
     # A cohort marker is written only after both scenario states are saved.
     if manifest_ready:
-        coordinator._write_checkpoint_manifest(1, mnl_flows={key: pl.DataFrame() for key in runs})
+        coordinator._write_checkpoint_manifest(1, mnl_flows={key: pl.DataFrame() for key in runs},
+                                               iteration_metrics={key: {} for key in runs})
     coordinator._prepare_checkpoint_resume()
 
     for run in runs.values():
