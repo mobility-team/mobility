@@ -78,9 +78,12 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
             compute=calculate_source, selected_iterations=selected_steps,
         )
 
-    current_metric = source(results)
-    reference_metric = (current_metric if reference_model is results else source(reference_model)
-                        if reference_model is not None else None)
+    current_scope = results._select_replications(left for left, _ in pairs)
+    reference_scope = (reference_model._select_replications(right for _, right in pairs)
+                       if reference_model is not None else None)
+    current_metric = source(current_scope)
+    reference_metric = (current_metric if reference_scope is current_scope else source(reference_scope)
+                        if reference_scope is not None else None)
     value_column = f"{metric}_per_person"
 
     def calculate():

@@ -78,6 +78,8 @@ class ScopedRunTable(InMemoryAsset):
 
         self.results = results
         self.run_contexts = list(run_contexts)
+        self.owner = getattr(results, "owner", results)
+        self.replications = tuple(sorted({context.replication for context in self.run_contexts}))
         self.table_name = table_name
         self.columns = None if columns is None else tuple(dict.fromkeys(columns))
         self.strict_columns = strict_columns

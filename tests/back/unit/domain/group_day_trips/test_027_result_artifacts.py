@@ -88,6 +88,7 @@ def test_waterfall_reports_missing_checkpoint_events_before_resume(tmp_path):
                           parameters=SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True)))
     metric = object.__new__(_WaterfallMetric)
     metric.results = SimpleNamespace(run_contexts=[SimpleNamespace(run=run)])
+    metric.inputs = {"dependencies": ()}
     with pytest.raises(ValueError, match=r"steps \[1\].*Clear the saved checkpoints"):
         metric.validate_resume_history()
     from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner

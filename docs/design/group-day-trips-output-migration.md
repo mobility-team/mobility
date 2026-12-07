@@ -166,6 +166,9 @@ Acceptance requires a completed parity checklist, tests through normal `Populati
 
 ## Decisions
 
+- Explicit replication pairs schedule only the selected lanes; each lane still
+  runs its complete scenario cohort. If compared models have different lengths,
+  `steps="last"` reads the same numbered-step inputs on both sides.
 - Independent references use `("model", reference_model, scenario, case)`;
   `replication_pairs` contains explicit `(current, reference)` integer pairs.
   The model is a live Python object in the declaration, while calculation

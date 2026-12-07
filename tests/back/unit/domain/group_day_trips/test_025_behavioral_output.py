@@ -648,6 +648,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     active_outer_step = []
     diagnostic_steps = []
     recorded_steps = []
+    diagnostic_builders = []
     state_assets = []
 
     @contextmanager
@@ -693,7 +694,10 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     def record_history(**kwargs):
         recorded_steps.append(kwargs["iteration"])
         return diagnostic_row(kwargs["iteration"])
-    run._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=record_history)
+    def build_diagnostics():
+        diagnostic_builders.append(True)
+        return SimpleNamespace(history_row=record_history)
+    run._build_iteration_metrics_builder = build_diagnostics
     coordinator = PooledRunAsset({0: run})
     pool = SharedCandidatePoolResult(
         candidate_plan_steps_by_run_key={}, generated_mode_sequences_by_run_key={},
@@ -799,6 +803,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     later = coordinator.get()
     assert len(inner_calls) == before + 2 * iterations
     assert recorded_steps == list(range(1, iterations + 1))
+    assert diagnostic_builders == [True]
     assert run.iterations.read_diagnostic(1) == diagnostic_row(1)
     assert later.current_iteration == iterations
     assert not hasattr(later, "states_by_run_key")

@@ -40,10 +40,13 @@ def modal_share_evolution(
 
     options = dict(by_variable="mode", steps=selected_steps, per_replication=True,
                    inner_zone_residents_only=inner_zones_only)
-    current_metric = builder.metric("trip_count", **options)
-    reference_metric = (current_metric if reference_model is model else
-                        reference_model._metric_builder.metric("trip_count", **options)
-                        if reference_model is not None else None)
+    current_scope = model._select_replications(left for left, _ in pairs)
+    reference_scope = (reference_model._select_replications(right for _, right in pairs)
+                       if reference_model is not None else None)
+    current_metric = current_scope._metric_builder.metric("trip_count", **options)
+    reference_metric = (current_metric if reference_scope is current_scope else
+                        reference_scope._metric_builder.metric("trip_count", **options)
+                        if reference_scope is not None else None)
     dependencies = [current_metric]
     if reference_metric is not None and reference_metric is not current_metric:
         dependencies.extend([reference_metric, model.transport_zones, reference_model.transport_zones])

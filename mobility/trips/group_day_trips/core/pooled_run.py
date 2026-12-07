@@ -336,6 +336,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         actual_outer_iterations = 0
         final_states: dict[int, RunState] | None = None
         previous_activity_flows: dict[int, pl.DataFrame] = {}
+        diagnostic_builders = {}
 
         for iteration in range(1, self.parameters.run.n_steps + 1):
             with simulation_step("simulation step", phase="outer", step=iteration):
@@ -489,7 +490,9 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                     run = self.runs[run_key]
                     row = run.iterations.read_diagnostic(iteration)
                     if row is None:
-                        row = run._build_iteration_metrics_builder().history_row(
+                        if run_key not in diagnostic_builders:
+                            diagnostic_builders[run_key] = run._build_iteration_metrics_builder()
+                        row = diagnostic_builders[run_key].history_row(
                             iteration=iteration, current_plans=state.current_plans,
                             current_plan_steps=state.current_plan_steps,
                             destination_saturation=state.destination_saturation,

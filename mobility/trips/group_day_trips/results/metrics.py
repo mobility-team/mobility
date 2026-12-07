@@ -400,6 +400,7 @@ class GroupDayTripsResultMetrics:
                     home_zone_ids=home_zone_ids,
                     csp=csp,
                     modes=modes,
+                    complete_groups=False,
                 )
                 population = None
                 if normalize_by == "person_count":
@@ -419,7 +420,7 @@ class GroupDayTripsResultMetrics:
                         normalize_scope=normalize_scope, iterations=selected_step,
                     )
                 scope = self._replication_scope(selected_step).collect()
-                return MetricLaneResult(values, population, None, reference_values, scope)
+                return MetricLaneResult(values, population, reference_values, scope)
 
             def finish_lanes(parts):
                 populations = None
@@ -1758,6 +1759,7 @@ class GroupDayTripsResultMetrics:
         home_zone_ids: DemandGroupSelector = None,
         csp: DemandGroupSelector = None,
         modes: DemandGroupSelector = None,
+        complete_groups: bool = True,
     ) -> pl.DataFrame:
         """Return metric values before averaging replications."""
         if quantity == "trip_count":
@@ -1783,6 +1785,12 @@ class GroupDayTripsResultMetrics:
                 csp=csp,
                 modes=modes,
             )
+
+        if complete_groups:
+            per_replication = complete_missing_replication_groups(
+                per_replication.lazy(), group_columns=group_columns,
+                value_column=value_column, scope=self._replication_scope(iterations),
+            ).collect(engine="streaming")
 
         if normalize_by == "person_count":
             per_replication = self._with_person_count_normalization_by_replication(
@@ -1838,12 +1846,6 @@ class GroupDayTripsResultMetrics:
             .filter(pl.col("activity_seq_id") != 0)
             .group_by(SCOPE_COLUMNS + list(group_columns))
             .agg(pl.col("n_persons").cast(pl.Float64).sum().alias(value_column))
-            .pipe(
-                complete_missing_replication_groups,
-                group_columns=group_columns,
-                value_column=value_column,
-                scope=self._replication_scope(iterations),
-            )
             .collect(engine="streaming")
         )
 
@@ -1865,7 +1867,6 @@ class GroupDayTripsResultMetrics:
             group_columns=group_columns,
             inner_zone_residents_only=inner_zone_residents_only,
             iterations=iterations,
-            attach_quantity=False,
             home_zone_ids=home_zone_ids,
             csp=csp,
             modes=modes,
@@ -1889,12 +1890,6 @@ class GroupDayTripsResultMetrics:
                     * pl.col("n_persons").cast(pl.Float64)
                 ).sum().alias(output_column)
             )
-            .pipe(
-                complete_missing_replication_groups,
-                group_columns=group_columns,
-                value_column=output_column,
-                scope=self._replication_scope(iterations),
-            )
             .collect(engine="streaming")
         )
 
@@ -1905,7 +1900,6 @@ class GroupDayTripsResultMetrics:
         group_columns: list[str],
         inner_zone_residents_only: bool,
         iterations: IterationSelector,
-        attach_quantity: bool = True,
         home_zone_ids: DemandGroupSelector = None,
         csp: DemandGroupSelector = None,
         modes: DemandGroupSelector = None,
@@ -1919,18 +1913,9 @@ class GroupDayTripsResultMetrics:
             csp=csp,
             modes=modes,
         )
-        if quantity_column is None or not attach_quantity:
-            plan_steps = self._table(
-                "plan_steps",
-                iterations=iterations,
-                columns=plan_columns,
-            ).get()
-        else:
-            plan_steps = self._plan_steps_with_quantity(
-                quantity_column,
-                iterations=iterations,
-                plan_columns=plan_columns,
-            )
+        plan_steps = self._table(
+            "plan_steps", iterations=iterations, columns=plan_columns,
+        ).get()
         needed_demand_columns = [
             column
             for column in group_columns
@@ -1989,12 +1974,6 @@ class GroupDayTripsResultMetrics:
                     pl.col(quantity_column).cast(pl.Float64)
                     * pl.col("n_persons").cast(pl.Float64)
                 ).sum().alias(output_column)
-            )
-            .pipe(
-                complete_missing_replication_groups,
-                group_columns=group_columns,
-                value_column=output_column,
-                scope=self._replication_scope(iterations),
             )
             .collect(engine="streaming")
         )
@@ -2151,43 +2130,6 @@ class GroupDayTripsResultMetrics:
                 pl.col(value_column).truediv(pl.col("total").clip(1e-12)).alias(output_column)
             )
             .select(SCOPE_COLUMNS + list(group_columns) + [output_column])
-        )
-
-    def _plan_steps_with_quantity(
-        self,
-        quantity_column: str,
-        *,
-        iterations: IterationSelector,
-        plan_columns: list[str] | None = None,
-    ) -> pl.LazyFrame:
-        """Return plan steps, joining costs when the requested quantity is absent."""
-        plan_steps = self._table(
-            "plan_steps",
-            iterations=iterations,
-            columns=plan_columns,
-        ).get()
-        if quantity_column in plan_steps.collect_schema().names():
-            return plan_steps
-
-        join_columns = SCOPE_COLUMNS + ["from", "to", "mode"]
-        costs = self._table(
-            "costs",
-            iterations=iterations,
-            columns=join_columns + [quantity_column],
-        ).get()
-        route_join_columns = ["from", "to", "mode"]
-        plan_steps = plan_steps.with_columns(
-            pl.col(column).cast(pl.String)
-            for column in route_join_columns
-        )
-        costs = costs.with_columns(
-            pl.col(column).cast(pl.String)
-            for column in route_join_columns
-        )
-        return plan_steps.join(
-            costs.select(join_columns + [quantity_column]),
-            on=join_columns,
-            how="left",
         )
 
     def _filter_scenarios(

@@ -34,17 +34,18 @@ def model_comparison(
         raise ValueError("Per-replication comparisons require a gap table.")
     if name not in METRIC_SPECS:
         raise ValueError(f"Unknown metric {name!r}.")
+    comparison_steps = (selected_steps if steps == "last" and model.last_iteration != reference_model.last_iteration
+                        else steps if steps == "last" else selected_steps)
     common = dict(
         by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
         normalize_scope=normalize_scope, inner_zone_residents_only=inner_zone_residents_only,
-        steps=steps if steps == "last" else selected_steps, home_zone_ids=home_zone_ids, csp=csp, modes=modes,
+        steps=comparison_steps, home_zone_ids=home_zone_ids, csp=csp, modes=modes,
         output="table", per_replication=True,
     )
-    current_metric = builder.metric(name, scenarios=selected_scenarios, **common)
-    reference_options = dict(common)
-    if steps == "last" and model.last_iteration != reference_model.last_iteration:
-        reference_options["steps"] = selected_steps
-    reference_metric = reference_model._metric_builder.metric(name, scenarios=[reference_scenario], **reference_options)
+    current_scope = model._select_replications(left for left, _ in pairs)
+    reference_scope = reference_model._select_replications(right for _, right in pairs)
+    current_metric = current_scope._metric_builder.metric(name, scenarios=selected_scenarios, **common)
+    reference_metric = reference_scope._metric_builder.metric(name, scenarios=[reference_scenario], **common)
     metric_column = builder._metric_column(METRIC_SPECS[name].quantity, normalize_by)
     group_columns = builder._zone_columns(by_zone)
     if by_variable is not None:
