@@ -263,13 +263,26 @@ class _GroupDayTripsScope:
                     for request in inputs for step in request.selected_iterations
                 })
             }
+            output_parameters = getattr(getattr(coordinator, "parameters", None), "outputs", None)
+            full_events = getattr(output_parameters, "cache_step_events", False)
+            requested_steps = list(lane["step_outputs"])
+            stop_step = (max(requested_steps) if requested_steps and not final_costs and not inner_flows
+                         and not full_events else lane["configured_steps"])
+            lane["simulation_steps"] = stop_step if lane_needs_simulation else 0
+            lane["record_step_metrics"] = bool(
+                getattr(output_parameters, "record_step_metrics", False)
+                or any(isinstance(request, ScopedRunTable) and request.table_name == "iteration_metrics"
+                       for request in lane_requests)
+            )
+            if lane_needs_simulation:
+                lane["computations"][1] = f"Advance the cohort through step {stop_step}, using valid checkpoints when available"
         return {
             "day_type": self.day_type,
             "lanes": list(lanes.values()),
             "outputs": outputs,
             "simulation": (
                 "Required; valid checkpoints may supply saved steps. "
-                "All configured steps and cohort members are included."
+                "Each selected replication includes its complete scenario cohort."
                 if needs_simulation else (
                     "No simulation is required; requested inputs are available without advancing the cohort."
                     if needs_run else "No simulation is required for these cached outputs."

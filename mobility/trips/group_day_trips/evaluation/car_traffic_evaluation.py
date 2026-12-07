@@ -27,7 +27,10 @@ class CarTrafficEvaluation:
         car_mode = car_mode[0]
         travel_costs = car_mode.inputs["travel_costs"]
 
-        road_flow_asset = iteration_transport_costs.congestion_flows.get()
+        if hasattr(self.results, "road_flow_asset"):
+            road_flow_asset = self.results.road_flow_asset
+        else:
+            road_flow_asset = iteration_transport_costs.congestion_flows.get()
         if road_flow_asset is None:
             congested_graph_asset = travel_costs.inputs["congested_path_graph"]
         else:

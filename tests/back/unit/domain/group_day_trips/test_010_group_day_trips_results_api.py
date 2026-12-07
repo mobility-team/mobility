@@ -112,7 +112,7 @@ class _FakeRun(FileAsset):
             "iteration_metrics": iteration_metrics,
         }
         self._reference_plan_steps = reference_plan_steps
-        self._iteration_plan_steps = iteration_plan_steps or {}
+        self._iteration_plan_steps = iteration_plan_steps or {1: plan_steps}
         self._iteration_costs = iteration_costs or {}
         self.parameters = SimpleNamespace(
             run=SimpleNamespace(n_steps=max(self._iteration_plan_steps, default=1))
@@ -436,9 +436,59 @@ def test_metric_counts_replication_with_no_matching_trips(tmp_path, grouped):
             context.run.frames["plan_steps"] = context.run.frames["plan_steps"].filter(
                 pl.col("mode") != "car"
             )
+            context.run._iteration_plan_steps[2] = context.run._iteration_plan_steps[2].filter(
+                pl.col("mode") != "car"
+            )
     metric = results.metrics.trip_count(modes=["car"], by_variable="mode" if grouped else None).get()
     assert metric["trip_count"].to_list() == [1.0]
     assert metric["n_replications"].to_list() == [2]
+
+
+def test_final_trip_counts_use_allocation_without_final_costs(tmp_path, monkeypatch):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    requirements_seen = []
+    original = _FakeRunTable.create_and_get_asset
+
+    def forbid_final_plan(table):
+        if table.table_name == "costs" or (table.table_name == "plan_steps" and table.iteration is None):
+            pytest.fail("A final trip count should not build enriched trips or final costs")
+        return original(table)
+
+    class Coordinator(InMemoryAsset):
+        def __init__(self):
+            super().__init__({"test": "final-allocation"})
+            self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
+                                              outputs=SimpleNamespace(checkpoint_each_step=False))
+        def _advance_pooled_run_step(self):
+            pass
+        def get(self, *, step_consumer=None, requirements=None):
+            requirements_seen.append(requirements)
+            for step in (1, 2):
+                step_consumer(step, None)
+
+    run.pooled_run = Coordinator()
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", forbid_final_plan)
+    requests = {"total": results.metrics.trip_count(), "by_mode": results.metrics.trip_count(by_variable="mode"),
+                "earlier": results.metrics.trip_count(steps=1)}
+    plan = results.explain(**requests)
+    assert plan["lanes"][0]["final_costs"] == "not needed"
+    values = results.get_all(**requests)
+    assert values["total"]["trip_count"].to_list() == [3.0]
+    assert values["by_mode"]["trip_count"].sum() == 3.0
+    assert len(requirements_seen) == 1 and not requirements_seen[0].final_outputs
+
+
+def test_step_history_requests_enable_recording_without_changing_the_default(tmp_path):
+    results = _results(tmp_path, replication=0)
+    coordinator = SimpleNamespace(parameters=SimpleNamespace(
+        run=SimpleNamespace(n_steps=2), outputs=SimpleNamespace(checkpoint_each_step=False),
+    ))
+    runner = SimulationRunner(requests=[], resolver=None)
+    counts = results.metrics.trip_count(steps=1)
+    history = results.tables.step_metrics(steps=1)
+    assert not runner._simulation_requirements(coordinator, requests=[counts]).record_diagnostics
+    assert runner._simulation_requirements(coordinator, requests=[history]).record_diagnostics
 
 
 def test_activity_bins_include_missing_replications():
@@ -677,7 +727,8 @@ def test_get_all_shares_run_outputs_between_metrics_and_tables(tmp_path, monkeyp
 
     assert outputs["trip_count"].height == 2
     assert outputs["plan_steps"].collect().height == 2
-    assert plan_step_builds == [("default-base-weekday-0", None)]
+    assert set(plan_step_builds) == {("default-base-weekday-0", None), ("default-base-weekday-0", 2)}
+    assert len(plan_step_builds) == 2
 
 
 def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
@@ -744,7 +795,9 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     assert len(values["plot"].data) == 2
     assert set(values["parameters"]["scenario"]) == {"default", "test"}
     assert len(lane_calls) == 1
-    assert sorted(plan_builds) == [("default-base-weekday-0", None), ("test-base-weekday-0", None)]
+    assert set(plan_builds) == {(f"{name}-base-weekday-0", step)
+                                for name in ("default", "test") for step in (None, 2)}
+    assert len(plan_builds) == 4
     values["steps"].close()
     assert model.parameters is parameters
     parameters.run.n_steps += 1
@@ -1248,7 +1301,7 @@ def test_explain_describes_cohort_and_outputs_without_running(tmp_path, monkeypa
     assert description["outputs"]["steps"]["cache"] == "transient"
     assert description["lanes"][0]["computations"] == [
         "Prepare inputs and initial cohort state",
-        "Advance the cohort through configured steps, using valid checkpoints when available",
+        "Advance the cohort through step 2, using valid checkpoints when available",
     ]
     assert description["lanes"][0]["step_outputs"] == {1: ["trips", "steps"], 2: ["trips"]}
     assert description["temporary_storage"]["limit_bytes"] is None
@@ -4137,16 +4190,50 @@ def test_car_traffic_output_preserves_selected_steps(tmp_path, monkeypatch):
     mode = SimpleNamespace(inputs={"parameters": SimpleNamespace(name="car"),
                                    "travel_costs": SimpleNamespace(modified_path_graph=graph)})
     calculations = []
+    requirements_seen = []
+    captured_flows = object()
+    original_table = _FakeRunTable.create_and_get_asset
+
+    def reject_cost_table(table):
+        if table.table_name == "costs":
+            pytest.fail("Car traffic should not materialize OD costs")
+        return original_table(table)
+
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", reject_cost_table)
 
     def calculate(self, iteration):
+        assert self.results.road_flow_asset is captured_flows
         calculations.append(iteration)
         return gpd.GeoDataFrame({"time": [float(iteration)]}, geometry=[Point(iteration, 1)], crs="EPSG:4326")
 
     def build_pooled_run(setup, parameters, day_type, scenarios, replication):
         run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
         run.modes = []
-        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode]) for _ in range(run.parameters.run.n_steps)]
-        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode], congestion_flows=InMemoryAsset({"step": step}))
+                                               for step in range(1, run.parameters.run.n_steps + 1)]
+        class Coordinator(InMemoryAsset):
+            def __init__(self):
+                super().__init__({"test": "traffic-graph"})
+                self.runs = {scenarios[0].scenario_id: run}
+                self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
+                                                  outputs=SimpleNamespace(checkpoint_each_step=False))
+            def _advance_pooled_run_step(self):
+                pass
+            def get(self, *, step_consumer=None, requirements=None):
+                from mobility.runtime.assets.resolver import get_current_asset_resolver
+                resolver = get_current_asset_resolver()
+                requirements_seen.append(requirements)
+                previous = resolver.active_pooled_run, resolver.simulation_step_result
+                try:
+                    resolver.active_pooled_run = self
+                    resolver.simulation_step_result = SimpleNamespace(congestion_flows_by_run_key={run.pooled_run_key: captured_flows})
+                    for step in (1, 2):
+                        step_consumer(step, None)
+                finally:
+                    resolver.active_pooled_run, resolver.simulation_step_result = previous
+        coordinator = Coordinator()
+        run.pooled_run = coordinator
+        return coordinator
 
     monkeypatch.setattr(CarTrafficEvaluation, "calculate", calculate)
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
@@ -4154,10 +4241,13 @@ def test_car_traffic_output_preserves_selected_steps(tmp_path, monkeypatch):
         population=object(), modes=[], activities=[], surveys=[],
         outputs={"traffic": day_trip_outputs.car_traffic(steps=[1, 2])},
     )
+    plan = model.explain()
+    assert "costs" not in plan["outputs"]["traffic"]["inputs"]
     traffic = model.get()["traffic"]
     assert set(traffic) == {("default", "base", "weekday", 0, 1), ("default", "base", "weekday", 0, 2)}
     assert traffic[("default", "base", "weekday", 0, 2)]["step"].tolist() == [2]
     assert calculations == [1, 2]
+    assert requirements_seen[0].traffic_steps == frozenset({1, 2})
 
 
 def test_travel_cost_reference_output_shares_table_and_plot(tmp_path, monkeypatch):
@@ -4975,7 +5065,7 @@ def test_independent_comparison_batches_each_pooled_run_once(tmp_path, monkeypat
                 reference=("model", reference, "default", "base")),
             "trips": day_trip_outputs.trip_count(by_variable="mode", steps=1),
             "later_trips": day_trip_outputs.trip_count(by_variable="mode", steps=2),
-            "final_trips": day_trip_outputs.trip_count(by_variable="mode"),
+            "final_distance": day_trip_outputs.travel_distance(by_variable="mode"),
             "map": day_trip_outputs.zone_map(metric="modal_share", mode="car", steps=1,
                 reference=("model", reference, "default", "base")),
             "origin_map": day_trip_outputs.zone_map(metric="trip_count", by_zone="origin_zone", steps=1,

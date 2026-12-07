@@ -134,8 +134,9 @@ A scenario reference identifies an expanded scenario within the configured model
 Compare the same numbered step on each side. Missing requested steps are errors; do not silently substitute the last available step. For paired-replication analyses, match by replication index by default, require both sides to contain every selected index, and permit explicit one-to-one replication pairs for independently configured models. Pairing is explicit and reproducible; do not infer pairing from seed equality. Support an unpaired single-run comparison separately. Define sensitivity selection and references explicitly for each selected scenario; a missing reference is an error.
 
 Focused configured-output tests check incompatible day types, zone domains,
-configured step ranges and replication pairs. A pooled run completes its
-configured steps or raises; interrupted executions are covered separately.
+configured step ranges and replication pairs. A pooled run stops at the last
+requested numbered step when final results and full event capture are not needed;
+otherwise it completes the configured steps or raises.
 
 For the legacy zone-delta calculation, start from the current run's transport-zone domain, left-join the current and reference values, and fill absent values with zero before computing each pair's delta. Then aggregate each zone across pairs using the mean current value, mean reference value, mean delta, sample standard deviation of deltas with null standard deviation filled to zero, and count of contributing pair IDs. Grouped national and origin–destination comparisons likewise retain each selected pair when a group is absent from both sides of that pair. Preserve the legacy calculation of global deltas separately. Retain the current relative-delta rules and modal-share restrictions. Establish equivalent missing-mode treatment from the existing mode aggregation and assert it in parity fixtures rather than assuming that a zero and an unavailable mode are interchangeable in every analysis.
 
@@ -178,9 +179,9 @@ Acceptance requires a completed parity checklist, tests through normal `Populati
   scenario, sensitivity case, day type and mode, or explicit GIF paths.
 - Graph-only routing and transit geometry use the scenario's resolved first-step
   graph. Traffic geometry uses the graph resolved for each selected step.
-- Every simulation records per-step diagnostic rows independently of checkpoint
-  settings; resumed runs read the same records. Earlier checkpoint formats are
-  invalidated; compatibility with saved data is not required.
+- Step diagnostic recording is opt-in via `record_step_metrics`; history outputs
+  also record diagnostics as they run. If records are missing, a later history
+  request may recompute steps, starting from a valid checkpoint when possible.
 - Diagnostic observations can be supplied as an unscoped Polars DataFrame or
   asset. Plots return figures unless an explicit destination requests export;
   cross-model comparisons are declarations using the reference selector above.

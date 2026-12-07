@@ -215,6 +215,14 @@ class GroupDayTripsOutputParameters(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    record_step_metrics: Annotated[
+        bool,
+        Field(default=False, title="Record step diagnostics", description=(
+            "Save loss, entropy, and other diagnostics at every simulation step. "
+            "Requests for step history also record the steps they compute."
+        )),
+    ]
+
     @model_validator(mode="before")
     @classmethod
     def explain_renamed_iteration_events(cls, data):

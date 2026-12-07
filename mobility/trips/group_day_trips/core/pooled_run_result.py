@@ -14,6 +14,8 @@ class SimulationRequirements:
     final_outputs: bool
     mnl_flows: bool
     flow_change: bool
+    record_diagnostics: bool = False
+    traffic_steps: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,7 @@ class PooledRunResult:
     current_iteration: int = 0
     current_states_by_run_key: dict[int, RunState] | None = None
     iteration_metrics_by_run_key: dict[int, dict] | None = None
+    congestion_flows_by_run_key: dict[int, object] | None = None
 
 
 def current_pooled_run_result(coordinator) -> PooledRunResult | None:

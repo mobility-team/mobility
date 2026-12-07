@@ -258,6 +258,11 @@ def test_car_traffic_uses_selected_step_congestion_and_preserves_edge_ids(monkey
     assert [list(line.coords) for line in result.geometry] == [
         [(0.0, 0.0), (1.0, 0.0)], [(2.0, 0.0), (3.0, 0.0)],
     ]
+    runs[1].congestion_flows.get = lambda: pytest.fail("Captured flows should be reused")
+    captured = car_traffic_evaluation.CarTrafficEvaluation(
+        SimpleNamespace(road_flow_asset=road_flows, run=SimpleNamespace(iteration_transport_cost_assets=runs))
+    ).calculate(2)
+    assert captured["time_ratio"].tolist() == [2.0, 3.0]
 
 
 def test_concurrent_routes_use_isolated_scratch_and_retry_after_failure(tmp_path, monkeypatch):

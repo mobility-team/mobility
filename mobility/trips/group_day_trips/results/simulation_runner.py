@@ -243,6 +243,13 @@ class SimulationRunner:
         return SimulationRequirements(
             steps=None if required_iterations is None else frozenset(required_iterations),
             final_outputs=needs_final_outputs, mnl_flows=needs_mnl_flows, flow_change=track_flow_change,
+            record_diagnostics=any(
+                isinstance(request, ScopedRunTable) and request.table_name == "iteration_metrics"
+                for request in requests
+            ),
+            traffic_steps=frozenset(
+                step for request in requests for step in getattr(request, "traffic_graph_steps", ())
+            ),
         )
 
     def execute_final_state(self, run):

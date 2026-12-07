@@ -34,6 +34,10 @@ as simulation steps become available; some dependencies can require separate
 work. Requesting initial demand groups alone does not run the behavior model.
 Metric tables are cached; raw tables are transient.
 
+When every requested simulation output selects numbered steps, the model can
+stop after the highest selected step. Requests for the final result, full
+history, or captured transition events run all configured steps.
+
 `explain()` describes the expanded scenarios, seeds, selected
 steps, inputs, current cache status and planned result storage. The pooled runs can
 share candidate plans, so a scenario simulated together with others can have
@@ -65,6 +69,14 @@ recorded `total_loss` includes trip-count loss; a recomputed calibration summary
 reports calibration loss alone. History views reject `epsilon` and
 `group_columns`, which apply to supported recomputed views. Use `steps` to
 select recorded or recomputed steps.
+
+Step diagnostics are not recorded by default. Requesting a history or
+`step_metrics` output records diagnostics during that calculation. To keep them
+for later requests even when they are not among the outputs, set
+`GroupDayTripsOutputParameters(record_step_metrics=True)`. If history was not
+recorded previously, requesting it may run the missing steps again; valid
+checkpoints can supply earlier state. Reading an already cached output does not
+run the simulation or create diagnostic records.
 
 Each diagnostic table carries `scenario`, `sensitivity_case`, `day_type`,
 `replication` and `step` columns. The remaining columns depend on its view:

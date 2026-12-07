@@ -149,6 +149,7 @@ class Run:
             scenario_context = scenario_context._for_case(scenario_context.sensitivity_case, 0)
         parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
+        parameters_for_cache["outputs"].pop("record_step_metrics", None)
         # Version changes invalidate results when candidate identity or
         # numerical calculations used by the model change.
         run_context_inputs = {

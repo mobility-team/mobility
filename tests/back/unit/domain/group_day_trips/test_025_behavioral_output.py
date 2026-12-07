@@ -289,6 +289,24 @@ def test_resume_requires_final_inner_flows_only_when_requested(tmp_path):
     assert not coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=True)
 
 
+def test_resume_requires_recorded_diagnostics_only_for_history_requests(tmp_path):
+    coordinator = object.__new__(PooledRunAsset)
+    coordinator.parameters = SimpleNamespace(
+        outputs=SimpleNamespace(cache_step_events=False), run=SimpleNamespace(n_steps=2),
+    )
+    iterations = Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path)
+    coordinator.runs = {0: SimpleNamespace(iterations=iterations)}
+    coordinator._pooled_run_checkpoint_hash = "cohort"
+    manifest = tmp_path / "manifest.json"
+    coordinator._checkpoint_manifest_path = lambda step: manifest
+    manifest.write_text(json.dumps({"version": 6, "pooled_run_hash": "cohort", "iteration": 1,
+                                    "diagnostics": [], "mnl_flows": {}}), encoding="utf-8")
+    assert coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False)
+    assert not coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False, record_diagnostics=True)
+    iterations.write_diagnostic(1, diagnostic_row(1))
+    assert coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False, record_diagnostics=True)
+
+
 @pytest.mark.parametrize("error", [OSError("disk failure"), KeyboardInterrupt()])
 def test_interrupted_checkpoint_rewrite_removes_old_input_marker(tmp_path, monkeypatch, error):
     iterations = Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path)
@@ -428,7 +446,7 @@ def behavioral_state(active_people):
 
 def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_path, monkeypatch):
     """A saved first step supplies both state and history to the next step."""
-    parameters = GroupDayTripsParameters(run={"n_steps": 2}, outputs={"checkpoint_each_step": True})
+    parameters = GroupDayTripsParameters(run={"n_steps": 2}, outputs={"checkpoint_each_step": True, "record_step_metrics": True})
     initial = behavioral_state(20)
     assets = [SimpleNamespace(iteration=i, resume_checkpoint_loader=lambda: None,
                               get=lambda i=i: behavioral_state(20 + 10 * i)) for i in (1, 2)]
@@ -491,6 +509,7 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
 @pytest.mark.parametrize("resume_step,requested,expected_loads,expected_steps", [
     (10, set(), [10], []),
     (7, {3, 10}, [3, 7], [3, 10]),
+    (7, {3}, [3], [3]),
 ])
 def test_resume_loads_only_requested_states_and_restart_state(
     tmp_path, monkeypatch, resume_step, requested, expected_loads, expected_steps,
@@ -553,8 +572,9 @@ def test_resume_loads_only_requested_states_and_restart_state(
     )
     assert all(steps == expected_loads for steps in loaded.values())
     assert consumed == expected_steps
-    assert advanced == list(range(resume_step + 1, 11))
-    assert all(result.final_states_by_run_key[key].adaptive_search_diagnostics.height == 10 for key in runs)
+    horizon = max(requested) if requested else 10
+    assert advanced == list(range(min(resume_step, horizon) + 1, horizon + 1))
+    assert all(result.final_states_by_run_key[key].adaptive_search_diagnostics.height == horizon for key in runs)
 
 
 def test_cohort_step_uses_all_pre_step_states_before_updating_scenarios(monkeypatch):
@@ -639,7 +659,7 @@ def test_cohort_step_uses_all_pre_step_states_before_updating_scenarios(monkeypa
 @pytest.mark.parametrize("iterations", [1, 2])
 def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, monkeypatch, tmp_path):
     monkeypatch.setattr(coordinated_module, "prepare_shared_congested_costs", lambda assets: None)
-    parameters = GroupDayTripsParameters(run={"n_steps": iterations})
+    parameters = GroupDayTripsParameters(run={"n_steps": iterations}, outputs={"record_step_metrics": True})
     initial = behavioral_state(20)
     origins = []
     inner_calls = []
@@ -807,6 +827,45 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     assert run.iterations.read_diagnostic(1) == diagnostic_row(1)
     assert later.current_iteration == iterations
     assert not hasattr(later, "states_by_run_key")
+    if iterations > 1:
+        from mobility.trips.group_day_trips.core.pooled_run_result import SimulationRequirements
+        full_steps = []
+        coordinator.get(
+            step_consumer=lambda step, result: full_steps.append((step, result.current_states_by_run_key[0].current_plans)),
+            requirements=SimulationRequirements(steps=None, final_outputs=False,
+                                                mnl_flows=False, flow_change=False),
+        )
+        before = len(inner_calls)
+        seen = []
+        prefix = coordinator.get(
+            step_consumer=lambda step, result: seen.append((step, result.current_states_by_run_key[0].current_plans)),
+            requirements=SimulationRequirements(steps=frozenset({1}), final_outputs=False,
+                                                mnl_flows=False, flow_change=False),
+        )
+        assert len(inner_calls) == before + 1
+        assert prefix.current_iteration == 1
+        assert_frame_equal(seen[0][1], full_steps[0][1])
+        parameters.outputs.cache_step_events = True
+        before = len(inner_calls)
+        captured = coordinator.get(
+            step_consumer=lambda step, result: None,
+            requirements=SimulationRequirements(steps=frozenset({1}), final_outputs=False,
+                                                mnl_flows=False, flow_change=False),
+        )
+        assert captured.current_iteration == iterations
+        assert len(inner_calls) == before + iterations
+        parameters.outputs.cache_step_events = False
+        parameters.outputs.record_step_metrics = False
+        for step in range(1, iterations + 1):
+            run.iterations.diagnostic_path(step).unlink(missing_ok=True)
+        coordinator.get(
+            step_consumer=lambda step, result: None,
+            requirements=SimulationRequirements(steps=frozenset({1}), final_outputs=False,
+                                                mnl_flows=False, flow_change=False,
+                                                record_diagnostics=True),
+        )
+        assert run.iterations.read_diagnostic(1) == diagnostic_row(1)
+        assert not run.iterations.diagnostic_path(2).exists()
 
 
 
@@ -829,7 +888,7 @@ def test_stable_replications_complete_the_configured_outer_iterations(monkeypatc
             iteration_state_assets=states,
             population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
         )
-        run._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: diagnostic_row(kwargs["iteration"]))
+        run._build_iteration_metrics_builder = lambda: pytest.fail("Diagnostics were not requested")
         coordinator = PooledRunAsset({replication: run})
         key = replication
         pool = SharedCandidatePoolResult(

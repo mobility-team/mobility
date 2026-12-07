@@ -335,6 +335,9 @@ class GroupDayTripsResultMetrics:
             "scenarios": scenarios,
             "per_replication": per_replication,
         }
+        allocation_count = name == "trip_count" and by_variable not in {"distance_bin", "time_bin"}
+        allocation_only = allocation_count and self.results.uses_last_iteration(steps)
+        analysis_steps = self.results.selected_iterations(steps) if allocation_only else steps
         with asset_resolution_context(get_current_asset_resolver()):
             def calculate(iterations) -> pl.DataFrame:
                 selected = self.results.selected_iterations(iterations)
@@ -359,12 +362,12 @@ class GroupDayTripsResultMetrics:
                 or any(column in DEMAND_GROUP_COLUMNS for column in group_columns)
                 or (self._reference_kind(reference) == "external" and not self.results.uses_last_iteration(steps))
             )
-            dependencies = [self._table("plan_steps", iterations=steps)]
+            dependencies = [self._table("plan_steps", iterations=analysis_steps)]
             if needs_demand_groups:
                 dependencies.append(
-                    self._table("demand_groups", iterations=steps)
+                    self._table("demand_groups", iterations=analysis_steps)
                 )
-            if not self.results.uses_last_iteration(steps):
+            if not self.results.uses_last_iteration(steps) and not allocation_count:
                 dependencies.append(self._table("costs", iterations=steps))
             if self._reference_kind(reference) == "external":
                 dependencies.append(self.results.survey_reference_plan_steps)
@@ -378,7 +381,7 @@ class GroupDayTripsResultMetrics:
                 compute=compute,
                 compute_iteration=compute_iteration,
             )
-            metric.step_scoped = not self.results.uses_last_iteration(steps)
+            metric.step_scoped = allocation_only or not self.results.uses_last_iteration(steps)
             # Keep one value per seed and group until all lanes have run. This
             # preserves zero-filled groups and paired scenario comparisons.
             reference_kind = self._reference_kind(reference)
@@ -386,7 +389,7 @@ class GroupDayTripsResultMetrics:
             zone_columns = self._zone_columns(by_zone)
             zone_column = zone_columns[0] if len(zone_columns) == 1 else None
             def compute_lane(iteration):
-                selected_step = "last" if self.results.uses_last_iteration(steps) else iteration
+                selected_step = "last" if self.results.uses_last_iteration(steps) and not allocation_only else iteration
                 values = self._metric_by_replication(
                     quantity=spec.quantity,
                     quantity_column=spec.quantity_column,

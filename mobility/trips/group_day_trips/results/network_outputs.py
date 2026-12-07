@@ -10,9 +10,10 @@ import geopandas as gpd
 import polars as pl
 
 from .artifacts import ArtifactExport
-from .assets.metric import Metric
-from .assets.scoped_tables import ScopedRunTable
+from .assets.metric import Metric, MetricLaneResult
 from .rendered_request import RenderedRequest
+from mobility.runtime.assets.resolver import get_current_asset_resolver
+from mobility.trips.group_day_trips.core.pooled_run_result import current_pooled_run_result
 
 
 def network_output(results, kind, *, routes=None, steps="last", destination=None, overwrite=False):
@@ -37,16 +38,12 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
     elif kind not in {"public_transport_network", "car_traffic"}:
         raise ValueError(f"Unknown network output {kind!r}.")
 
-    costs = None
     if kind == "car_traffic":
         selected_steps = results.selected_iterations(steps)
-        costs = ScopedRunTable(results=results, table_name="costs", iterations=selected_steps)
-        dependencies = [costs]
-        planned_outputs = costs.planned_outputs
     else:
         selected_steps = [None]
-        dependencies = []
-        planned_outputs = ()
+    dependencies = []
+    planned_outputs = []
     entries = []
     destinations = []
     for context in results.run_contexts:
@@ -63,6 +60,9 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
                 if not car_modes:
                     raise ValueError("No car mode in the model.")
                 graph = car_modes[0].inputs["travel_costs"].modified_path_graph
+                flow = run.iteration_transport_cost_assets[step - 1].congestion_flows
+                dependencies.append(flow)
+                planned_outputs.append(flow)
             else:
                 transit_modes = [mode for mode in modes if mode.inputs["parameters"].name == "walk/public_transport/walk"]
                 if not transit_modes:
@@ -84,13 +84,15 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
     if len(set(map(str, destinations))) != len(destinations):
         raise ValueError("Use scenario, sensitivity_case, day_type, replication or step in the destination template to distinguish exports.")
 
-    def calculate():
-        if costs is not None:
-            costs.get()
+    def calculate(iteration=None, coordinator=None):
         rows = []
         computed = {}
         for context, graph, scope, modes in entries:
             run = context.run
+            if iteration is not None and scope.get("step") != iteration:
+                continue
+            if coordinator is not None and getattr(run, "pooled_run", None) is not coordinator:
+                continue
             zones = run.population.transport_zones
             key = (graph.inputs_hash, zones.inputs_hash if kind == "routing" else None)
             if kind == "car_traffic":
@@ -100,6 +102,10 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
                 if kind == "routing":
                     frame = RoutingEvaluation(data).calculate(routes)
                 elif kind == "car_traffic":
+                    active = current_pooled_run_result(getattr(run, "pooled_run", None))
+                    flows = getattr(active, "congestion_flows_by_run_key", None)
+                    if flows is not None:
+                        data.road_flow_asset = flows[run.pooled_run_key]
                     frame = CarTrafficEvaluation(data).calculate(scope["step"])
                 else:
                     frame = PublicTransportNetworkEvaluation(data).calculate()
@@ -112,14 +118,22 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
     metric = Metric(
         name=kind, results=results, dependencies=dependencies, planned_outputs=planned_outputs,
         query={
-            "resolved_modes_version": 1,
+            "resolved_modes_version": 2,
             "route_hash": route_hash,
             "runs": tuple((context.scenario_context.computational_identity(), tuple(scope.items()))
                           for context, _, scope, _ in entries),
         },
-        compute=calculate, selected_iterations=() if costs is None else selected_steps,
-        requires_simulation=costs is not None,
+        compute=calculate, selected_iterations=selected_steps if kind == "car_traffic" else (),
+        compute_iteration=(lambda iteration: calculate(iteration)) if kind == "car_traffic" else None,
+        requires_simulation=kind == "car_traffic",
     )
+    if kind == "car_traffic":
+        metric.step_scoped = True
+        metric.traffic_graph_steps = tuple(selected_steps)
+        metric.compute_lane = lambda iteration: MetricLaneResult(
+            calculate(iteration, getattr(get_current_asset_resolver(), "result_coordinator", None))
+        )
+        metric.finish_lanes = lambda parts: pl.concat([part.values for part in parts], how="vertical_relaxed")
 
     def render(values):
         output = []

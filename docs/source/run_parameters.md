@@ -76,7 +76,7 @@ This is useful for a quick technical check on a small area. Use a larger configu
 
 ## Project Run
 
-A project run usually needs more steps. The model runs the configured number of simulation steps, even when behavior appears stable; the steps represent the model's progression. Use diagnostics to understand how results change. Replications are useful when you want to estimate how much results depend on sampling and random seeds.
+A project run usually needs more steps. The configured steps represent the model's progression, even when behavior appears stable. A request for an earlier numbered step can stop there; final results still require all configured steps. Use diagnostics to understand how results change. Replications are useful when you want to estimate how much results depend on sampling and random seeds.
 
 `n_steps_per_cost_update` controls how often travel costs are refreshed during the loop. Setting it to `0` disables congestion feedback. If congestion is part of the study question, document this value with the other supply assumptions.
 

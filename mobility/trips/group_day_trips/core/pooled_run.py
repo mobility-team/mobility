@@ -293,16 +293,23 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         needs_final_outputs = requirements.final_outputs
         needs_mnl_flows = requirements.mnl_flows
         track_flow_change = requirements.flow_change
+        record_diagnostics = requirements.record_diagnostics or self.parameters.outputs.record_step_metrics
         if step_consumer is None:
             step_consumer = lambda iteration, result: None
         resume_iteration = 0
         if self.parameters.outputs.checkpoint_each_step:
-            resume_iteration = self._prepare_checkpoint_resume(needs_mnl_flows=needs_mnl_flows)
+            resume_iteration = self._prepare_checkpoint_resume(needs_mnl_flows=needs_mnl_flows,
+                                                               record_diagnostics=record_diagnostics)
             for run in self.runs.values():
                 for asset in run.iteration_state_assets:
                     asset._checkpoint_saved = False
                     asset._loaded_checkpoint = False
-        last_step = self.parameters.run.n_steps
+        configured_last_step = self.parameters.run.n_steps
+        last_step = configured_last_step
+        if (required_iterations and not needs_final_outputs and not needs_mnl_flows
+                and not self.parameters.outputs.cache_step_events):
+            last_step = min(configured_last_step, max(required_iterations))
+        resume_iteration = min(resume_iteration, last_step)
         current_state_assets = {
             run_key: run.initial_iteration_state
             for run_key, run in self.runs.items()
@@ -338,7 +345,18 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         previous_activity_flows: dict[int, pl.DataFrame] = {}
         diagnostic_builders = {}
 
-        for iteration in range(1, self.parameters.run.n_steps + 1):
+        def traffic_flows(iteration):
+            if iteration not in requirements.traffic_steps:
+                return None
+            flows = {}
+            for key, run in self.runs.items():
+                flow = run.iteration_transport_cost_assets[iteration - 1].congestion_flows.get()
+                if flow is not None:
+                    flow.get()
+                flows[key] = flow
+            return flows
+
+        for iteration in range(1, last_step + 1):
             with simulation_step("simulation step", phase="outer", step=iteration):
                 if iteration <= resume_iteration:
                     manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
@@ -386,8 +404,10 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         mnl_od_mode_flows_by_run_key=mnl_od_mode_flows or {},
                         current_iteration=iteration,
                         current_states_by_run_key=current_states,
-                        iteration_metrics_by_run_key={key: run.iterations.read_diagnostic(iteration)
-                                                      for key, run in self.runs.items()},
+                        iteration_metrics_by_run_key=({key: run.iterations.read_diagnostic(iteration)
+                                                       for key, run in self.runs.items()}
+                                                      if record_diagnostics else None),
+                        congestion_flows_by_run_key=traffic_flows(iteration),
                     )
                     previous_coordinator = resolver.active_pooled_run if resolver is not None else None
                     previous_step_result = resolver.simulation_step_result if resolver is not None else None
@@ -410,9 +430,10 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                     self._invalidate_checkpoint_manifests_from(iteration)
                 state_assets, next_states, inner_result = self._advance_pooled_run_step(
                     iteration, current_states,
-                    keep_inner_flows=iteration == last_step and (needs_mnl_flows or self.parameters.outputs.checkpoint_each_step),
+                    keep_inner_flows=iteration == configured_last_step and (needs_mnl_flows or self.parameters.outputs.checkpoint_each_step),
                     **({"track_flow_change": True} if track_flow_change else {}),
                 )
+                captured_traffic_flows = traffic_flows(iteration)
                 diagnostics.extend(inner_result["diagnostics"])
 
                 for run_key, state in next_states.items():
@@ -486,7 +507,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                     )
 
                 iteration_metrics = {}
-                for run_key, state in next_states.items():
+                for run_key, state in (next_states.items() if record_diagnostics else ()):
                     run = self.runs[run_key]
                     row = run.iterations.read_diagnostic(iteration)
                     if row is None:
@@ -502,7 +523,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                 self._write_checkpoint_manifest(
                     iteration,
                     diagnostics=[row for row in diagnostics if row["outer_step"] == iteration],
-                    mnl_flows=inner_result["mnl_od_mode_flows"] if iteration == last_step else None,
+                    mnl_flows=inner_result["mnl_od_mode_flows"] if iteration == configured_last_step else None,
                 )
 
                 # This diagnostic describes the final search estimate, before
@@ -542,6 +563,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                     current_iteration=iteration,
                     current_states_by_run_key=current_states,
                     iteration_metrics_by_run_key=iteration_metrics,
+                    congestion_flows_by_run_key=captured_traffic_flows,
                 )
                 previous_coordinator = resolver.active_pooled_run if resolver is not None else None
                 previous_step_result = resolver.simulation_step_result if resolver is not None else None

@@ -12,7 +12,7 @@ from .performance_trace import trace_simulation_step
 class PooledRunCheckpoints:
     """Checkpoint operations using the pooled runs, parameters and identity."""
 
-    def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True) -> int:
+    def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True, record_diagnostics: bool = False) -> int:
         """Find the last consecutive completed step shared by the pooled run."""
         if not self.parameters.outputs.checkpoint_each_step:
             return 0
@@ -20,7 +20,8 @@ class PooledRunCheckpoints:
         resume_iteration = 0
         for iteration in range(1, self.parameters.run.n_steps + 1):
             try:
-                complete = self._checkpoint_manifest_matches(iteration, needs_mnl_flows=needs_mnl_flows) and all(
+                complete = self._checkpoint_manifest_matches(iteration, needs_mnl_flows=needs_mnl_flows,
+                                                             record_diagnostics=record_diagnostics) and all(
                     not asset.is_update_needed()
                     for run in self.runs.values()
                     for asset in run.iterations.iteration(iteration).checkpoint_assets().values()
@@ -56,7 +57,8 @@ class PooledRunCheckpoints:
             f"{self._pooled_run_checkpoint_hash}_iteration_{iteration}.json"
         )
 
-    def _checkpoint_manifest_matches(self, iteration: int, *, needs_mnl_flows: bool = True) -> bool:
+    def _checkpoint_manifest_matches(self, iteration: int, *, needs_mnl_flows: bool = True,
+                                     record_diagnostics: bool = False) -> bool:
         """Verify the pooled-run identity and required files before resuming."""
         manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
         return (
@@ -66,7 +68,8 @@ class PooledRunCheckpoints:
             and type(manifest.get("iteration")) is int
             and manifest.get("iteration") == iteration
             and isinstance(manifest.get("diagnostics"), list)
-            and all(run.iterations.read_diagnostic(iteration) is not None for run in self.runs.values())
+            and (not record_diagnostics or all(
+                run.iterations.read_diagnostic(iteration) is not None for run in self.runs.values()))
             and (not self.parameters.outputs.cache_step_events or all(
                 not run.iteration_state_assets[iteration - 1].transition_events_asset.is_update_needed()
                 for run in self.runs.values()
