@@ -11,9 +11,8 @@ from mobility.runtime.assets.resolver import get_current_asset_resolver
 from .artifacts import ArtifactExport
 from .assets.metric import Metric
 from .mode_style import _mode_label, _mode_label_color_map, _ordered_modes
-from .plots import select_scenarios
 from .rendered_request import RenderedRequest
-from .selection import validate_comparison_steps
+from .selection import comparison_selection
 
 
 def modal_share_evolution(
@@ -34,52 +33,10 @@ def modal_share_evolution(
     if modes is not None and (not isinstance(modes, (list, tuple)) or not modes
                               or not all(isinstance(mode, str) and mode for mode in modes)):
         raise ValueError("modes must be a non-empty list of mode names.")
-    selected_steps = builder.results.selected_iterations(steps)
     model = builder.results
-    chosen_scenarios = select_scenarios(model, scenarios)
-    reference_model = None
-    reference_scenario = None
-    reference_case = None
-    if reference is not None:
-        if isinstance(reference, tuple) and len(reference) == 2 and reference[0] == "scenario":
-            reference_model, reference_scenario = model, reference[1]
-        elif isinstance(reference, tuple) and len(reference) == 3 and reference[0] == "scenario":
-            reference_model, reference_scenario, reference_case = model, reference[1], reference[2]
-        elif isinstance(reference, tuple) and len(reference) == 4 and reference[0] == "model":
-            _, reference_model, reference_scenario, reference_case = reference
-        else:
-            raise ValueError("reference must select a scenario (optionally with a sensitivity case) or an independent model.")
-        if not hasattr(reference_model, "_metric_builder"):
-            raise TypeError("A model reference needs a configured PopulationGroupDayTrips.")
-        reference_model._validate_model_scope()
-        if reference_model.day_type != model.day_type:
-            raise ValueError("Compared models must use the same day type.")
-        cases = {item.sensitivity_case_id for item in reference_model.expanded_scenarios
-                 if item.name == reference_scenario}
-        needed = {item.sensitivity_case_id for item in model.expanded_scenarios
-                  if item.name in chosen_scenarios} if reference_case is None else {reference_case}
-        if not needed <= cases:
-            raise ValueError("The referenced expanded scenarios are absent from the reference model.")
-        if any(step > reference_model.last_iteration for step in selected_steps):
-            raise ValueError("The reference model does not contain every selected step.")
-        if reference_model is model and reference_case is None:
-            chosen_scenarios = [name for name in chosen_scenarios if name != reference_scenario]
-        if not chosen_scenarios:
-            raise ValueError("A comparison needs at least one non-reference scenario.")
-    if replication_pairs is None:
-        pairs = [(replication, replication) for replication in model.replications]
-    else:
-        if reference_model is None or not isinstance(replication_pairs, (list, tuple)) or not replication_pairs:
-            raise ValueError("replication_pairs requires a reference and a non-empty list of pairs.")
-        if any(not isinstance(pair, (list, tuple)) or len(pair) != 2
-               or any(type(value) is not int for value in pair) for pair in replication_pairs):
-            raise TypeError("Each replication pair must contain two integer indices.")
-        pairs = [tuple(pair) for pair in replication_pairs]
-    if len({left for left, _ in pairs}) != len(pairs) or len({right for _, right in pairs}) != len(pairs):
-        raise ValueError("Replication pairs must be one-to-one.")
-    if any(left not in model.replications or (reference_model is not None and right not in reference_model.replications)
-           for left, right in pairs):
-        raise ValueError("A selected replication is absent from one of the compared models.")
+    selected_steps, chosen_scenarios, reference_model, reference_scenario, reference_case, pairs = comparison_selection(
+        model, reference=reference, steps=steps, scenarios=scenarios, replication_pairs=replication_pairs,
+    )
 
     options = dict(by_variable="mode", steps=selected_steps, per_replication=True,
                    inner_zone_residents_only=inner_zones_only)
@@ -118,10 +75,6 @@ def modal_share_evolution(
         other = current if reference_metric is current_metric else (
             mode_counts(resolver.get(reference_metric)) if reference_metric is not None else None
         )
-        if reference_model is not None:
-            validate_comparison_steps(model, reference_model, scenarios=chosen_scenarios,
-                                      reference_scenario=reference_scenario, reference_case=reference_case,
-                                      steps=selected_steps, pairs=pairs)
         if reference_model is not None and reference_model is not model:
             reference_model._validate_model_scope()
             source_zones = {str(item) for item in model.transport_zones.get()["transport_zone_id"]}

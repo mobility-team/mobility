@@ -106,6 +106,8 @@ class SimulationRunner:
     @staticmethod
     def _uses_initial_state_only(request) -> bool:
         """Whether a request is known to need no behavior simulation."""
+        if isinstance(request, ScopedRunTable) and request.recorded_diagnostics is not None:
+            return True
         if isinstance(request, Metric) and not request.requires_simulation:
             return True
         if isinstance(request, Metric) and request.compute_iteration is None:
@@ -478,12 +480,7 @@ class SimulationRunner:
                         requirements = self._simulation_requirements(
                             coordinator, required_iterations=required_iterations,
                         )
-                        completed_result = coordinator.get(step_consumer=consume_lane_step, requirements=requirements)
-                        completed_step = getattr(completed_result, "current_iteration", None)
-                        if completed_step is not None:
-                            if not hasattr(self.resolver, "completed_pooled_steps"):
-                                self.resolver.completed_pooled_steps = {}
-                            self.resolver.completed_pooled_steps[id(coordinator)] = int(completed_step)
+                        coordinator.get(step_consumer=consume_lane_step, requirements=requirements)
                         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
                         self.resolver.release_in_memory_asset(coordinator)
                     for request in live_requests:

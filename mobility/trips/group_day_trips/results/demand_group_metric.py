@@ -7,8 +7,7 @@ from mobility.runtime.assets.resolver import get_current_asset_resolver
 from .assets.metric import Metric
 from .assets.person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS, add_demand_group_columns, filter_demand_groups_to_inner_zone_residents
 from .assets.scoped_tables import ScopedRunTable
-from .plots import select_scenarios
-from .selection import validate_comparison_steps
+from .selection import comparison_selection
 
 
 _QUANTITIES = {
@@ -29,55 +28,9 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
         raise ValueError(f"metric must be one of {sorted(_QUANTITIES)}.")
     if type(per_replication) is not bool or type(inner_zone_residents_only) is not bool:
         raise TypeError("per_replication and inner_zone_residents_only must be booleans.")
-    selected_steps = results.selected_iterations(steps)
-    selected_scenarios = select_scenarios(results, scenarios)
-    reference_model = None
-    reference_scenario = reference_case = None
-    if reference is not None:
-        if isinstance(reference, tuple) and len(reference) == 2 and reference[0] == "scenario":
-            reference_model, reference_scenario = results, reference[1]
-        elif isinstance(reference, tuple) and len(reference) == 3 and reference[0] == "scenario":
-            reference_model, reference_scenario, reference_case = results, reference[1], reference[2]
-        elif isinstance(reference, tuple) and len(reference) == 4 and reference[0] == "model":
-            _, reference_model, reference_scenario, reference_case = reference
-        else:
-            raise ValueError("reference must select a scenario or an independent model.")
-        if not hasattr(reference_model, "_metric_builder"):
-            raise TypeError("A model reference needs a configured PopulationGroupDayTrips.")
-        reference_model._validate_model_scope()
-        if reference_model.day_type != results.day_type:
-            raise ValueError("Compared models must use the same day type.")
-        if not isinstance(reference_scenario, str) or (reference_case is not None and not isinstance(reference_case, str)):
-            raise TypeError("The reference scenario and case must be names.")
-        if any(step > reference_model.last_iteration for step in selected_steps):
-            raise ValueError("The reference model does not contain every selected step.")
-        needed_cases = ({reference_case} if reference_case is not None else
-                        {item.sensitivity_case_id for item in results.expanded_scenarios if item.name in selected_scenarios})
-        available_cases = {item.sensitivity_case_id for item in reference_model.expanded_scenarios
-                           if item.name == reference_scenario}
-        if not needed_cases <= available_cases:
-            raise ValueError("The reference scenario is missing a selected sensitivity case.")
-        if reference_model is results and reference_case is None:
-            selected_scenarios = [name for name in selected_scenarios if name != reference_scenario]
-            if not selected_scenarios:
-                raise ValueError("A comparison needs at least one non-reference scenario.")
-    elif replication_pairs is not None:
-        raise ValueError("replication_pairs requires a reference.")
-
-    if replication_pairs is None:
-        pairs = [(replication, replication) for replication in results.replications]
-    else:
-        if not isinstance(replication_pairs, (list, tuple)) or not replication_pairs:
-            raise ValueError("replication_pairs must be a non-empty list of pairs.")
-        if any(not isinstance(pair, (list, tuple)) or len(pair) != 2 or
-               any(type(value) is not int for value in pair) for pair in replication_pairs):
-            raise TypeError("Each replication pair must contain two integer indices.")
-        pairs = [tuple(pair) for pair in replication_pairs]
-    if len({left for left, _ in pairs}) != len(pairs) or len({right for _, right in pairs}) != len(pairs):
-        raise ValueError("Replication pairs must be one-to-one.")
-    if any(left not in results.replications or (reference_model is not None and right not in reference_model.replications)
-           for left, right in pairs):
-        raise ValueError("A selected replication is absent from one of the compared models.")
+    selected_steps, selected_scenarios, reference_model, reference_scenario, reference_case, pairs = comparison_selection(
+        results, reference=reference, steps=steps, scenarios=scenarios, replication_pairs=replication_pairs,
+    )
 
     def source(model):
         # Comparisons must read the same numbered step, even when the two
@@ -143,9 +96,6 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
             if current_zones != other_zones:
                 raise ValueError("Compared models must use the same transport-zone identifiers.")
             other = resolver.get(reference_metric)
-            validate_comparison_steps(results, reference_model, scenarios=selected_scenarios,
-                                      reference_scenario=reference_scenario, reference_case=reference_case,
-                                      steps=selected_steps, pairs=pairs)
             rows = []
             scopes = {(item.name, item.sensitivity_case_id) for item in results.expanded_scenarios
                       if item.name in selected_scenarios}
@@ -212,6 +162,4 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
                "pairs": pairs, "per_replication": per_replication, "comparison_steps_version": 2},
         compute=calculate, selected_iterations=selected_steps,
     )
-    if reference_model is not None:
-        combined.reference_models = [reference_model]
     return combined

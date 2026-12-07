@@ -879,9 +879,6 @@ def test_detailed_costs_are_transient_tables(tmp_path):
     assert table.collect().columns == ["step", "mode", "cost"]
     assert not list((tmp_path / "group_day_trips" / "metrics").glob("*travel_costs*"))
     table.close()
-    alias = results.metrics.travel_costs(steps=1).get()
-    assert alias.collect().height == 2
-    alias.close()
 
 
 def test_result_tables_can_include_multiple_scenarios(tmp_path, monkeypatch):
@@ -1037,15 +1034,6 @@ def test_raw_tables_stream_one_replication_lane_at_a_time(tmp_path, monkeypatch)
     coordinators = {replication: FakeCoordinator(replication) for replication in (0, 1)}
     for context in results.run_contexts:
         context.run.pooled_run = coordinators[context.replication]
-    original_finish = requests["trips"].finish_lanes
-    completed_steps_seen = []
-
-    def finish_trips(parts):
-        from mobility.runtime.assets.resolver import get_current_asset_resolver
-        completed_steps_seen.append(dict(get_current_asset_resolver().completed_pooled_steps))
-        return original_finish(parts)
-
-    requests["trips"].finish_lanes = finish_trips
     table_builds = []
     original_table_build = _FakeRunTable.create_and_get_asset
 
@@ -1058,9 +1046,6 @@ def test_raw_tables_stream_one_replication_lane_at_a_time(tmp_path, monkeypatch)
     table = outputs["table"]
     rows = table.collect()
     assert events == [(0, 1), (0, 2), (1, 1), (1, 2)]
-    assert completed_steps_seen and all(
-        steps == {id(coordinator): 2 for coordinator in coordinators.values()} for steps in completed_steps_seen
-    )
     plan_builds = [entry for entry in table_builds if entry[1] == "plan_steps"]
     assert len(plan_builds) == len(set(plan_builds))
     assert {(context.run.inputs["name"], "plan_steps", step)
@@ -1396,37 +1381,6 @@ def test_failed_metric_publication_preserves_existing_cache(tmp_path, monkeypatc
     assert not list(metric.cache_path.parent.glob(f".{metric.cache_path.name}.*.tmp"))
 
 
-def test_result_tables_use_completed_iterations_after_early_stop(tmp_path):
-    """Label final outputs correctly and omit iterations the run never reached."""
-    results = _results(tmp_path, replication=0)
-    run = results.first_run
-    run.scenario = "default"
-    run.pooled_run = SimpleNamespace(
-        get=lambda: SimpleNamespace(
-            current_iteration=1
-        )
-    )
-
-    tables = results.get_all(
-        final=results.tables.plan_steps(),
-        history=results.tables.plan_steps(steps="all"),
-    )
-
-    assert tables["final"].collect()["step"].unique().to_list() == [1]
-    assert tables["history"].collect()["step"].unique().to_list() == [1]
-
-
-def test_comparison_step_lookup_uses_the_completed_pooled_result():
-    from mobility.trips.group_day_trips.results.selection import last_iteration_for_run
-
-    coordinator = SimpleNamespace(_advance_pooled_run_step=lambda: None, _is_running=False,
-                                  get=lambda: pytest.fail("The completed run must not be executed again."))
-    run = SimpleNamespace(pooled_run=coordinator, parameters=SimpleNamespace(run=SimpleNamespace(n_steps=3)))
-    with asset_resolution_context() as resolver:
-        resolver.completed_pooled_steps = {id(coordinator): 1}
-        assert last_iteration_for_run(run) == 1
-
-
 def test_trip_count_metrics_keep_selected_iterations(tmp_path, monkeypatch):
     """Check that metric tables keep iteration when several iterations are selected."""
     results = _results(tmp_path, replication=0)
@@ -1443,10 +1397,13 @@ def test_trip_count_metrics_keep_selected_iterations(tmp_path, monkeypatch):
 @pytest.mark.parametrize("per_person", [False, True])
 def test_trip_count_reduces_live_tables_without_resolving_assets(tmp_path, monkeypatch, per_person):
     """A runner can reduce the same tables while a simulation step is live."""
+    from mobility.trips.group_day_trips.results.assets.trip_metrics import TripCountMetric
+
     results = _results(tmp_path, replication=0)
-    metric = results.metrics._trip_count(
+    metric = TripCountMetric(
+        plan_steps=results.tables.plan_steps(steps=2), demand_groups=results.tables.demand_groups(steps=2),
+        transport_zones=results.transport_zones,
         output_column="trip_count", group_columns=["mode"], per_person=per_person,
-        iterations=2,
     )
     with asset_resolution_context():
         plan_steps = metric.plan_steps.get()
@@ -2239,8 +2196,20 @@ def test_saved_diagnostic_history_does_not_run_simulation(tmp_path, monkeypatch)
     def reject(*args, **kwargs):
         raise AssertionError("Recorded history must not run a simulation")
     monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", reject)
-    values = results.metrics.calibration_loss(view="history", steps=1).get()
-    assert values["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+    requests = {
+        "loss": results.metrics.calibration_loss(view="history", steps=1),
+        "entropy": results.metrics.trip_pattern_entropy(view="history", steps=1),
+        "trips": results.metrics.trip_count_distribution(view="history", steps=1),
+        "steps": results.tables.step_metrics(steps=1),
+    }
+    plan = results.explain(**requests)
+    assert plan["outputs"]["loss"]["steps"] == [1]
+    values = results.get_all(**requests)
+    assert values["loss"]["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+    assert values["entropy"]["observed_entropy"].to_list() == [3.0] * len(results.run_contexts)
+    assert values["trips"]["trip_count_loss"].to_list() == [3.0] * len(results.run_contexts)
+    assert values["steps"].collect()["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+    values["steps"].close()
 
 
 def test_scenario_reference_pairs_replications_within_sensitivity_case(tmp_path, monkeypatch):
@@ -3347,11 +3316,16 @@ def test_reference_gap_metric_map_uses_zero_centered_diverging_scale():
 
 
 def test_results_do_not_expose_parallel_analysis_namespaces(tmp_path, monkeypatch):
-    """Check figures and references are requested from metric methods."""
-    results = _results(tmp_path)
+    """The configured model and its runs expose no retired analysis namespaces."""
+    from mobility.trips.group_day_trips.core.run import Run
 
-    assert not hasattr(results, "plots")
-    assert not hasattr(results.diagnostics, "survey")
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
+                                    outputs={"steps": day_trip_outputs.step_metrics()})
+    assert all(not hasattr(model, name) for name in ("plots", "diagnostics", "results"))
+    assert all(not hasattr(Run, name) for name in ("results", "diagnostics", "transitions"))
 
 
 def test_metric_arguments_are_validated(tmp_path, monkeypatch):
@@ -4202,64 +4176,6 @@ def test_travel_cost_output_matches_real_zone_mapping_and_exports_svg(tmp_path, 
     assert actual.select("from", "to", "mode").rows() == [("z1", "z3", "car")]
     assert values["export"] == path
     assert "<svg" in path.read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("kind", ["trip_count", "demand_group_metric", "modal_share_evolution"])
-@pytest.mark.parametrize("side", ["model", "reference"])
-def test_comparison_rejects_a_run_that_stopped_before_the_requested_step(tmp_path, monkeypatch, kind, side):
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
-    factory = _run_factory(tmp_path)
-    reference_population = object()
-
-    def build(setup, parameters, day_type, scenarios, replication):
-        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
-        is_reference = setup.population is reference_population
-        if is_reference:
-            run.inputs["name"] += "-reference"
-            run.inputs_hash = run.compute_inputs_hash()
-        if is_reference == (side == "reference"):
-            run.pooled_run = SimpleNamespace(get=lambda: SimpleNamespace(current_iteration=1))
-        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
-
-    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
-    reference = PopulationGroupDayTrips(
-        population=reference_population, modes=[], activities=[], surveys=[],
-        outputs={"parameters": day_trip_outputs.parameters()},
-    )
-    declaration = getattr(day_trip_outputs, kind)(
-        reference=("model", reference, "default", "base"), steps=2,
-    )
-    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
-                                    outputs={"comparison": declaration})
-    with pytest.raises(ValueError, match=rf"{side}.*requested steps \[2\]"):
-        model.get()
-
-
-def test_national_scenario_comparison_rejects_an_incomplete_reference(tmp_path, monkeypatch):
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
-    factory = _run_factory(tmp_path)
-
-    def build(setup, parameters, day_type, scenarios, replication):
-        runs = {}
-        for scenario in scenarios:
-            run = factory(day_type.value, scenario=scenario.name, replication=replication)
-            run.pooled_run = SimpleNamespace(get=lambda: SimpleNamespace(current_iteration=1)) if scenario.name == "default" else None
-            runs[scenario.scenario_id] = run
-        return SimpleNamespace(runs=runs)
-
-    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
-    model = PopulationGroupDayTrips(
-        population=object(), modes=[], activities=[], surveys=[], scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"comparison": day_trip_outputs.trip_count(
-            by_variable="mode", steps=2, reference=("scenario", "default"), per_replication=True,
-        )},
-    )
-    with pytest.raises(ValueError, match=r"reference.*requested steps \[2\]"):
-        model.get()
 
 
 @pytest.mark.parametrize("difference", ["day_type", "zones", "steps", "pairs", "duplicate_pair"])

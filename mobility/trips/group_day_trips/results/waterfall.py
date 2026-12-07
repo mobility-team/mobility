@@ -37,7 +37,7 @@ class _WaterfallMetric(Metric):
                     manifest = json.loads(checkpoint_path(step).read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
-                if (isinstance(manifest, dict) and manifest.get("version") == 5
+                if (isinstance(manifest, dict) and manifest.get("version") == 6
                         and manifest.get("pooled_run_hash") == coordinator._pooled_run_checkpoint_hash
                         and state.transition_events_asset.is_update_needed()):
                     missing.add(step)

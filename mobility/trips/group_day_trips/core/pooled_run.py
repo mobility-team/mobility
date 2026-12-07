@@ -385,7 +385,8 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         mnl_od_mode_flows_by_run_key=mnl_od_mode_flows or {},
                         current_iteration=iteration,
                         current_states_by_run_key=current_states,
-                        iteration_metrics_by_run_key={int(key): row for key, row in manifest["iteration_metrics"].items()},
+                        iteration_metrics_by_run_key={key: run.iterations.read_diagnostic(iteration)
+                                                      for key, run in self.runs.items()},
                     )
                     previous_coordinator = resolver.active_pooled_run if resolver is not None else None
                     previous_step_result = resolver.simulation_step_result if resolver is not None else None
@@ -499,7 +500,6 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                     iteration,
                     diagnostics=[row for row in diagnostics if row["outer_step"] == iteration],
                     mnl_flows=inner_result["mnl_od_mode_flows"] if iteration == last_step else None,
-                    iteration_metrics=iteration_metrics,
                 )
 
                 # This diagnostic describes the final search estimate, before

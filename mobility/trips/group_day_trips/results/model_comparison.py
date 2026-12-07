@@ -6,7 +6,7 @@ from mobility.runtime.assets.resolver import get_current_asset_resolver
 
 from .assets.metric import Metric
 from .rendered_request import RenderedRequest
-from .selection import validate_comparison_steps
+from .selection import comparison_selection
 
 
 def model_comparison(
@@ -17,32 +17,16 @@ def model_comparison(
 ):
     """Plan matching-step, paired comparisons without merging pooled runs."""
     from .metrics import METRIC_SPECS
-    from .plots import select_scenarios, validate_output
+    from .plots import validate_output
 
-    _, reference_model, reference_scenario, reference_case = reference
     model = builder.results
-    if not hasattr(reference_model, "_metric_builder") or not hasattr(reference_model, "_validate_model_scope"):
-        raise TypeError("A model reference needs a configured PopulationGroupDayTrips.")
-    reference_model._validate_model_scope()
+    selected_steps, selected_scenarios, reference_model, reference_scenario, reference_case, pairs = comparison_selection(
+        model, reference=reference, steps=steps, scenarios=scenarios, replication_pairs=replication_pairs,
+    )
     reference_source = (
         f"scenario:{reference_scenario}" if reference_model is model and reference_case is None
         else f"{'scenario' if reference_model is model else 'model'}:{reference_scenario}:{reference_case}"
     )
-    if model.day_type != reference_model.day_type:
-        raise ValueError("Compared models must use the same day type.")
-    selected_scenarios = select_scenarios(model, scenarios)
-    if not isinstance(reference_scenario, str) or (reference_case is not None and not isinstance(reference_case, str)):
-        raise TypeError("A model reference requires scenario and sensitivity-case names.")
-    if reference_case is None:
-        source_cases = {item.sensitivity_case_id for item in model.expanded_scenarios
-                        if item.name in selected_scenarios}
-        reference_cases = {item.sensitivity_case_id for item in reference_model.expanded_scenarios
-                           if item.name == reference_scenario}
-        if not source_cases <= reference_cases:
-            raise ValueError("The reference scenario is missing a selected sensitivity case.")
-    elif not any(item.name == reference_scenario and item.sensitivity_case_id == reference_case
-                 for item in reference_model.expanded_scenarios):
-        raise ValueError("The referenced expanded scenario is absent from the reference model.")
     validate_output(output)
     if reference_view not in {"gap", "values"}:
         raise ValueError("reference_view must be 'gap' or 'values'.")
@@ -50,27 +34,6 @@ def model_comparison(
         raise ValueError("Per-replication comparisons require a gap table.")
     if name not in METRIC_SPECS:
         raise ValueError(f"Unknown metric {name!r}.")
-    selected_steps = model.selected_iterations(steps)
-    if any(step > reference_model.last_iteration for step in selected_steps):
-        raise ValueError("The reference model does not contain every selected step.")
-    if replication_pairs is None:
-        pairs = [(replication, replication) for replication in model.replications]
-    else:
-        if not isinstance(replication_pairs, (list, tuple)) or not replication_pairs:
-            raise ValueError("replication_pairs must be a non-empty list of pairs.")
-        if any(not isinstance(pair, (list, tuple)) or len(pair) != 2
-               or any(type(value) is not int for value in pair) for pair in replication_pairs):
-            raise TypeError("Each replication pair must contain two integer indices.")
-        pairs = [tuple(pair) for pair in replication_pairs]
-    if len({left for left, _ in pairs}) != len(pairs) or len({right for _, right in pairs}) != len(pairs):
-        raise ValueError("Replication pairs must be one-to-one.")
-    if any(left not in model.replications or right not in reference_model.replications for left, right in pairs):
-        raise ValueError("A selected replication is absent from one of the compared models.")
-
-    if reference_model is model and reference_case is None:
-        selected_scenarios = [scenario for scenario in selected_scenarios if scenario != reference_scenario]
-        if not selected_scenarios:
-            raise ValueError("Scenario reference output needs at least one non-reference scenario.")
     common = dict(
         by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
         normalize_scope=normalize_scope, inner_zone_residents_only=inner_zone_residents_only,
@@ -99,9 +62,6 @@ def model_comparison(
             current = current.collect(engine="streaming")
         if isinstance(other, pl.LazyFrame):
             other = other.collect(engine="streaming")
-        validate_comparison_steps(model, reference_model, scenarios=selected_scenarios,
-                                  reference_scenario=reference_scenario, reference_case=reference_case,
-                                  steps=selected_steps, pairs=pairs)
         current_zone_ids = {str(value) for value in model_zones.get()["transport_zone_id"]}
         other_zone_ids = {str(value) for value in reference_zones.get()["transport_zone_id"]}
         if current_zone_ids != other_zone_ids:
@@ -219,7 +179,6 @@ def model_comparison(
                "pair_domain_version": 5},
         compute=compare, selected_iterations=selected_steps,
     )
-    metric.reference_models = [reference_model]
     if output == "table":
         return metric
     return RenderedRequest(metric, lambda values: builder._plot_metric_table(

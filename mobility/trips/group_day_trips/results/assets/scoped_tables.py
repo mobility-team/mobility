@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import hashlib
+import json
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -106,10 +108,31 @@ class ScopedRunTable(InMemoryAsset):
                 "None of the selected runs completed the requested outer iteration(s): "
                 f"{self.selected_iterations}."
             )
+        self.recorded_diagnostics = None
+        if self.table_name == "iteration_metrics":
+            recorded = []
+            for run_context, iterations in zip(self.run_contexts, self.selected_iterations_by_run):
+                reader = getattr(getattr(run_context.run, "iterations", None), "read_diagnostic", None)
+                if not callable(reader):
+                    break
+                for iteration in iterations:
+                    row = reader(iteration)
+                    if row is None:
+                        break
+                    recorded.append({**row, "scenario": run_context.scenario,
+                                     "sensitivity_case": run_context.sensitivity_case_id,
+                                     "day_type": run_context.day_type, "replication": run_context.replication})
+                else:
+                    continue
+                break
+            else:
+                self.recorded_diagnostics = recorded
         self.run_output_assets = []
         for run_index, run_context in enumerate(self.run_contexts):
             run_iterations = self.selected_iterations_by_run[run_index]
-            if self.table_name in {"plans", "iteration_metrics"}:
+            if self.recorded_diagnostics is not None:
+                output_assets = []
+            elif self.table_name in {"plans", "iteration_metrics"}:
                 output_assets = [
                     run_context.run._table_asset(
                         self.table_name,
@@ -161,6 +184,10 @@ class ScopedRunTable(InMemoryAsset):
                 for run_context in self.run_contexts
             ),
         }
+        if self.recorded_diagnostics is not None:
+            inputs["recorded_digest"] = hashlib.sha256(
+                json.dumps(self.recorded_diagnostics, sort_keys=True).encode()
+            ).hexdigest()
         if strict_columns:
             inputs["strict_columns"] = True
         super().__init__(inputs)
@@ -206,6 +233,22 @@ class ScopedRunTable(InMemoryAsset):
             raise ValueError(
                 f"Iteration {iteration} is not selected for {self.table_name}."
             )
+
+        if self.recorded_diagnostics is not None:
+            selected = self.recorded_diagnostics
+            if not self.uses_last_iteration:
+                selected = [row for row in selected if row["step"] == iteration]
+            if coordinator is not None:
+                scopes = {(context.scenario, context.sensitivity_case_id, context.day_type, context.replication)
+                          for context in self.run_contexts if context.run.pooled_run is coordinator}
+                selected = [row for row in selected if (row["scenario"], row["sensitivity_case"],
+                            row["day_type"], row["replication"]) in scopes]
+            table = pl.DataFrame(selected or self.recorded_diagnostics).with_columns(
+                pl.col("step", "replication").cast(pl.Int32)
+            ).lazy()
+            if not selected:
+                table = table.limit(0)
+            return self._select_columns(table)
 
         scoped_tables = []
         for run_index, (run_context, output_assets) in enumerate(

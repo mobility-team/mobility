@@ -74,16 +74,6 @@ def mean_utility(
             pl.col("mean_utility").mean(), pl.col("mean_utility").std().alias("mean_utility_std"),
             pl.col("replication").n_unique().cast(pl.UInt32).alias("n_replications"),
         ).sort(output_columns)
-        if reference_kind == "scenario":
-            reference_scenario = builder._reference_scenario(reference)
-            if reference_view == "values":
-                return builder._with_scenario_reference_values(
-                    averaged, reference_scenario=reference_scenario, scenarios=scenarios,
-                )
-            return builder._with_scenario_reference(
-                averaged, per_replication_values=per_run, reference_scenario=reference_scenario,
-                metric_column="mean_utility", scenarios=scenarios,
-            )
         return builder._filter_scenarios(averaged, scenarios=scenarios)
 
     metric = Metric(
