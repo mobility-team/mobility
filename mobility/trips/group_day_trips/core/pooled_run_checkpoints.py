@@ -1,4 +1,4 @@
-"""Persist and validate completion markers for a coordinated cohort."""
+"""Persist and validate completion markers for a pooled run."""
 
 import json
 import logging
@@ -9,11 +9,11 @@ import tempfile
 from .performance_trace import trace_simulation_step
 
 
-class CohortCheckpoints:
-    """Checkpoint operations using the coordinator runs, parameters and identity."""
+class PooledRunCheckpoints:
+    """Checkpoint operations using the pooled runs, parameters and identity."""
 
     def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True) -> int:
-        """Find the last consecutive completed step shared by the cohort."""
+        """Find the last consecutive completed step shared by the pooled run."""
         if not self.parameters.outputs.checkpoint_each_step:
             return 0
         self._clear_resume_checkpoint_loaders()
@@ -37,32 +37,32 @@ class CohortCheckpoints:
                     state_asset.resume_checkpoint_loader = run.iterations.iteration(state_asset.iteration).load_state
 
         if resume_iteration:
-            logging.info("Resuming the coordinated scenario cohort from step %s.", resume_iteration)
+            logging.info("Resuming the coordinated pooled run from step %s.", resume_iteration)
         return resume_iteration
 
     def _clear_resume_checkpoint_loaders(self) -> None:
-        """Prevent one scenario from resuming without its cohort partners."""
+        """Prevent one scenario from resuming without its other pooled runs."""
         for run in self.runs.values():
             for state_asset in run.iteration_state_assets:
                 state_asset.resume_checkpoint_loader = None
 
     def _checkpoint_manifest_path(self, iteration: int) -> pathlib.Path:
-        """Return the cohort marker written after all scenario states are saved."""
+        """Return the pooled-run marker written after all scenario states are saved."""
         checkpoint_folder = (
             next(iter(self.runs.values())).iterations.base_folder
-            / "coordinated-checkpoints"
+            / "pooled-run-checkpoints"
         )
         return checkpoint_folder / (
-            f"{self._checkpoint_cohort_hash}_iteration_{iteration}.json"
+            f"{self._pooled_run_checkpoint_hash}_iteration_{iteration}.json"
         )
 
     def _checkpoint_manifest_matches(self, iteration: int, *, needs_mnl_flows: bool = True) -> bool:
-        """Verify the cohort identity and required files before resuming."""
+        """Verify the pooled-run identity and required files before resuming."""
         manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
         return (
             isinstance(manifest, dict)
             and manifest.get("version") == 4
-            and manifest.get("cohort_hash") == self._checkpoint_cohort_hash
+            and manifest.get("pooled_run_hash") == self._pooled_run_checkpoint_hash
             and type(manifest.get("iteration")) is int
             and manifest.get("iteration") == iteration
             and isinstance(manifest.get("diagnostics"), list)
@@ -98,7 +98,7 @@ class CohortCheckpoints:
         payload = json.dumps(
             {
                 "version": 4,
-                "cohort_hash": self._checkpoint_cohort_hash,
+                "pooled_run_hash": self._pooled_run_checkpoint_hash,
                 "iteration": iteration,
                 "diagnostics": diagnostics or [],
                 "mnl_flows": flow_files,
@@ -115,23 +115,23 @@ class CohortCheckpoints:
             pathlib.Path(temporary_path).unlink(missing_ok=True)
 
     def _invalidate_checkpoint_manifests_from(self, iteration: int) -> None:
-        """Invalidate this and later cohort states before recomputing a step."""
+        """Invalidate this and later pooled-run states before recomputing a step."""
         folder = self._checkpoint_manifest_path(1).parent
-        prefix = f"{self._checkpoint_cohort_hash}_iteration_"
+        prefix = f"{self._pooled_run_checkpoint_hash}_iteration_"
         for path in folder.glob(f"{prefix}*.json"):
             step = path.stem.removeprefix(prefix)
             if step.isdigit() and int(step) >= iteration:
                 path.unlink(missing_ok=True)
 
     def remove_checkpoint_manifests(self) -> None:
-        """Remove this scenario cohort's completion markers and saved flows."""
+        """Remove this pooled run's completion markers and saved flows."""
         manifest_folder = self._checkpoint_manifest_path(1).parent
         if manifest_folder.exists():
             for manifest_path in manifest_folder.glob(
-                f"{self._checkpoint_cohort_hash}_iteration_*.json"
+                f"{self._pooled_run_checkpoint_hash}_iteration_*.json"
             ):
                 manifest_path.unlink()
             for flow_path in manifest_folder.glob(
-                f"{self._checkpoint_cohort_hash}_iteration_*_mnl_*.parquet"
+                f"{self._pooled_run_checkpoint_hash}_iteration_*_mnl_*.parquet"
             ):
                 flow_path.unlink()

@@ -93,9 +93,6 @@ parameters = mobility.GroupDayTripsParameters(
         n_replications=2,
         seeds=[0, 1],
     ),
-    periods=mobility.GroupDayTripsPeriodParameters(
-        simulate_weekend=False,
-    ),
     mode_sequences=mobility.GroupDayTripsModeSequenceParameters(
         k_mode_sequences=6,
         mode_sequence_search_parallel=True,
@@ -104,9 +101,8 @@ parameters = mobility.GroupDayTripsParameters(
 )
 ```
 
-`simulate_weekend=False` means that only weekday runs are enabled. To request
-weekend results, set it to `True` and create `PopulationGroupDayTrips` with
-`day_type="weekend"`. Each model runs one day type.
+Each model runs one day type. Create `PopulationGroupDayTrips` with
+`day_type="weekend"` to request weekend results. The default is `"weekday"`.
 
 During full replanning, Mobility samples one survey schedule per activity profile in each home zone with the default low effort. An activity profile is a set of allowed activities shared by demand groups. Each profile draws with replacement from its compatible schedules, using survey weights. For example, a zone with two profiles makes two draws with `k_activity_sequences=1`. Draws can repeat a schedule, so the number of distinct schedules can be smaller. The default `activity_support_threshold=0.02` includes an activity in a CSP's allowed set when at least 2% of its survey-weighted schedules include it. Set `k_activity_sequences=None` to use every eligible schedule.
 

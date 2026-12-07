@@ -58,13 +58,13 @@ from mobility.trips.group_day_trips.core.multi_scenario import (
     represented_od_mode_flows,
 )
 from mobility.trips.group_day_trips.core.run_state import RunState
-from mobility.trips.group_day_trips.core.coordinated_run_result import CoordinatedRunResult, SimulationRequirements
-from mobility.trips.group_day_trips.core.cohort_checkpoints import CohortCheckpoints
+from mobility.trips.group_day_trips.core.pooled_run_result import PooledRunResult, SimulationRequirements
+from mobility.trips.group_day_trips.core.pooled_run_checkpoints import PooledRunCheckpoints
 from mobility.transport.costs.path.shared_congested_costs import prepare_shared_congested_costs
 from mobility.trips.group_day_trips.iterations.iteration_assets import IterationTransportCostsAsset
 
 
-class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
+class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
     """Coordinate scenarios and sensitivity cases for one replication."""
 
     def __init__(self, runs: dict[int, Any]) -> None:
@@ -114,7 +114,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                 "maximum_outer_iterations": self.parameters.run.n_steps,
             }
         )
-        self._checkpoint_cohort_hash = hash_inputs(
+        self._pooled_run_checkpoint_hash = hash_inputs(
             {
                 "outer_iteration_policy": "fixed_count",
                 "candidate_history_policy": "physical_plan_age_per_replication_v3",
@@ -131,7 +131,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
             }
         )
 
-    def get(self, *args: Any, **kwargs: Any) -> CoordinatedRunResult:
+    def get(self, *args: Any, **kwargs: Any) -> PooledRunResult:
         """Resolve every run in the cohort within the current execution."""
         if self._is_running:
             raise RuntimeError("The coordinated scenario loop cannot call itself recursively.")
@@ -146,7 +146,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                     self._clear_step_inputs(state_asset)
             self._is_running = False
 
-    def create_and_get_asset(self, *, step_consumer=None, requirements=None) -> CoordinatedRunResult:
+    def create_and_get_asset(self, *, step_consumer=None, requirements=None) -> PooledRunResult:
         """Advance the cohort and supply requested completed steps."""
         if requirements is None:
             requirements = SimulationRequirements(
@@ -171,7 +171,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         ):
             setattr(state_asset, name, None)
 
-    def _finalize_cohort(
+    def _finalize_pooled_run(
         self,
         iteration: int,
         current_states: dict[int, RunState],
@@ -207,7 +207,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
 
         return final_states
 
-    def _advance_cohort_step(
+    def _advance_pooled_run_step(
         self, iteration: int, current_states: dict[int, RunState], *, keep_inner_flows: bool = False,
         track_flow_change: bool = False,
     ) -> tuple[dict[int, Any], dict[int, RunState], dict[str, Any]]:
@@ -287,7 +287,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         return state_assets, next_states, inner_result
 
     @trace_simulation_run
-    def _run_steps(self, *, resolver, step_consumer, requirements) -> CoordinatedRunResult:
+    def _run_steps(self, *, resolver, step_consumer, requirements) -> PooledRunResult:
         """Advance and restore simulation steps for the requested outputs."""
         required_iterations = requirements.steps
         needs_final_outputs = requirements.final_outputs
@@ -373,39 +373,39 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                         } if needs_mnl_flows else {})
                         if needs_mnl_flows and not mnl_od_mode_flows:
                             raise RuntimeError("Checkpoint is missing final inner-flow results.")
-                        final_states = (self._finalize_cohort(iteration, current_states, current_state_assets)
+                        final_states = (self._finalize_pooled_run(iteration, current_states, current_state_assets)
                                         if needs_final_outputs else current_states)
                         for run_key, state in final_states.items():
                             state.adaptive_search_diagnostics = pl.DataFrame(
                                 [{key: value for key, value in row.items() if key != "_run_key"}
                                  for row in diagnostics if row["_run_key"] == run_key], infer_schema_length=None,
                             )
-                    step_result = CoordinatedRunResult(
+                    step_result = PooledRunResult(
                         final_states_by_run_key=final_states or {},
                         mnl_od_mode_flows_by_run_key=mnl_od_mode_flows or {},
                         current_iteration=iteration,
                         current_states_by_run_key=current_states,
                     )
-                    previous_coordinator = resolver.simulation_coordinator if resolver is not None else None
+                    previous_coordinator = resolver.active_pooled_run if resolver is not None else None
                     previous_step_result = resolver.simulation_step_result if resolver is not None else None
                     try:
                         if required_iterations is None or iteration in required_iterations:
                             with (resolver.pin_in_memory_assets(list(state_assets.values()))
                                   if resolver is not None else nullcontext()):
                                 if resolver is not None:
-                                    resolver.simulation_coordinator = self
+                                    resolver.active_pooled_run = self
                                     resolver.simulation_step_result = step_result
                                 step_consumer(iteration, step_result)
                     finally:
                         if resolver is not None:
-                            resolver.simulation_coordinator = previous_coordinator
+                            resolver.active_pooled_run = previous_coordinator
                             resolver.simulation_step_result = previous_step_result
                     continue
                 if self.parameters.outputs.checkpoint_each_step:
                     # Later states depend on this step. Invalidate their
                     # markers before any files can be rewritten.
                     self._invalidate_checkpoint_manifests_from(iteration)
-                state_assets, next_states, inner_result = self._advance_cohort_step(
+                state_assets, next_states, inner_result = self._advance_pooled_run_step(
                     iteration, current_states,
                     keep_inner_flows=iteration == last_step and (needs_mnl_flows or self.parameters.outputs.checkpoint_each_step),
                     **({"track_flow_change": True} if track_flow_change else {}),
@@ -504,7 +504,7 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                 del inner_result
                 if iteration == last_step:
                     if needs_final_outputs:
-                        final_states = self._finalize_cohort(
+                        final_states = self._finalize_pooled_run(
                             iteration, current_states, current_state_assets
                         )
                     else:
@@ -519,13 +519,13 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                         )
                 # Result assets read the current state without recursively
                 # starting a second cohort execution.
-                step_result = CoordinatedRunResult(
+                step_result = PooledRunResult(
                     final_states_by_run_key=final_states or {},
                     mnl_od_mode_flows_by_run_key=mnl_od_mode_flows or {},
                     current_iteration=iteration,
                     current_states_by_run_key=current_states,
                 )
-                previous_coordinator = resolver.simulation_coordinator if resolver is not None else None
+                previous_coordinator = resolver.active_pooled_run if resolver is not None else None
                 previous_step_result = resolver.simulation_step_result if resolver is not None else None
                 try:
                     if required_iterations is None or iteration in required_iterations:
@@ -534,18 +534,18 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
                             if resolver is not None else nullcontext()
                         ):
                             if resolver is not None:
-                                resolver.simulation_coordinator = self
+                                resolver.active_pooled_run = self
                                 resolver.simulation_step_result = step_result
                             step_consumer(iteration, step_result)
                 finally:
                     if resolver is not None:
-                        resolver.simulation_coordinator = previous_coordinator
+                        resolver.active_pooled_run = previous_coordinator
                         resolver.simulation_step_result = previous_step_result
 
         if not actual_outer_iterations or mnl_od_mode_flows is None or final_states is None:
             raise RuntimeError("The coordinated run completed no outer iterations.")
 
-        return CoordinatedRunResult(
+        return PooledRunResult(
             final_states_by_run_key=final_states,
             mnl_od_mode_flows_by_run_key=mnl_od_mode_flows,
             current_iteration=actual_outer_iterations,
@@ -1832,5 +1832,5 @@ class MultiScenarioRunAsset(CohortCheckpoints, InMemoryAsset):
         if iteration == state_asset.iteration:
             return state_asset.inputs["activity_time_rigidity_by_activity"]
         return activity_time_rigidity(
-            run.activities, MultiScenarioRunAsset._resolved_activity_parameters(run, state_asset, iteration),
+            run.activities, PooledRunAsset._resolved_activity_parameters(run, state_asset, iteration),
         )

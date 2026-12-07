@@ -9,12 +9,14 @@ from mobility.runtime.assets.resolver import (
 )
 from mobility.runtime.scenarios import Scenario
 from mobility.runtime.temporary import managed_temporary_disk_usage, temporary_disk_limit
-from mobility.trips.group_day_trips.core.coordinated_run_result import current_coordinated_result
+from mobility.trips.group_day_trips.core.pooled_run_result import current_pooled_run_result
 
+from .artifacts import publish_artifacts
 from .assets.metric import Metric
 from .assets.scoped_tables import ScopedRunTable
-from .plot_request import PlotRequest
+from .rendered_request import RenderedRequest
 from .result_table import ResultTable
+from .selection import last_iteration_for_run, validate_iterations
 from .simulation_runner import SimulationRunner
 from .metrics import GroupDayTripsResultMetrics
 from .tables import GroupDayTripsResultTables
@@ -52,7 +54,6 @@ class _GroupDayTripsScope:
         expanded_scenarios: tuple[Scenario, ...] | list[Scenario],
         replication: int | None = None,
         replications: list[int] | range | None = None,
-        legacy_views: bool = True,
     ) -> None:
         """Store the selected result scope and expose analysis namespaces."""
         if replication is not None and replications is not None:
@@ -62,7 +63,7 @@ class _GroupDayTripsScope:
         self.day_type = str(day_type)
         self.expanded_scenarios = tuple(expanded_scenarios)
         if not self.expanded_scenarios:
-            raise ValueError("GroupDayTripsResults needs at least one scenario member.")
+            raise ValueError("The model needs at least one expanded scenario.")
         self.scenario_definitions = {item.name: item for item in self.expanded_scenarios}
         self.scenarios = list(self.scenario_definitions)
         cases = {item.sensitivity_case_id: item.sensitivity_case for item in self.expanded_scenarios}
@@ -76,19 +77,14 @@ class _GroupDayTripsScope:
 
         self._table_builder = GroupDayTripsResultTables(self)
         self._metric_builder = GroupDayTripsResultMetrics(self)
-        if legacy_views:
-            self.tables = self._table_builder
-            self.metrics = self._metric_builder
-            # Step diagnostics and raw tables already use the same request path.
-            self.diagnostics = self.tables
 
-    def _execute_requests(self, requests: dict[str, Metric | ScopedRunTable | PlotRequest]) -> dict[str, Any]:
+    def _execute_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest], *, publish=True) -> dict[str, Any]:
         """Resolve named metrics, tables and plots together."""
         if not requests:
             return {}
 
         self._validate_requests(requests)
-        planned = {name: request.metric if isinstance(request, PlotRequest) else request
+        planned = {name: request.metric if isinstance(request, RenderedRequest) else request
                    for name, request in requests.items()}
 
         # A result batch owns its transient execution; it must not release
@@ -103,22 +99,23 @@ class _GroupDayTripsScope:
                 resolver.release_transient_values()
 
         try:
-            return {
+            rendered = {
                 name: (request.render(values_by_request[asset_graph_key(planned[name])])
-                       if isinstance(request, PlotRequest)
+                       if isinstance(request, RenderedRequest)
                        else values_by_request[asset_graph_key(planned[name])])
                 for name, request in requests.items()
             }
+            return publish_artifacts(rendered) if publish else rendered
         except Exception:
             for value in values_by_request.values():
                 if isinstance(value, ResultTable):
                     value.close()
             raise
 
-    def _validate_requests(self, requests: dict[str, Metric | ScopedRunTable | PlotRequest]) -> None:
+    def _validate_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> None:
         """Check that all named requests belong to this result scope."""
         for name, request in requests.items():
-            if not isinstance(request, (Metric, ScopedRunTable, PlotRequest)):
+            if not isinstance(request, (Metric, ScopedRunTable, RenderedRequest)):
                 raise TypeError(
                     f"Request {name!r} should be a metric, table or plot request, "
                     f"received {request.__class__.__name__}."
@@ -126,23 +123,35 @@ class _GroupDayTripsScope:
             if request.results is not self:
                 raise ValueError(
                     f"Request {name!r} belongs to a different "
-                    "GroupDayTripsResults object."
+                    "configured model."
                 )
 
-    def explain(self, /, **requests: Metric | ScopedRunTable | PlotRequest) -> dict[str, Any]:
+    def explain(self, /, **requests: Metric | ScopedRunTable | RenderedRequest) -> dict[str, Any]:
         """Describe requested work and check existing files without running it."""
         return self._explain_requests(requests)
 
-    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | PlotRequest]) -> dict[str, Any]:
+    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> dict[str, Any]:
         """Describe the named requests in this scope."""
         self._validate_requests(requests)
-        plot_names = {name for name, request in requests.items() if isinstance(request, PlotRequest)}
-        requests = {name: request.metric if isinstance(request, PlotRequest) else request
+        rendered_types = {name: request.result_type for name, request in requests.items()
+                          if isinstance(request, RenderedRequest)}
+        rendered_metadata = {name: request.explain_metadata for name, request in requests.items()
+                             if isinstance(request, RenderedRequest)}
+        requests = {name: request.metric if isinstance(request, RenderedRequest) else request
                     for name, request in requests.items()}
-        SimulationRunner.validate_external_inputs(context.run for context in self.run_contexts)
+        contexts = [(context, self) for context in self.run_contexts]
+        seen_contexts = {id(context.run) for context, _ in contexts}
+        for request in SimulationRunner._unique_requests(list(requests.values())):
+            owner = request.results
+            request_contexts = request.run_contexts if isinstance(request, ScopedRunTable) else owner.run_contexts
+            for context in request_contexts:
+                if id(context.run) not in seen_contexts:
+                    contexts.append((context, owner))
+                    seen_contexts.add(id(context.run))
+        SimulationRunner.validate_external_inputs(context.run for context, _ in contexts)
         lanes = {}
-        for context in self.run_contexts:
-            coordinator = getattr(context.run, "coordinated_run_asset", None)
+        for context, owner in contexts:
+            coordinator = getattr(context.run, "pooled_run", None)
             runs = getattr(coordinator, "runs", {}).values() if coordinator else [context.run]
             members = [
                 {"scenario": getattr(run, "scenario", context.scenario),
@@ -151,15 +160,27 @@ class _GroupDayTripsScope:
             ]
             if not members:
                 members = [{"scenario": context.scenario, "sensitivity_case": context.sensitivity_case_id}]
-            lane = lanes.setdefault(context.replication, {
+            lane_key = (id(coordinator) if coordinator is not None else id(owner), context.replication)
+            lane = lanes.setdefault(lane_key, {
                 "replication": context.replication,
                 "seed": getattr(context.run.parameters.run, "seed", None),
                 "cohort": members,
                 "configured_steps": int(context.run.parameters.run.n_steps),
             })
+            if owner is not self:
+                lane["reference_model"] = True
             for member in members:
                 if member not in lane["cohort"]:
                     lane["cohort"].append(member)
+
+        def metric_keys(request):
+            if not isinstance(request, Metric):
+                return set()
+            keys = {asset_graph_key(request)}
+            for dependency in request.inputs["dependencies"]:
+                if isinstance(dependency, Metric):
+                    keys.update(metric_keys(dependency))
+            return keys
 
         outputs = {}
         for name, request in requests.items():
@@ -171,7 +192,7 @@ class _GroupDayTripsScope:
             )
             cached = is_metric and all(not asset.is_update_needed() for asset in graph.nodes)
             outputs[name] = {
-                "type": "plot" if name in plot_names else "metric" if is_metric else "table",
+                "type": rendered_types.get(name, "metric" if is_metric else "table"),
                 "name": request.inputs["name"] if is_metric else request.table_name,
                 "steps": list(request.selected_iterations),
                 "columns": None if is_metric or request.columns is None else list(request.columns),
@@ -183,13 +204,14 @@ class _GroupDayTripsScope:
                 }),
                 "storage": "metric cache" if is_metric else "temporary files owned by the result",
             }
-            if name in plot_names:
+            outputs[name].update(rendered_metadata.get(name, {}))
+            if rendered_types.get(name) == "plot":
                 outputs[name]["rendering"] = "after metric resolution"
             if is_metric:
                 outputs[name]["shared_with"] = [
                     other_name for other_name, other in requests.items()
                     if other_name != name and isinstance(other, Metric)
-                    and asset_graph_key(other) == asset_graph_key(request)
+                    and bool(metric_keys(other) & metric_keys(request))
                 ]
         needs_run = any(item["cache"] != "valid" for item in outputs.values())
         needs_simulation = any(
@@ -298,22 +320,7 @@ class _GroupDayTripsScope:
                 "Iteration-scoped results need runs with parameters.run.n_steps."
             ) from exc
 
-    @staticmethod
-    def _last_iteration_for_run(run) -> int:
-        """Return the number of outer states completed by one run context."""
-        coordinated_run_asset = getattr(run, "coordinated_run_asset", None)
-        if coordinated_run_asset is not None:
-            current = current_coordinated_result(coordinated_run_asset)
-            if current is not None:
-                return current.current_iteration
-            if (
-                hasattr(coordinated_run_asset, "_advance_cohort_step")
-                and not getattr(coordinated_run_asset, "_is_running", False)
-            ):
-                return int(run.parameters.run.n_steps)
-            result = coordinated_run_asset.get()
-            return result.current_iteration
-        return int(run.parameters.run.n_steps)
+    _last_iteration_for_run = staticmethod(last_iteration_for_run)
 
     def has_multiple_iterations(self, iterations: IterationSelector = "last") -> bool:
         """Return whether one result query contains several iterations."""
@@ -377,7 +384,7 @@ class _GroupDayTripsScope:
 
         selected_replications = [int(replication) for replication in replications]
         if len(selected_replications) != len(set(selected_replications)):
-            raise ValueError("GroupDayTripsResults.replications should not contain duplicates.")
+            raise ValueError("replications should not contain duplicates.")
         invalid_replications = [
             replication
             for replication in selected_replications
@@ -385,77 +392,16 @@ class _GroupDayTripsScope:
         ]
         if invalid_replications:
             raise ValueError(
-                "GroupDayTripsResults.replications should contain replication "
+                "replications should contain replication "
                 "indices between 0 and n_replications - 1. "
                 f"Received {invalid_replications} with "
                 f"n_replications={self.n_replications}."
             )
         if not selected_replications:
-            raise ValueError("GroupDayTripsResults needs at least one replication.")
+            raise ValueError("The model needs at least one replication.")
         return selected_replications
 
-    def _validate_iterations(
-        self,
-        iterations: IterationSelector,
-    ) -> str | list[int]:
+    def _validate_iterations(self, iterations: IterationSelector) -> str | list[int]:
         """Return a validated iteration selector."""
-        if isinstance(iterations, str):
-            if iterations in {"last", "all"}:
-                return iterations
-            raise ValueError(
-                'steps should be "last", "all", one step number, '
-                "or a list/range of step numbers."
-            )
-        if isinstance(iterations, int):
-            selected_iterations = [iterations]
-        elif isinstance(iterations, range):
-            selected_iterations = list(iterations)
-        elif isinstance(iterations, list):
-            selected_iterations = list(iterations)
-        else:
-            raise TypeError(
-                'steps should be "last", "all", one step number, '
-                "or a list/range of step numbers."
-            )
-
-        if not selected_iterations:
-            raise ValueError("GroupDayTripsResults needs at least one step.")
-        if not all(type(iteration) is int for iteration in selected_iterations):
-            raise TypeError("steps should only contain integer step numbers.")
-        invalid_iterations = [
-            iteration
-            for iteration in selected_iterations
-            if iteration < 1
-        ]
-        if invalid_iterations:
-            raise ValueError(
-                "steps should contain positive step numbers. "
-                f"Received {invalid_iterations}."
-            )
-        duplicate_iterations = sorted(
-            iteration
-            for iteration in set(selected_iterations)
-            if selected_iterations.count(iteration) > 1
-        )
-        if duplicate_iterations:
-            raise ValueError(
-                "steps should not contain duplicate values. "
-                f"Received duplicates: {duplicate_iterations}."
-            )
-        unavailable = [
-            iteration for iteration in selected_iterations
-            if iteration > self.last_iteration
-        ]
-        if unavailable:
-            raise ValueError(
-                f"steps cannot exceed the configured maximum of {self.last_iteration}. "
-                f"Received {unavailable}."
-            )
-        return selected_iterations
-
-
-class GroupDayTripsResults(_GroupDayTripsScope):
-    """Legacy result view used by direct-run analyses during migration."""
-
-    def get_all(self, /, **requests):
-        return self._execute_requests(requests)
+        last_iteration = 0 if isinstance(iterations, str) else self.last_iteration
+        return validate_iterations(iterations, last_iteration)

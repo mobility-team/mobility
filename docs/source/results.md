@@ -34,11 +34,124 @@ as simulation steps become available; some dependencies can require separate
 work. Requesting initial demand groups alone does not run the behavior model.
 Metric tables are cached; raw tables are transient.
 
-`explain()` describes the scenario and sensitivity cohort, seeds, selected
-steps, inputs, current cache status and planned result storage. The cohort can
+`explain()` describes the expanded scenarios, seeds, selected
+steps, inputs, current cache status and planned result storage. The pooled runs can
 share candidate plans, so a scenario simulated together with others can have
 different results from the same scenario simulated alone. Output filters and
-plot display options do not change the cohort.
+plot display options do not change the expanded scenarios.
+
+## Waterfalls and diagnostic views
+
+A transition waterfall requires `GroupDayTripsOutputParameters(cache_step_events=True)`.
+Declare separate summary, detail and plot views to share the same calculation:
+
+```python
+outputs.transition_waterfall(quantity="utility", view="summary")
+outputs.transition_waterfall(quantity="utility", view="detail")
+outputs.transition_waterfall(quantity="utility", view="plot", steps=[2, 4])
+```
+
+The full captured transition history establishes the step-zero baseline. A
+`steps` selection filters the displayed steps after that calculation, so a
+later utility step does not become the baseline. `explain()` reports whether
+event capture is enabled. Table views include scenario, sensitivity case, day
+type and replication. Plot output is a figure for one run or a dictionary
+keyed by `(scenario, sensitivity_case, day_type, replication)` for several.
+
+`outputs.calibration_loss`, `outputs.trip_pattern_entropy` and
+`outputs.trip_count_distribution` provide diagnostic views. Use
+`view="history"` to read recorded step metrics. For calibration loss the
+recorded `total_loss` includes trip-count loss; a recomputed calibration summary
+reports calibration loss alone. History views reject `epsilon` and
+`group_columns`, which apply to supported recomputed views. Use `steps` to
+select recorded or recomputed steps.
+
+Each diagnostic table carries `scenario`, `sensitivity_case`, `day_type`,
+`replication` and `step` columns. The remaining columns depend on its view:
+
+| Declaration | Recomputed views | Recorded history |
+| --- | --- | --- |
+| `calibration_loss` | `expected_marginals`, `observed_marginals`, `comparison`, `metric_losses`, `total_loss`, `marginal_losses`, `total_loss_for_group`, `summary` | `total_loss`, `activity_loss`, `distance_bin_loss`, `time_bin_loss`, `mode_loss`, and `trip_count_loss` when recorded |
+| `trip_pattern_entropy` | `expected_distribution`, `observed_distribution`, `comparison`, `expected_entropy`, `observed_entropy`, `summary` | `observed_entropy` |
+| `trip_count_distribution` | `expected_distribution`, `observed_distribution`, `comparison`, `total_loss`, `summary` | `trip_count_loss` |
+
+For example, `outputs.calibration_loss(view="comparison", group_columns=["mode"])`
+compares modeled and survey marginals by mode; `view="total_loss_for_group"`
+returns a `total_loss_for_group` column. Supported calibration grouping columns
+are `activity`, `distance_bin`, `time_bin` and `mode`. Distribution comparisons
+include modeled and expected values or probabilities, while scalar views return
+a column named for the requested view. `epsilon` defaults to `1e-9` for
+calibration and trip-count loss and `1e-12` for entropy.
+
+## Comparing independent models
+
+For metrics such as `trip_count` and `mean_utility`, an independent configured
+model can supply the reference. Name its scenario and sensitivity case:
+
+```python
+outputs.trip_count(
+    by_zone="home_zone", by_variable="mode", steps=[1, 2],
+    reference=("model", reference_model, "default", "base"),
+    replication_pairs=[(0, 0), (1, 1)],
+)
+```
+
+The comparison uses the same numbered step on each side and reports paired
+mean gaps, standard deviations and `n_pairs`. By default, replication indices
+are paired with the same indices in the reference model. Explicit pairs map a
+current-model replication to a reference-model replication. Both models must
+use the same day type and transport-zone identifiers. If either side has not
+completed a requested step, the comparison raises an error identifying that
+run and the missing steps. `explain()` includes the reference runs in its plan.
+
+## Mode-share evolution
+
+For separate maps of selected steps, use for example
+`outputs.zone_map(metric="modal_share", mode="car", by_zone="home_zone", steps="all")`.
+It also accepts scenario or model references, paired-replication options,
+`inner_zones_only`, `color_range`, `clamp_outliers`, and map label settings.
+It returns a figure for one scope or a dictionary keyed by scenario,
+sensitivity case, day type and step. An explicit `destination` path template
+exports each figure; templates for multiple maps must identify each scope.
+Map titles include a global value or paired change computed from the relevant
+trip or population totals where supported. Global annotations are omitted for
+non-modal metric-total normalization, whose map shares do not define a single
+global value.
+
+`outputs.modal_share_evolution(steps="all", modes=[...])` returns trip counts
+and mode shares for each selected step. Public-transport modes are grouped by
+default before the share is calculated. Set `aggregate_public_transport=False`
+to keep them separate. Add a scenario or independent-model `reference` to
+calculate paired changes, and use `output="plot"` for a stacked-bar or line
+chart. To compare sensitivity cases in the same scenario, use for example
+`reference=("scenario", "default", "base")`. The same selector works for
+metric, demand-group, zone-map and animation comparisons; the selected
+reference case is included in the output with a zero change against itself.
+
+`outputs.od_flows(mode="public_transport", steps="last")` returns the largest
+origin–destination flows, excluding trips within one zone by default. Set
+`include_intrazonal=True` to include them. Use `output="plot"` for a map, with
+`color`, `opacity`, `zones_color`, and optional `label_data`, `label_sizes` and
+`label_color` to control its appearance. `mode="count"` returns unweighted
+plan-step row counts by mode. A plot is exported only when `destination` is set.
+For labels ranked by represented departures, pass a plan-step table and the
+transport-zone asset to `mobility.reports.prominent_cities`, then use the
+returned GeoDataFrame as `label_data`.
+
+## Network geometry and animations
+
+`outputs.routing(routes)` and `outputs.public_transport_network()` return
+geospatial data without running the behavior model. `outputs.car_traffic()`
+uses the selected simulation steps. Add `destination="path.gpkg"` for an
+explicit GeoPackage export. For multiple scenarios, replications or steps,
+include placeholders such as `{scenario}`, `{replication}` and `{step}` in the
+destination so every file has a distinct path. Existing files are protected
+unless `overwrite=True` is supplied.
+
+`outputs.modal_share_delta_animation(reference=..., modes=[...])` returns GIF
+bytes keyed by scenario, sensitivity case, day type and mode. Supply a destination
+template ending in `.gif` to export the animations. `explain()` reports the
+requested exports and required simulation work without rendering them.
 
 ## Raw tables and their lifetime
 
@@ -131,7 +244,7 @@ The default reference view is the scenario minus reference gap. Use
 support `reference="external"` for comparison with the travel survey.
 
 `SensitivityValue` declarations in model inputs add the base and declared
-one-parameter-at-a-time variations to every scenario in the cohort. Their
+one-parameter-at-a-time variations to every declared scenario. Their
 cases appear in metric and raw tables under `sensitivity_case`. Generated
 names identify supported mode-cost, mode-routing and activity parameters;
 other unnamed parameter locations currently require an explicit name.
@@ -141,10 +254,9 @@ plot hides the variations.
 
 Metrics are averaged across replications by default. Request
 `outputs.trip_count(by_variable="mode", per_replication=True)` to keep one
-value per seed for a paired comparison. Per-replication outputs currently
-require `output="table"` and do not accept `reference`; compare the returned
-scenario and sensitivity rows by their `replication` column. A paired
-uncertainty cannot be inferred from separately averaged values alone.
+value per seed. Per-replication model-reference comparisons return the paired
+values and replication indices in a table. A paired uncertainty cannot be
+inferred from separately averaged values alone.
 
 ## Diagnostics and first checks
 
@@ -162,6 +274,49 @@ For a new model, request indicators and diagnostics together:
     "parameters": outputs.parameters(),
 }
 ```
+
+`outputs.travel_indicators(by_variable="mode")` returns trip counts, travel
+time and distance together, compared with the survey and normalized by the
+modeled inner-zone population. Set `normalize=False` for totals, or omit
+`by_variable` for a country-level table. `output="plot"` provides a grouped
+comparison for one step; an explicit `destination` exports the figure.
+
+For activity durations and time series, set `inner_zone_residents_only=True`
+to compare only residents of inner zones in both the model and survey. The
+survey comparison can also be requested for selected earlier steps. Use
+`output="plot", plot_mode="activity_panels"` on the time series to compare
+model and survey occupancy in one panel per activity.
+
+Recomputed calibration, entropy and trip-count diagnostics also accept
+`observed_plan_steps` as an unscoped Polars DataFrame or an asset that returns
+a Polars frame. The same supplied data is used for each selected scenario,
+replication and step. Calibration uses canonical calibration plan-step columns;
+entropy and trip-count diagnostics use raw ordered plan steps. A DataFrame is
+snapshotted and identified by its content, so an observed-only calculation does
+not need to run the simulation. Recorded `view="history"` and expected-only
+views do not accept this option.
+
+`outputs.immobility(reference="external", steps="all")` compares each step
+with the survey. Use `output="plot"` with one selected step for a comparison
+by country and socio-professional category. For demand-group trip counts,
+`inner_zone_residents_only=True` selects inner-zone residents, and
+`output="plot"` maps trips per person; `mask_outliers=True` hides values
+outside 1.5 interquartile ranges on that map.
+The same `mask_outliers` option is available for opportunity-occupation maps.
+The quartiles include zones without a value as zero.
+
+Exports in one `get()` call are staged before publication. If publishing fails,
+the batch is rolled back; if restoring a replaced file also fails, the error
+identifies the retained backup so it can be recovered.
+
+`outputs.demand_group_metric(metric="travel_distance")` returns weighted
+totals and per-person values by home zone, CSP and car ownership. The metric
+can be `trip_count`, `travel_distance`, `travel_time`, `cost` or
+`ghg_emissions`. It accepts scenario or model references, explicit replication
+pairs and `per_replication=True`; comparisons report the number of pairs and
+the standard deviation of their gaps. For a zone-level map, request
+`outputs.zone_map(metric="travel_distance", normalize_by="person_count",
+normalize_scope="zone", mask_outliers=True)` alongside the table.
 
 Check that totals and distances are plausible, expected modes and zones are
 present, and diagnostics behave consistently across steps. Survey comparisons

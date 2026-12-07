@@ -761,7 +761,7 @@ class IterationStateAsset(InMemoryAsset):
         scenario: Scenario | str,
         cache_step_events: bool,
         resolved_activity_parameters: dict[str, Any] | None = None,
-        cohort_state_identity: object = None,
+        shared_search_inputs_hash: object = None,
     ) -> None:
         self.previous_state = previous_state
         self.initial_state = initial_state
@@ -812,7 +812,7 @@ class IterationStateAsset(InMemoryAsset):
             # Shared candidate search affects each completed state, and hence
             # the road flows and congestion graphs built from that state.
             "adaptive_search_parameters": parameters.adaptive_search,
-            "cohort_state_identity": cohort_state_identity,
+            "shared_search_inputs_hash": shared_search_inputs_hash,
             "behavior_change_scope": parameters.behavior_change.scope_at(iteration),
             "cache_step_events": cache_step_events,
         }

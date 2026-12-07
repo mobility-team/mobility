@@ -1,0 +1,149 @@
+"""Configured graph geometry and export requests."""
+
+import copy
+import hashlib
+import io
+from pathlib import Path
+from types import SimpleNamespace
+
+import geopandas as gpd
+import polars as pl
+
+from .artifacts import ArtifactExport
+from .assets.metric import Metric
+from .assets.scoped_tables import ScopedRunTable
+from .rendered_request import RenderedRequest
+
+
+def network_output(results, kind, *, routes=None, steps="last", destination=None, overwrite=False):
+    """Plan network geometry and optional GeoPackage exports."""
+    from mobility.trips.group_day_trips.evaluation.car_traffic_evaluation import CarTrafficEvaluation
+    from mobility.trips.group_day_trips.evaluation.public_transport_network_evaluation import (
+        PublicTransportNetworkEvaluation,
+    )
+    from mobility.trips.group_day_trips.evaluation.routing_evaluation import RoutingEvaluation
+
+    if type(overwrite) is not bool:
+        raise TypeError("overwrite must be a boolean.")
+    if destination is not None and not isinstance(destination, (str, Path)):
+        raise TypeError("destination must be a path or path template.")
+    routes = copy.deepcopy(routes)
+    route_hash = None
+    if kind == "routing":
+        if not isinstance(routes, list) or not routes:
+            raise ValueError("routes must be a non-empty list of route declarations.")
+        normalized = RoutingEvaluation(None).convert_to_dataframe(routes)
+        route_hash = hashlib.sha256(normalized.serialize()).hexdigest()
+    elif kind not in {"public_transport_network", "car_traffic"}:
+        raise ValueError(f"Unknown network output {kind!r}.")
+
+    costs = None
+    if kind == "car_traffic":
+        selected_steps = results.selected_iterations(steps)
+        costs = ScopedRunTable(results=results, table_name="costs", iterations=selected_steps)
+        dependencies = [costs]
+        planned_outputs = costs.planned_outputs
+    else:
+        selected_steps = [None]
+        dependencies = []
+        planned_outputs = ()
+    entries = []
+    destinations = []
+    for context in results.run_contexts:
+        run = context.run
+        if kind == "routing":
+            graph = RoutingEvaluation(SimpleNamespace(modes=run.modes)).get_mode_graph(run.modes, "car")
+            dependencies.append(run.population.transport_zones)
+        elif kind == "car_traffic":
+            modes = [mode for mode in run.modes if mode.inputs["parameters"].name == "car"]
+            if not modes:
+                raise ValueError("No car mode in the model.")
+            graph = modes[0].inputs["travel_costs"].modified_path_graph
+        else:
+            modes = [mode for mode in run.modes if mode.inputs["parameters"].name == "walk/public_transport/walk"]
+            if not modes:
+                raise ValueError("No public transport mode in the model.")
+            graph = modes[0].inputs["travel_costs"].intermodal_graph.public_transport_graph
+        dependencies.append(graph)
+        for step in selected_steps:
+            if step is not None and step > run.parameters.run.n_steps:
+                raise ValueError(f"Step {step} is unavailable for scenario {context.scenario!r}.")
+            scope = {
+                "scenario": context.scenario, "sensitivity_case": context.sensitivity_case_id,
+                "day_type": context.day_type, "replication": context.replication,
+            }
+            if step is not None:
+                scope["step"] = step
+            entries.append((context, graph, scope))
+            if destination is not None:
+                try:
+                    destinations.append(Path(str(destination).format_map(scope)))
+                except (KeyError, ValueError) as exc:
+                    raise ValueError("Invalid export destination template.") from exc
+    if len(set(map(str, destinations))) != len(destinations):
+        raise ValueError("Use scenario, sensitivity_case, day_type, replication or step in the destination template to distinguish exports.")
+
+    def calculate():
+        if costs is not None:
+            costs.get()
+        rows = []
+        computed = {}
+        for context, graph, scope in entries:
+            run = context.run
+            zones = run.population.transport_zones
+            key = (graph.inputs_hash, zones.inputs_hash if kind == "routing" else None)
+            if kind == "car_traffic":
+                key += (run.inputs_hash, scope["step"])
+            if key not in computed:
+                data = SimpleNamespace(modes=run.modes, transport_zones=zones, run=run, parameters=run.parameters)
+                if kind == "routing":
+                    frame = RoutingEvaluation(data).calculate(routes)
+                elif kind == "car_traffic":
+                    frame = CarTrafficEvaluation(data).calculate(scope["step"])
+                else:
+                    frame = PublicTransportNetworkEvaluation(data).calculate()
+                buffer = io.BytesIO()
+                frame.to_parquet(buffer)
+                computed[key] = buffer.getvalue()
+            rows.append({**scope, "geometry_data": computed[key]})
+        return pl.DataFrame(rows)
+
+    metric = Metric(
+        name=kind, results=results, dependencies=dependencies, planned_outputs=planned_outputs,
+        query={
+            "route_hash": route_hash,
+            "runs": tuple((context.scenario_context.computational_identity(), tuple(scope.items()))
+                          for context, _, scope in entries),
+        },
+        compute=calculate, selected_iterations=() if costs is None else selected_steps,
+        requires_simulation=costs is not None,
+    )
+
+    def render(values):
+        output = []
+        for index, row in enumerate(values.iter_rows(named=True)):
+            names = ("scenario", "sensitivity_case", "day_type", "replication")
+            scope = {name: row[name] for name in names}
+            if kind == "car_traffic":
+                scope["step"] = row["step"]
+            frame = gpd.read_parquet(io.BytesIO(row["geometry_data"]))
+            for name, value in scope.items():
+                frame[name] = value
+            if destination is None:
+                value = frame
+            else:
+                value = ArtifactExport(
+                    destinations[index], lambda staged, data=frame: data.to_file(staged, layer="graph", driver="GPKG"),
+                    overwrite=overwrite,
+                )
+            output.append((tuple(scope.values()), value))
+        return output[0][1] if len(output) == 1 else dict(output)
+
+    return RenderedRequest(
+        metric, render, result_type="artifact" if destination is not None else "geodataframe",
+        explain_metadata={
+            "inputs": sorted({getattr(asset, "table_name", asset.__class__.__name__) for asset in dependencies}),
+            "exports": [str(path) for path in destinations],
+            "scratch": "request-local managed routing files" if kind == "routing" else "none",
+        },
+    )

@@ -37,8 +37,10 @@ class Metric(FileAsset):
         compute: Callable[[], pl.DataFrame | pl.LazyFrame],
         selected_iterations: Sequence[int] = (),
         compute_iteration: Callable[[int], pl.DataFrame | pl.LazyFrame] | None = None,
+        requires_simulation: bool = True,
     ) -> None:
         self.compute = compute
+        self.requires_simulation = requires_simulation
         self.results = results
         # Runner metadata controls reuse and lifetime; result identity comes
         # from exact dependencies and the normalized query below.

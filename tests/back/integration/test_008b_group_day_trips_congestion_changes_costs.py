@@ -9,7 +9,6 @@ from mobility.trips.group_day_trips import (
     GroupDayTripsDestinationSequenceParameters,
     GroupDayTripsModeSequenceParameters,
     GroupDayTripsParameters,
-    GroupDayTripsPeriodParameters,
     GroupDayTripsRunParameters,
     PopulationGroupDayTrips,
 )
@@ -76,7 +75,6 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
                 n_steps=1,
                 n_steps_per_cost_update=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             destination_sequences=GroupDayTripsDestinationSequenceParameters(
                 dest_prob_cutoff=0.9,
                 cost_uncertainty_sd=1.0,
@@ -135,7 +133,6 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
                 n_steps_per_cost_update=1,
                 seed=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             destination_sequences=GroupDayTripsDestinationSequenceParameters(
                 dest_prob_cutoff=0.9,
                 cost_uncertainty_sd=1.0,

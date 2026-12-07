@@ -10,10 +10,10 @@ import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
 
-from mobility.trips.group_day_trips.core.multi_scenario_run import MultiScenarioRunAsset
-from mobility.trips.group_day_trips.core.coordinated_run_result import current_coordinated_result
+from mobility.trips.group_day_trips.core.pooled_run import PooledRunAsset
+from mobility.trips.group_day_trips.core.pooled_run_result import current_pooled_run_result
 from mobility.trips.group_day_trips.plans.shared_candidate_pool import SharedCandidatePoolResult
-import mobility.trips.group_day_trips.core.multi_scenario_run as coordinated_module
+import mobility.trips.group_day_trips.core.pooled_run as coordinated_module
 import mobility.trips.group_day_trips.results.simulation_runner as runner_module
 from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters, GroupDayTripsPlanUpdateParameters
 from mobility.trips.group_day_trips.core.run_state import RunState
@@ -116,9 +116,9 @@ def test_transition_history_scans_recorded_files(tmp_path):
     with pytest.raises(RuntimeError, match=r"missing.*\[2\]"):
         run._build_transitions()
     # During a live step, future event files are not expected yet.
-    run.coordinated_run_asset = SimpleNamespace()
+    run.pooled_run = SimpleNamespace()
     with asset_resolution_context() as resolver:
-        resolver.simulation_coordinator = run.coordinated_run_asset
+        resolver.active_pooled_run = run.pooled_run
         resolver.simulation_step_result = SimpleNamespace(current_iteration=1)
         assert run._build_transitions().collect().schema == pl.Schema(TRANSITION_EVENT_SCHEMA)
 
@@ -149,7 +149,7 @@ def test_direct_run_get_requests_only_the_final_state(monkeypatch):
     run.enabled = True
     run.is_weekday = True
     run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2))
-    run.coordinated_run_asset = Coordinator()
+    run.pooled_run = Coordinator()
     run.scenario_context = SimpleNamespace(scenario_id=0)
     monkeypatch.setattr(
         "mobility.trips.group_day_trips.core.run.is_group_day_trips_progress_active",
@@ -157,22 +157,22 @@ def test_direct_run_get_requests_only_the_final_state(monkeypatch):
     )
     assert run._execute() is expected
     assert seen == [1, 2]
-    assert run.coordinated_run_asset._cached_result is None
+    assert run.pooled_run._cached_result is None
 
 
 def test_run_get_explains_how_to_access_results():
     run = object.__new__(Run)
-    with pytest.raises(RuntimeError, match=r"run\.table.*run\.results"):
+    with pytest.raises(RuntimeError, match=r"PopulationGroupDayTrips.*get\(\)"):
         run.get()
 
 
 @pytest.mark.parametrize("contents,expected_resume", [
-    ('{"version": 4, "cohort_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', True),
-    ('{"version": 4, "cohort_hash": "other", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', False),
-    ('{"version": 4, "cohort_hash": "cohort", "iteration": 2, "diagnostics": [], "mnl_flows": {}}', False),
-    ('{"version": 4, "cohort_hash": "cohort", "iteration": true, "diagnostics": [], "mnl_flows": {}}', False),
-    ('{"version": 4, "cohort_hash": "cohort", "iteration": 1, "diagnostics": {}, "mnl_flows": {}}', False),
-    ('{"cohort_hash":', False),
+    ('{"version": 4, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', True),
+    ('{"version": 4, "pooled_run_hash": "other", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', False),
+    ('{"version": 4, "pooled_run_hash": "cohort", "iteration": 2, "diagnostics": [], "mnl_flows": {}}', False),
+    ('{"version": 4, "pooled_run_hash": "cohort", "iteration": true, "diagnostics": [], "mnl_flows": {}}', False),
+    ('{"version": 4, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": {}, "mnl_flows": {}}', False),
+    ('{"pooled_run_hash":', False),
 ])
 def test_checkpoint_manifest_must_match_complete_cohort(tmp_path, contents, expected_resume):
     manifest = tmp_path / "manifest.json"
@@ -190,12 +190,12 @@ def test_checkpoint_manifest_must_match_complete_cohort(tmp_path, contents, expe
         )
         for key in range(2)
     }
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.runs = runs
     coordinator.parameters = SimpleNamespace(
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False), run=SimpleNamespace(n_steps=2)
     )
-    coordinator._checkpoint_cohort_hash = "cohort"
+    coordinator._pooled_run_checkpoint_hash = "cohort"
     coordinator._checkpoint_manifest_path = lambda iteration: manifest
     coordinator._prepare_checkpoint_resume()
     assert all(run.iteration_state_assets[0].resume_checkpoint_loader is not None
@@ -203,14 +203,14 @@ def test_checkpoint_manifest_must_match_complete_cohort(tmp_path, contents, expe
 
 
 def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False))
-    coordinator._checkpoint_cohort_hash = "cohort"
+    coordinator._pooled_run_checkpoint_hash = "cohort"
     target = tmp_path / "manifest.json"
     coordinator._checkpoint_manifest_path = lambda iteration: target
     coordinator._write_checkpoint_manifest(1)
     assert json.loads(target.read_text(encoding="utf-8")) == {
-        "version": 4, "cohort_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}
+        "version": 4, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}
     }
 
     diagnostics = [{"flow_change_by_mode": [{"category": "car", "trips": 2.0, "flow_change_index": 0.1}]}]
@@ -223,7 +223,7 @@ def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
     def fail_replace(source, destination):
         raise OSError("publication failed")
 
-    monkeypatch.setattr("mobility.trips.group_day_trips.core.cohort_checkpoints.os.replace", fail_replace)
+    monkeypatch.setattr("mobility.trips.group_day_trips.core.pooled_run_checkpoints.os.replace", fail_replace)
     with pytest.raises(OSError, match="publication failed"):
         coordinator._write_checkpoint_manifest(1)
     assert target.read_bytes() == original
@@ -231,8 +231,8 @@ def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
 
 
 def test_recomputing_a_step_invalidates_later_cohort_markers(tmp_path):
-    coordinator = object.__new__(MultiScenarioRunAsset)
-    coordinator._checkpoint_cohort_hash = "cohort"
+    coordinator = object.__new__(PooledRunAsset)
+    coordinator._pooled_run_checkpoint_hash = "cohort"
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"cohort_iteration_{step}.json"
     for step in (1, 2, 3):
         coordinator._checkpoint_manifest_path(step).write_text("{}", encoding="utf-8")
@@ -242,16 +242,16 @@ def test_recomputing_a_step_invalidates_later_cohort_markers(tmp_path):
 
 
 def test_resume_requires_final_inner_flows_only_when_requested(tmp_path):
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.parameters = SimpleNamespace(
         outputs=SimpleNamespace(cache_step_events=False), run=SimpleNamespace(n_steps=1),
     )
     coordinator.runs = {0: object()}
-    coordinator._checkpoint_cohort_hash = "cohort"
+    coordinator._pooled_run_checkpoint_hash = "cohort"
     manifest = tmp_path / "manifest.json"
     coordinator._checkpoint_manifest_path = lambda step: manifest
     manifest.write_text(json.dumps({
-        "version": 4, "cohort_hash": "cohort", "iteration": 1,
+        "version": 4, "pooled_run_hash": "cohort", "iteration": 1,
         "diagnostics": [], "mnl_flows": {"0": {"path": str(tmp_path / "missing.parquet")}},
     }), encoding="utf-8")
     assert coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False)
@@ -281,12 +281,12 @@ def test_interrupted_checkpoint_rewrite_removes_old_input_marker(tmp_path, monke
 
 
 def test_missing_transition_events_disable_resume_for_the_whole_cohort(tmp_path):
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.parameters = SimpleNamespace(
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=True),
         run=SimpleNamespace(n_steps=1),
     )
-    coordinator._checkpoint_cohort_hash = "cohort"
+    coordinator._pooled_run_checkpoint_hash = "cohort"
     coordinator._checkpoint_manifest_path = lambda iteration: tmp_path / "manifest.json"
     states = []
     coordinator.runs = {}
@@ -323,12 +323,12 @@ def test_missing_transition_events_disable_resume_for_the_whole_cohort(tmp_path)
     ("scenario", 1, 0), ("manifest", 1, 0),
 ])
 def test_resume_uses_last_complete_shared_step(tmp_path, missing_kind, missing_step, expected):
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.parameters = SimpleNamespace(
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=True),
         run=SimpleNamespace(n_steps=10),
     )
-    coordinator._checkpoint_cohort_hash = "cohort"
+    coordinator._pooled_run_checkpoint_hash = "cohort"
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"{step}.json"
     coordinator.runs = {}
     for key in (0, 1):
@@ -357,7 +357,7 @@ def test_resume_uses_last_complete_shared_step(tmp_path, missing_kind, missing_s
                 path.touch()
                 flows[str(key)] = {"path": str(path)}
         coordinator._checkpoint_manifest_path(step).write_text(json.dumps({
-            "version": 4, "cohort_hash": "cohort", "iteration": step,
+            "version": 4, "pooled_run_hash": "cohort", "iteration": step,
             "diagnostics": [], "mnl_flows": flows,
         }), encoding="utf-8")
     assert coordinator._prepare_checkpoint_resume() == expected
@@ -399,7 +399,7 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
                           initial_iteration_state=SimpleNamespace(get=lambda: initial), iteration_state_assets=assets,
                           population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)))
     coordinator = SimpleNamespace(parameters=parameters, runs={0: run}, run_keys=[0])
-    coordinator._run_steps = lambda **kwargs: MultiScenarioRunAsset._run_steps(coordinator, **kwargs)
+    coordinator._run_steps = lambda **kwargs: PooledRunAsset._run_steps(coordinator, **kwargs)
     coordinator._log_plan_distribution = lambda **kwargs: None
     coordinator._clear_step_inputs = lambda asset: None
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"{step}.json"
@@ -419,7 +419,7 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
                  "mnl_od_mode_flows": {}}
         return {0: assets[step - 1]}, {0: state}, inner
 
-    coordinator._advance_cohort_step = advance
+    coordinator._advance_pooled_run_step = advance
     coordinator._write_checkpoint_manifest = lambda step, diagnostics, mnl_flows: (
         coordinator._checkpoint_manifest_path(step).write_text(
             json.dumps({"diagnostics": diagnostics, "mnl_flows": {}}), encoding="utf-8")
@@ -466,7 +466,7 @@ def test_resume_loads_only_requested_states_and_restart_state(
             iteration_state_assets=assets, population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
         )
     coordinator = SimpleNamespace(parameters=parameters, runs=runs, run_keys=[0, 1])
-    coordinator._run_steps = lambda **kwargs: MultiScenarioRunAsset._run_steps(coordinator, **kwargs)
+    coordinator._run_steps = lambda **kwargs: PooledRunAsset._run_steps(coordinator, **kwargs)
     coordinator._prepare_checkpoint_resume = lambda **kwargs: resume_step
     coordinator._log_plan_distribution = lambda **kwargs: None
     coordinator._clear_step_inputs = lambda asset: None
@@ -493,7 +493,7 @@ def test_resume_loads_only_requested_states_and_restart_state(
                   "convergence_by_run_key": {key: convergence for key in runs}, "mnl_od_mode_flows": {}}
         return {key: runs[key].iteration_state_assets[step - 1] for key in runs}, values, search
 
-    coordinator._advance_cohort_step = advance
+    coordinator._advance_pooled_run_step = advance
     coordinator._write_checkpoint_manifest = lambda *args, **kwargs: None
     monkeypatch.setattr(runner_module.SimulationRunner, "_final_requirements", lambda *args: (False, False))
     consumed = []
@@ -519,7 +519,7 @@ def test_cohort_step_uses_all_pre_step_states_before_updating_scenarios(monkeypa
         )
         for key in states
     }
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.runs = runs
     coordinator.run_keys = list(runs)
     coordinator.parameters = GroupDayTripsParameters(run={"n_steps": 1})
@@ -565,10 +565,10 @@ def test_cohort_step_uses_all_pre_step_states_before_updating_scenarios(monkeypa
 
     monkeypatch.setattr(coordinator, "_run_inner_loop", search)
     monkeypatch.setattr(
-        "mobility.trips.group_day_trips.core.multi_scenario_run.prepare_shared_congested_costs",
+        "mobility.trips.group_day_trips.core.pooled_run.prepare_shared_congested_costs",
         lambda costs: None,
     )
-    returned_assets, next_states, result = coordinator._advance_cohort_step(1, states)
+    returned_assets, next_states, result = coordinator._advance_pooled_run_step(1, states)
     assert returned_assets == assets
     assert seen == [0, 1]
     assert [next_states[key].current_plans["n_persons"][0] for key in states] == [50, 51]
@@ -582,7 +582,7 @@ def test_cohort_step_uses_all_pre_step_states_before_updating_scenarios(monkeypa
         raise RuntimeError("scenario failed")
     assets[1].get = fail_update
     with pytest.raises(RuntimeError, match="scenario failed"):
-        coordinator._advance_cohort_step(1, states)
+        coordinator._advance_pooled_run_step(1, states)
     assert all(asset.coordinated_evaluation is None for asset in assets.values())
     assert inner_result["evaluations"] == {}
 
@@ -640,7 +640,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
         iteration_state_assets=state_assets,
         population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
     )
-    coordinator = MultiScenarioRunAsset({0: run})
+    coordinator = PooledRunAsset({0: run})
     pool = SharedCandidatePoolResult(
         candidate_plan_steps_by_run_key={}, generated_mode_sequences_by_run_key={},
         time_sequence_steps_by_run_key={}, candidate_replications=pl.DataFrame(),
@@ -719,7 +719,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     # the run or make a later request reuse a partial result.
     monkeypatch.setattr(AssetResolver, "release_in_memory_asset", lambda *args: None)
     def fail_consumer(iteration):
-        current = current_coordinated_result(coordinator)
+        current = current_pooled_run_result(coordinator)
         assert current is not None
         assert not hasattr(current, "states_by_run_key")
         assert current.current_iteration == iteration
@@ -731,7 +731,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
 
     with pytest.raises(RuntimeError, match="result consumer failed"):
         coordinator.get(step_consumer=fail_consumer)
-    assert current_coordinated_result(coordinator) is None
+    assert current_pooled_run_result(coordinator) is None
     assert not hasattr(coordinator, "_cached_result")
     assert not coordinator._is_running
     assert all(asset.coordinated_current_plans is None for asset in state_assets)
@@ -768,7 +768,7 @@ def test_stable_replications_complete_the_configured_outer_iterations(monkeypatc
             iteration_state_assets=states,
             population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
         )
-        coordinator = MultiScenarioRunAsset({replication: run})
+        coordinator = PooledRunAsset({replication: run})
         key = replication
         pool = SharedCandidatePoolResult(
             candidate_plan_steps_by_run_key={}, generated_mode_sequences_by_run_key={}, candidate_ids=pl.DataFrame(),

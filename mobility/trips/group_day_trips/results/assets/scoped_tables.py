@@ -6,12 +6,13 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.assets.resolver import get_current_asset_resolver
+from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
+from mobility.trips.group_day_trips.results.selection import (
+    last_iteration_for_run, selected_iterations, validate_iterations,
+)
 
 if TYPE_CHECKING:
-    from mobility.trips.group_day_trips.results import (
-        GroupDayTripsResults,
-    )
+    from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
 
 IterationSelector = str | int | list[int] | range
 
@@ -59,13 +60,17 @@ class ScopedRunTable(InMemoryAsset):
     def __init__(
         self,
         *,
-        results: "GroupDayTripsResults",
         table_name: str,
+        results: "_GroupDayTripsScope" | None = None,
+        run_contexts: Sequence | None = None,
         iterations: IterationSelector = "last",
         columns: list[str] | tuple[str, ...] | None = None,
         strict_columns: bool = False,
     ) -> None:
-        run_contexts = results.run_contexts
+        if results is not None and run_contexts is not None:
+            raise ValueError("Provide either results or run_contexts, not both.")
+        if results is not None:
+            run_contexts = results.run_contexts
         if not run_contexts:
             raise ValueError("ScopedRunTable needs at least one run context.")
 
@@ -74,9 +79,10 @@ class ScopedRunTable(InMemoryAsset):
         self.table_name = table_name
         self.columns = None if columns is None else tuple(dict.fromkeys(columns))
         self.strict_columns = strict_columns
-        self.iterations = results._validate_iterations(iterations)
-        self.selected_iterations = results.selected_iterations(iterations)
-        self.uses_last_iteration = results.uses_last_iteration(iterations)
+        last_iteration = max(int(context.run.parameters.run.n_steps) for context in run_contexts)
+        self.iterations = validate_iterations(iterations, last_iteration)
+        self.selected_iterations = selected_iterations(iterations, last_iteration)
+        self.uses_last_iteration = self.iterations == "last"
         self.last_iterations_by_run = [
             int(run_context.run.parameters.run.n_steps)
             for run_context in self.run_contexts
@@ -182,7 +188,17 @@ class ScopedRunTable(InMemoryAsset):
                     for iteration in self.selected_iterations
                 ], how="vertical_relaxed")
             return super().get()
-        return self.results._execute_requests({"table": self})["table"]
+        if self.results is not None:
+            return self.results._execute_requests({"table": self})["table"]
+        from mobility.runtime.assets.graph import asset_graph_key
+        from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
+
+        with asset_resolution_context() as resolver:
+            try:
+                values = SimulationRunner(requests=[self], resolver=resolver).execute()
+                return values[asset_graph_key(self)]
+            finally:
+                resolver.release_transient_values()
 
     def compute_iteration(self, iteration: int, *, coordinator=None) -> pl.LazyFrame:
         """Build scoped rows for one step, optionally for one replication lane."""
@@ -195,7 +211,7 @@ class ScopedRunTable(InMemoryAsset):
         for run_index, (run_context, output_assets) in enumerate(
             zip(self.run_contexts, self.run_output_assets)
         ):
-            if coordinator is not None and run_context.run.coordinated_run_asset is not coordinator:
+            if coordinator is not None and run_context.run.pooled_run is not coordinator:
                 continue
             if not self.uses_last_iteration and iteration not in self.selected_iterations_by_run[run_index]:
                 continue
@@ -211,7 +227,7 @@ class ScopedRunTable(InMemoryAsset):
 
             # Resolve the actual stopping point only during execution, inside
             # the runner's shared resolver. Later requested iterations are empty.
-            last_iteration = self.results._last_iteration_for_run(run_context.run)
+            last_iteration = last_iteration_for_run(run_context.run)
             empty_iteration = not self.uses_last_iteration and iteration > last_iteration
             if output_asset.iteration is not None and (
                 empty_iteration or self.uses_last_iteration
@@ -219,7 +235,7 @@ class ScopedRunTable(InMemoryAsset):
                 output_asset = run_context.run._table_asset(
                     self.table_name, iteration=last_iteration
                 )
-            active_coordinator = getattr(run_context.run, "coordinated_run_asset", None)
+            active_coordinator = getattr(run_context.run, "pooled_run", None)
             if (
                 self.table_name == "transitions"
                 and active_coordinator is not None

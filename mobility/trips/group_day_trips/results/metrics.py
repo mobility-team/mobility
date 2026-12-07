@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 import polars as pl
@@ -18,7 +19,14 @@ from .assets.final_state_metrics import (
     TripCountByDemandGroup,
 )
 from .assets.metric import Metric, MetricLaneResult
-from .plot_request import PlotRequest
+from .artifacts import ArtifactExport
+from .rendered_request import RenderedRequest
+from .waterfall import transition_waterfall
+from .diagnostics import diagnostic
+from .network_outputs import network_output
+from .travel_cost_comparison import travel_cost_comparison
+from .animation import modal_share_delta_animation
+from .modal_share_evolution import modal_share_evolution
 from .assets.person_metrics import (
     DEMAND_GROUP_COLUMNS,
     RESULT_COLUMNS,
@@ -41,6 +49,7 @@ from .plots import (
     plot_metric_by_zone,
     plot_metric_grid_by_zone,
     plot_metric_over_iterations,
+    plot_reference_metric_by_dimension,
     select_scenarios,
     validate_output,
 )
@@ -48,7 +57,7 @@ from .plots import (
 ZoneDimension = Literal["home_zone", "origin_zone", "destination_zone"]
 ZoneDimensions = ZoneDimension | list[ZoneDimension] | tuple[ZoneDimension, ...]
 VariableDimension = Literal["mode", "activity", "distance_bin", "time_bin", "csp"]
-MetricName = Literal["trip_count", "travel_distance", "travel_time", "cost", "ghg_emissions"]
+MetricName = Literal["trip_count", "travel_distance", "travel_time", "cost", "ghg_emissions", "mean_utility"]
 MetricOutput = Literal["table", "plot"]
 NormalizeBy = Literal["person_count", "metric_total"]
 NormalizeScope = Literal["zone", "study_area"]
@@ -58,6 +67,22 @@ ReferenceView = Literal["gap", "values"]
 DemandGroupSelector = str | int | list[str | int] | tuple[str | int, ...] | None
 
 REFERENCE_DIMENSIONS = {"mode", "activity", "distance_bin", "time_bin"}
+
+
+def _mask_zone_outliers(values, *, transport_zones, zone_column, metric, groups):
+    """Apply the map's IQR filter over the full zone domain for each facet."""
+    zones = pl.DataFrame(transport_zones.get().drop("geometry", axis=1, errors="ignore"))
+    zones = zones.select(pl.col("transport_zone_id").cast(pl.String).alias(zone_column))
+    values = values.with_columns(pl.col(zone_column).cast(pl.String))
+    values = (values.select(groups).unique().join(zones, how="cross")
+              .join(values, on=groups + [zone_column], how="left")
+              .with_columns(pl.col(metric).fill_null(0.0)))
+    q1 = pl.col(metric).quantile(0.25, interpolation="linear").over(groups)
+    q3 = pl.col(metric).quantile(0.75, interpolation="linear").over(groups)
+    return values.with_columns(
+        pl.when(pl.col(metric).is_between(q1 - 1.5 * (q3 - q1), q3 + 1.5 * (q3 - q1)))
+        .then(pl.col(metric)).otherwise(None).alias(metric)
+    )
 
 
 @dataclass(frozen=True)
@@ -70,6 +95,7 @@ class MetricSpec:
 
 
 METRIC_SPECS: dict[MetricName, MetricSpec] = {
+    "mean_utility": MetricSpec(quantity="mean_utility", quantity_column="utility", indicator=None),
     "trip_count": MetricSpec(
         quantity="trip_count",
         quantity_column=None,
@@ -113,7 +139,7 @@ class GroupDayTripsResultMetrics:
             {"scenario": context.scenario, "sensitivity_case": context.sensitivity_case_id,
              "day_type": context.day_type, "step": step, "replication": context.replication}
             for context in self.results.run_contexts
-            if coordinator is None or context.run.coordinated_run_asset is coordinator
+            if coordinator is None or context.run.pooled_run is coordinator
             for step in self.results.selected_iterations(iterations)
         ]
         return pl.DataFrame(rows).with_columns(
@@ -215,8 +241,50 @@ class GroupDayTripsResultMetrics:
         min_share: float | None = None,
         max_line_width: float = 8.0,
         min_line_width: float = 0.1,
-    ) -> Metric | PlotRequest:
+        replication_pairs: list[tuple[int, int]] | None = None,
+        relative_delta: bool = False,
+    ) -> Metric | RenderedRequest:
         """Declare a metric table or plot for later execution."""
+        if type(relative_delta) is not bool:
+            raise TypeError("relative_delta must be a boolean.")
+        if relative_delta and reference_view != "gap":
+            raise ValueError("relative_delta requires reference_view='gap'.")
+        if relative_delta and name == "trip_count" and normalize_by == "metric_total":
+            raise ValueError("relative_delta is not available for modal share.")
+        if isinstance(reference, tuple) and len(reference) == 3 and reference[0] == "scenario":
+            reference = ("model", self.results, reference[1], reference[2])
+        if ((relative_delta or (by_zone is not None and reference_view == "gap"))
+                and isinstance(reference, tuple) and len(reference) == 2 and reference[0] == "scenario"):
+            reference = ("model", self.results, reference[1], None)
+        if isinstance(reference, tuple) and len(reference) == 4 and reference[0] == "model":
+            from .model_comparison import model_comparison
+            return model_comparison(
+                self, name, reference=reference, replication_pairs=replication_pairs,
+                relative_delta=relative_delta, by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
+                normalize_scope=normalize_scope, reference_view=reference_view,
+                inner_zone_residents_only=inner_zone_residents_only, steps=steps,
+                home_zone_ids=home_zone_ids, csp=csp, modes=modes, output=output,
+                show_sensitivity=show_sensitivity, per_replication=per_replication,
+                scenarios=scenarios, width=width, height=height, labels=labels,
+                n_largest=n_largest, min_value=min_value, min_share=min_share,
+                max_line_width=max_line_width, min_line_width=min_line_width,
+            )
+        if replication_pairs is not None:
+            raise ValueError("replication_pairs requires a model reference.")
+        if relative_delta:
+            raise ValueError("relative_delta requires a scenario or model reference.")
+        if name == "mean_utility":
+            from .mean_utility import mean_utility
+            return mean_utility(
+                self, by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
+                normalize_scope=normalize_scope, reference=reference, reference_view=reference_view,
+                inner_zone_residents_only=inner_zone_residents_only, steps=steps,
+                home_zone_ids=home_zone_ids, csp=csp, modes=modes, output=output,
+                show_sensitivity=show_sensitivity, per_replication=per_replication,
+                scenarios=scenarios, width=width, height=height, labels=labels,
+                n_largest=n_largest, min_value=min_value, min_share=min_share,
+                max_line_width=max_line_width, min_line_width=min_line_width,
+            )
         validate_output(output)
         if per_replication and (reference is not None or output != "table"):
             raise ValueError("Per-replication metrics currently require a table without a reference.")
@@ -459,7 +527,7 @@ class GroupDayTripsResultMetrics:
                 metric.compute_lane = compute_lane
                 metric.finish_lanes = finish_lanes
             if output == "plot":
-                return PlotRequest(metric, lambda values: self._plot_metric_table(
+                return RenderedRequest(metric, lambda values: self._plot_metric_table(
                     values,
                     name=name,
                     by_zone=by_zone,
@@ -754,19 +822,23 @@ class GroupDayTripsResultMetrics:
                 f"or time_bin. Received by_variable={by_variable!r}."
             )
 
-    def trip_count(self, **kwargs) -> Metric | PlotRequest:
+    def mean_utility(self, **kwargs) -> Metric | RenderedRequest:
+        """Return mean plan utility across the represented population."""
+        return self.metric("mean_utility", **kwargs)
+
+    def trip_count(self, **kwargs) -> Metric | RenderedRequest:
         """Return trip counts, optionally split and normalized."""
         return self.metric("trip_count", **kwargs)
 
-    def travel_distance(self, **kwargs) -> Metric | PlotRequest:
+    def travel_distance(self, **kwargs) -> Metric | RenderedRequest:
         """Return travelled distance, optionally split and normalized."""
         return self.metric("travel_distance", **kwargs)
 
-    def travel_time(self, **kwargs) -> Metric | PlotRequest:
+    def travel_time(self, **kwargs) -> Metric | RenderedRequest:
         """Return travelled time, optionally split and normalized."""
         return self.metric("travel_time", **kwargs)
 
-    def cost(self, **kwargs) -> Metric | PlotRequest:
+    def cost(self, **kwargs) -> Metric | RenderedRequest:
         """Return travelled cost, optionally split and normalized."""
         return self.metric("cost", **kwargs)
 
@@ -778,7 +850,7 @@ class GroupDayTripsResultMetrics:
         """Declare a transient OD-by-mode travel-cost table."""
         return self._table("costs", iterations=steps)
 
-    def ghg_emissions(self, **kwargs) -> Metric | PlotRequest:
+    def ghg_emissions(self, **kwargs) -> Metric | RenderedRequest:
         """Return greenhouse gas emissions, optionally split and normalized."""
         return self.metric("ghg_emissions", **kwargs)
 
@@ -787,13 +859,18 @@ class GroupDayTripsResultMetrics:
         *,
         reference: MetricReference = None,
         steps: IterationSelector = "last",
-    ) -> Metric:
+        output: MetricOutput = "table",
+        show_sensitivity: bool = False,
+        width: int = 820,
+        height: int = 480,
+    ) -> Metric | RenderedRequest:
         """Declare immobility by country and socio-professional category."""
+        validate_output(output)
         reference_kind = self._reference_kind(reference)
         if reference_kind == "scenario":
             raise ValueError("Scenario references are not available for immobility yet.")
-        if reference_kind == "external" and not self.results.uses_last_iteration(steps):
-            raise ValueError("External references are only available for steps='last' for now.")
+        if output == "plot" and self.results.has_multiple_iterations(steps):
+            raise ValueError('Immobility plots require one selected step.')
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
         demand_groups = self._tables_by_step("demand_groups", iterations=steps)
         survey_immobility = (
@@ -851,19 +928,109 @@ class GroupDayTripsResultMetrics:
 
         metric.compute_lane = compute_lane
         metric.finish_lanes = finish_lanes
+        if output == "plot":
+            if reference_kind == "external":
+                return RenderedRequest(metric, lambda values: self._render_scoped_plot(
+                    values, show_sensitivity,
+                    lambda scoped, titles: plot_reference_metric_by_dimension(
+                        scoped, dimension="csp", metric="n_persons_imm", title="Immobility",
+                        scenario_titles=titles, width=width, height=height,
+                    ),
+                ))
+            return RenderedRequest(metric, lambda values: self._render_scoped_plot(
+                values, show_sensitivity,
+                lambda scoped, titles: plot_metric_by_dimension(
+                    scoped, dimension="csp", metric="n_persons_imm", yaxis_title="Immobile persons",
+                    title="Immobility", scenario_titles=titles, width=width, height=height,
+                ),
+            ))
         return metric
+
+    def modal_share_evolution(self, **options):
+        """Declare mode shares or changes over selected steps."""
+        return modal_share_evolution(self, **options)
+
+    def zone_map(self, **options):
+        """Declare one map per selected scenario and step."""
+        from .zone_map import zone_map
+        return zone_map(self, **options)
+
+    def od_flows(self, **options):
+        """Declare represented origin–destination flows."""
+        from .od_flows import od_flows
+        return od_flows(self, **options)
+
+    def demand_group_metric(self, **options):
+        """Declare a weighted metric by residential demand group."""
+        from .demand_group_metric import demand_group_metric
+        return demand_group_metric(self.results, **options)
+
+    def travel_indicators(self, **options):
+        """Declare combined model-versus-survey travel indicators."""
+        from .travel_indicators import travel_indicators
+        return travel_indicators(self.results, **options)
+
+    def modal_share_delta_animation(self, **options):
+        """Declare animated maps of per-step mode changes."""
+        return modal_share_delta_animation(self, **options)
+
+    def travel_cost_comparison(self, ref_costs, **options):
+        """Declare a comparison with observed travel costs."""
+        return travel_cost_comparison(self.results, ref_costs, **options)
+
+    def car_traffic(self, **options):
+        """Declare congestion geometry for selected steps."""
+        return network_output(self.results, "car_traffic", **options)
+
+    def routing(self, **options):
+        """Declare route geometry for the configured scenarios."""
+        return network_output(self.results, "routing", **options)
+
+    def public_transport_network(self, **options):
+        """Declare public-transport network geometry."""
+        return network_output(self.results, "public_transport_network", **options)
+
+    def calibration_loss(self, **options):
+        """Declare a calibration loss diagnostic."""
+        return diagnostic(self.results, "calibration_loss", **options)
+
+    def trip_pattern_entropy(self, **options):
+        """Declare a trip-pattern entropy diagnostic."""
+        return diagnostic(self.results, "trip_pattern_entropy", **options)
+
+    def trip_count_distribution(self, **options):
+        """Declare a trip-count distribution diagnostic."""
+        return diagnostic(self.results, "trip_count_distribution", **options)
+
+    def transition_waterfall(self, **options):
+        """Declare a transition waterfall for the configured runs."""
+        return transition_waterfall(self.results, **options)
 
     def trip_count_by_demand_group(
         self,
         *,
         steps: IterationSelector = "last",
-    ) -> Metric:
+        inner_zone_residents_only: bool = False,
+        output: MetricOutput = "table",
+        mask_outliers: bool = False,
+        show_sensitivity: bool = False,
+        width: int = 760,
+        height: int = 460,
+        labels: bool = True,
+    ) -> Metric | RenderedRequest:
         """Declare trip count and trips per person by demand group."""
+        validate_output(output)
+        if output == "plot" and self.results.has_multiple_iterations(steps):
+            raise ValueError("Demand-group maps require one selected step.")
+        if type(mask_outliers) is not bool or type(inner_zone_residents_only) is not bool:
+            raise TypeError("mask_outliers and inner_zone_residents_only must be booleans.")
+        inner_transport_zones = self.results.transport_zones if inner_zone_residents_only else None
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
         demand_groups = self._tables_by_step("demand_groups", iterations=steps)
         calculation = TripCountByDemandGroup(
             plan_steps=plan_steps,
             demand_groups=demand_groups,
+            inner_transport_zones=inner_transport_zones,
         )
 
         def compute_iteration(iteration: int) -> pl.DataFrame:
@@ -876,6 +1043,7 @@ class GroupDayTripsResultMetrics:
                     "demand_groups",
                     iterations="last" if self.results.uses_last_iteration(steps) else iteration,
                 ),
+                inner_transport_zones=inner_transport_zones,
             )
             return iteration_calculation.get()
 
@@ -883,7 +1051,7 @@ class GroupDayTripsResultMetrics:
             name="trip_count_by_demand_group",
             dependencies=[calculation],
             planned_outputs=self._planned_outputs(plan_steps + demand_groups),
-            query={"iterations": steps},
+            query={"iterations": steps, "inner_zone_residents_only": inner_zone_residents_only},
             compute=calculation.get,
             compute_iteration=compute_iteration,
         )
@@ -900,6 +1068,26 @@ class GroupDayTripsResultMetrics:
         metric.finish_lanes = lambda parts: calculation.combine_replications(
             pl.concat([part.values for part in parts])
         )
+        if output == "plot":
+            def render(values):
+                zones = values.group_by(["scenario", "sensitivity_case", "day_type", "step", "home_zone_id"]).agg(
+                    pl.col("n_trips").sum(), pl.col("n_persons").sum(),
+                ).with_columns(
+                    (pl.col("n_trips") / pl.col("n_persons").clip(1e-12)).alias("n_trips_per_person")
+                )
+                if mask_outliers:
+                    zones = _mask_zone_outliers(
+                        zones, transport_zones=self.results.transport_zones, zone_column="home_zone_id",
+                        metric="n_trips_per_person", groups=["scenario", "sensitivity_case", "day_type", "step"],
+                    )
+                return self._render_scoped_plot(
+                    zones, show_sensitivity,
+                    lambda scoped, titles: plot_metric_by_zone(
+                        self._maps(), scoped, metric="n_trips_per_person", zone_column="home_zone_id",
+                        title="Trips per person", scenario_titles=titles, width=width, height=height, labels=labels,
+                    ),
+                )
+            return RenderedRequest(metric, render)
         return metric
 
     def activity_duration_distribution(
@@ -908,26 +1096,35 @@ class GroupDayTripsResultMetrics:
         reference: MetricReference = None,
         steps: IterationSelector = "last",
         bin_width_minutes: int = 15,
+        inner_zone_residents_only: bool = False,
         output: MetricOutput = "table",
         show_sensitivity: bool = False,
         width: int = 900,
         height: int = 520,
-    ) -> Metric | PlotRequest:
+        destination: str | Path | None = None,
+        overwrite: bool = False,
+    ) -> Metric | RenderedRequest:
         """Declare activity duration distributions as a table or plot."""
         validate_output(output)
+        if destination is not None and (output != "plot" or not isinstance(destination, (str, Path))):
+            raise ValueError("destination requires a plot and must be a path.")
+        if type(overwrite) is not bool:
+            raise TypeError("overwrite must be a boolean.")
         reference_kind = self._reference_kind(reference)
         if reference_kind == "scenario":
             raise ValueError("Scenario references are not available for activity duration distributions yet.")
-        if reference_kind == "external" and not self.results.uses_last_iteration(steps):
-            raise ValueError("External references are only available for steps='last' for now.")
         if output == "plot" and self.results.has_multiple_iterations(steps):
             raise ValueError(
                 'output="plot" currently supports only one step. '
                 'Use steps="last" or one step number, or use output="table".'
             )
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
+        demand_groups = self._tables_by_step("demand_groups", iterations=steps) if inner_zone_residents_only else []
+        inner_transport_zones = self.results.transport_zones if inner_zone_residents_only else None
         calculation = ActivityDurationDistribution(
             plan_steps=plan_steps,
+            demand_groups=demand_groups,
+            inner_transport_zones=inner_transport_zones,
             reference_plan_steps=self.results.survey_reference_plan_steps if reference_kind == "external" else None,
             scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
             day_type=self.results.day_type,
@@ -942,6 +1139,10 @@ class GroupDayTripsResultMetrics:
                     "plan_steps",
                     iterations="last" if self.results.uses_last_iteration(steps) else iteration,
                 ),
+                demand_groups=self._tables_by_step(
+                    "demand_groups", iterations="last" if self.results.uses_last_iteration(steps) else iteration,
+                ) if inner_zone_residents_only else [],
+                inner_transport_zones=inner_transport_zones,
                 reference_plan_steps=(
                     self.results.survey_reference_plan_steps
                     if reference_kind == "external"
@@ -958,11 +1159,12 @@ class GroupDayTripsResultMetrics:
         metric = self._metric_asset(
             name="activity_duration_distribution",
             dependencies=[calculation],
-            planned_outputs=self._planned_outputs(plan_steps),
+            planned_outputs=self._planned_outputs(plan_steps + demand_groups),
             query={
                 "reference": reference,
                 "iterations": steps,
                 "bin_width_minutes": bin_width_minutes,
+                "inner_zone_residents_only": inner_zone_residents_only,
             },
             compute=calculation.get,
             compute_iteration=compute_iteration,
@@ -971,7 +1173,7 @@ class GroupDayTripsResultMetrics:
         def compute_lane(iteration):
             coordinator = get_current_asset_resolver().result_coordinator
             contexts = [context for context in self.results.run_contexts
-                        if context.run.coordinated_run_asset is coordinator]
+                        if context.run.pooled_run is coordinator]
             selected_step = "last" if self.results.uses_last_iteration(steps) else iteration
             lane_calculation = ActivityDurationDistribution(
                 plan_steps=[], reference_plan_steps=calculation.reference_plan_steps,
@@ -979,9 +1181,11 @@ class GroupDayTripsResultMetrics:
                 day_type=self.results.day_type, iterations=[iteration],
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
                 bin_width_minutes=bin_width_minutes,
+                inner_transport_zones=inner_transport_zones,
             )
             values = lane_calculation.iteration_by_replication(
-                iteration, self._table("plan_steps", iterations=selected_step)
+                iteration, self._table("plan_steps", iterations=selected_step),
+                self._table("demand_groups", iterations=selected_step) if inner_zone_residents_only else None,
             )
             return MetricLaneResult(values)
 
@@ -990,12 +1194,18 @@ class GroupDayTripsResultMetrics:
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
         if output == "plot":
-            return PlotRequest(metric, lambda values: self._render_scoped_plot(
-                values, show_sensitivity,
-                lambda scoped, titles: plot_activity_duration_distribution(
-                    scoped, scenario_titles=titles, width=width, height=height,
-                ),
-            ))
+            def render(values):
+                figure = self._render_scoped_plot(
+                    values, show_sensitivity,
+                    lambda scoped, titles: plot_activity_duration_distribution(
+                        scoped, scenario_titles=titles, width=width, height=height,
+                    ),
+                )
+                if destination is None:
+                    return figure
+                return ArtifactExport(Path(destination), lambda path: figure.write_image(path), overwrite=overwrite)
+            return RenderedRequest(metric, render, result_type="plot" if destination is None else "artifact",
+                                   explain_metadata={"exports": [] if destination is None else [str(destination)]})
         return metric
 
     def activity_time_series(
@@ -1004,18 +1214,26 @@ class GroupDayTripsResultMetrics:
         reference: MetricReference = None,
         steps: IterationSelector = "last",
         interval_minutes: int = 15,
+        inner_zone_residents_only: bool = False,
         output: MetricOutput = "table",
+        plot_mode: str = "stacked",
         show_sensitivity: bool = False,
         width: int = 980,
         height: int = 560,
-    ) -> Metric | PlotRequest:
+        destination: str | Path | None = None,
+        overwrite: bool = False,
+    ) -> Metric | RenderedRequest:
         """Declare average activity occupancy as a table or plot."""
         validate_output(output)
+        if destination is not None and (output != "plot" or not isinstance(destination, (str, Path))):
+            raise ValueError("destination requires a plot and must be a path.")
+        if type(overwrite) is not bool:
+            raise TypeError("overwrite must be a boolean.")
+        if plot_mode not in {"stacked", "activity_panels"}:
+            raise ValueError("plot_mode must be 'stacked' or 'activity_panels'.")
         reference_kind = self._reference_kind(reference)
         if reference_kind == "scenario":
             raise ValueError("Scenario references are not available for activity time series yet.")
-        if reference_kind == "external" and not self.results.uses_last_iteration(steps):
-            raise ValueError("External references are only available for steps='last' for now.")
         if output == "plot" and self.results.has_multiple_iterations(steps):
             raise ValueError(
                 'output="plot" currently supports only one step. '
@@ -1023,9 +1241,11 @@ class GroupDayTripsResultMetrics:
             )
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
         demand_groups = self._tables_by_step("demand_groups", iterations=steps)
+        inner_transport_zones = self.results.transport_zones if inner_zone_residents_only else None
         calculation = ActivityTimeSeries(
             plan_steps=plan_steps,
             demand_groups=demand_groups,
+            inner_transport_zones=inner_transport_zones,
             reference_plan_steps=self.results.survey_reference_plan_steps if reference_kind == "external" else None,
             scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
             day_type=self.results.day_type,
@@ -1044,6 +1264,7 @@ class GroupDayTripsResultMetrics:
                     "demand_groups",
                     iterations="last" if self.results.uses_last_iteration(steps) else iteration,
                 ),
+                inner_transport_zones=inner_transport_zones,
                 reference_plan_steps=(
                     self.results.survey_reference_plan_steps
                     if reference_kind == "external"
@@ -1065,6 +1286,7 @@ class GroupDayTripsResultMetrics:
                 "reference": reference,
                 "iterations": steps,
                 "interval_minutes": interval_minutes,
+                "inner_zone_residents_only": inner_zone_residents_only,
             },
             compute=calculation.get,
             compute_iteration=compute_iteration,
@@ -1073,7 +1295,7 @@ class GroupDayTripsResultMetrics:
         def compute_lane(iteration):
             coordinator = get_current_asset_resolver().result_coordinator
             contexts = [context for context in self.results.run_contexts
-                        if context.run.coordinated_run_asset is coordinator]
+                        if context.run.pooled_run is coordinator]
             selected_step = "last" if self.results.uses_last_iteration(steps) else iteration
             lane_calculation = ActivityTimeSeries(
                 plan_steps=[], demand_groups=[], reference_plan_steps=calculation.reference_plan_steps,
@@ -1081,6 +1303,7 @@ class GroupDayTripsResultMetrics:
                 day_type=self.results.day_type, iterations=[iteration],
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
                 interval_minutes=interval_minutes,
+                inner_transport_zones=inner_transport_zones,
             )
             values = lane_calculation.series_by_replication(
                 iteration=iteration,
@@ -1094,12 +1317,18 @@ class GroupDayTripsResultMetrics:
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
         if output == "plot":
-            return PlotRequest(metric, lambda values: self._render_scoped_plot(
-                values, show_sensitivity,
-                lambda scoped, titles: plot_activity_time_series(
-                    scoped, scenario_titles=titles, width=width, height=height,
-                ),
-            ))
+            def render(values):
+                figure = self._render_scoped_plot(
+                    values, show_sensitivity,
+                    lambda scoped, titles: plot_activity_time_series(
+                        scoped, scenario_titles=titles, width=width, height=height, plot_mode=plot_mode,
+                    ),
+                )
+                if destination is None:
+                    return figure
+                return ArtifactExport(Path(destination), lambda path: figure.write_image(path), overwrite=overwrite)
+            return RenderedRequest(metric, render, result_type="plot" if destination is None else "artifact",
+                                   explain_metadata={"exports": [] if destination is None else [str(destination)]})
         return metric
 
     def opportunity_occupation(
@@ -1107,6 +1336,7 @@ class GroupDayTripsResultMetrics:
         *,
         activity: str | None = None,
         inner_zone_residents_only: bool = True,
+        mask_outliers: bool = False,
         steps: IterationSelector = "last",
         output: MetricOutput = "table",
         show_sensitivity: bool = False,
@@ -1114,11 +1344,14 @@ class GroupDayTripsResultMetrics:
         width: int = 760,
         height: int = 460,
         labels: bool = True,
-    ) -> Metric | PlotRequest:
+    ) -> Metric | RenderedRequest:
         """Declare opportunity occupation as a table or plot."""
         validate_output(output)
+        if type(mask_outliers) is not bool:
+            raise TypeError("mask_outliers must be a boolean.")
         opportunities = self._table("opportunities")
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
+        demand_groups = self._tables_by_step("demand_groups", iterations=steps) if inner_zone_residents_only else []
 
         def compute() -> pl.DataFrame:
             values = self._opportunity_occupation(
@@ -1142,13 +1375,14 @@ class GroupDayTripsResultMetrics:
 
         metric = self._metric_asset(
             name="opportunity_occupation",
-            dependencies=[opportunities, *plan_steps, self.results.transport_zones],
-            planned_outputs=self._planned_outputs([opportunities, *plan_steps]),
+            dependencies=[opportunities, *plan_steps, *demand_groups, self.results.transport_zones],
+            planned_outputs=self._planned_outputs([opportunities, *plan_steps, *demand_groups]),
             query={
                 "activity": activity,
                 "inner_zone_residents_only": inner_zone_residents_only,
                 "iterations": steps,
                 "scenarios": scenarios,
+                "resident_scope_version": 2,
             },
             compute=compute,
             compute_iteration=compute_iteration,
@@ -1159,6 +1393,8 @@ class GroupDayTripsResultMetrics:
             values = self._opportunity_occupation_by_replication(
                 opportunities=self._table("opportunities").get(),
                 plan_steps=self._table("plan_steps", iterations=selected_step).get(),
+                demand_groups=(self._table("demand_groups", iterations=selected_step).get()
+                               if inner_zone_residents_only else None),
                 iteration=iteration, inner_zone_residents_only=inner_zone_residents_only,
             )
             return MetricLaneResult(values)
@@ -1171,9 +1407,17 @@ class GroupDayTripsResultMetrics:
         metric.compute_lane = compute_lane
         metric.finish_lanes = finish_lanes
         if output == "plot":
+            def plotted(values):
+                if not mask_outliers:
+                    return values
+                return _mask_zone_outliers(
+                    values, transport_zones=self.results.transport_zones, zone_column="transport_zone_id",
+                    metric="opportunity_occupation",
+                    groups=["scenario", "sensitivity_case", "day_type", "step", "activity"],
+                )
             if activity is not None:
-                return PlotRequest(metric, lambda values: self._render_scoped_plot(
-                    values, show_sensitivity,
+                return RenderedRequest(metric, lambda values: self._render_scoped_plot(
+                    plotted(values), show_sensitivity,
                     lambda scoped, titles: plot_metric_by_zone(
                         self._maps(),
                         scoped,
@@ -1186,8 +1430,8 @@ class GroupDayTripsResultMetrics:
                         labels=labels,
                     ),
                 ))
-            return PlotRequest(metric, lambda values: self._render_scoped_plot(
-                values, show_sensitivity,
+            return RenderedRequest(metric, lambda values: self._render_scoped_plot(
+                plotted(values), show_sensitivity,
                 lambda scoped, titles: plot_metric_grid_by_zone(
                     self._maps(),
                     scoped,
@@ -1484,6 +1728,9 @@ class GroupDayTripsResultMetrics:
                     self._opportunity_occupation_iteration(
                         opportunities=opportunities,
                         plan_steps=plan_steps_asset.get(),
+                        demand_groups=(self._table(
+                            "demand_groups", iterations="last" if self.results.uses_last_iteration(iterations) else iteration,
+                        ).get() if inner_zone_residents_only else None),
                         iteration=iteration,
                         inner_zone_residents_only=inner_zone_residents_only,
                     )
@@ -1497,23 +1744,27 @@ class GroupDayTripsResultMetrics:
         *,
         opportunities: pl.LazyFrame,
         plan_steps: pl.LazyFrame,
+        demand_groups: pl.LazyFrame | None,
         iteration: int,
         inner_zone_residents_only: bool,
     ) -> pl.DataFrame:
         """Aggregate one iteration before loading another run state."""
         return self._combine_opportunity_replications(
             self._opportunity_occupation_by_replication(
-                opportunities=opportunities, plan_steps=plan_steps,
+                opportunities=opportunities, plan_steps=plan_steps, demand_groups=demand_groups,
                 iteration=iteration, inner_zone_residents_only=inner_zone_residents_only,
             )
         )
 
     def _opportunity_occupation_by_replication(
-        self, *, opportunities: pl.LazyFrame, plan_steps: pl.LazyFrame,
+        self, *, opportunities: pl.LazyFrame, plan_steps: pl.LazyFrame, demand_groups: pl.LazyFrame | None,
         iteration: int, inner_zone_residents_only: bool,
     ) -> pl.DataFrame:
         """Keep occupied duration and capacity for each seed and destination."""
         if inner_zone_residents_only:
+            plan_steps = add_demand_group_columns(plan_steps, demand_groups, ["home_zone_id"])
+            if "home_zone_id" not in plan_steps.collect_schema().names():
+                raise ValueError("Opportunity occupation needs home zones in plan steps or demand groups.")
             plan_steps = filter_plan_steps_to_inner_zone_residents(
                 plan_steps,
                 self.results.transport_zones,

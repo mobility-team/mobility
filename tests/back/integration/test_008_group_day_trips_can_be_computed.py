@@ -8,7 +8,6 @@ from mobility.trips.group_day_trips import (
     GroupDayTripsDestinationSequenceParameters,
     GroupDayTripsModeSequenceParameters,
     GroupDayTripsParameters,
-    GroupDayTripsPeriodParameters,
     GroupDayTripsRunParameters,
     PopulationGroupDayTrips,
 )
@@ -71,7 +70,6 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
                 n_steps=1,
                 n_steps_per_cost_update=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             destination_sequences=GroupDayTripsDestinationSequenceParameters(
                 dest_prob_cutoff=0.9,
                 cost_uncertainty_sd=1.0,

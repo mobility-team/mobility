@@ -7,7 +7,7 @@ import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
-from mobility.trips.group_day_trips.core.coordinated_run_result import SimulationRequirements
+from mobility.trips.group_day_trips.core.pooled_run_result import SimulationRequirements
 
 from .assets.metric import Metric, MetricLaneResult
 from .assets.scoped_tables import ScopedRunTable, release_scoped_run_tables
@@ -31,7 +31,7 @@ class SimulationRunner:
         """Check every member of the cohort, even for filtered results."""
         checked = set()
         for run in runs:
-            coordinator = getattr(run, "coordinated_run_asset", None)
+            coordinator = getattr(run, "pooled_run", None)
             members = getattr(coordinator, "runs", {}).values() if coordinator else [run]
             for member in members:
                 if id(member) in checked:
@@ -56,7 +56,7 @@ class SimulationRunner:
             seen.add(key)
             if isinstance(request, Metric):
                 for dependency in request.inputs["dependencies"]:
-                    if isinstance(dependency, Metric) and dependency.results is request.results:
+                    if isinstance(dependency, Metric):
                         add(dependency)
             ordered.append(request)
 
@@ -69,7 +69,9 @@ class SimulationRunner:
         """Find result inputs when the remaining dependencies are independent files."""
         inputs = []
         for asset in metric.inputs["dependencies"]:
-            if isinstance(asset, (Metric, ScopedRunTable)) and asset.results is metric.results:
+            if isinstance(asset, Metric) or (
+                isinstance(asset, ScopedRunTable) and asset.results in (None, metric.results)
+            ):
                 inputs.append(asset)
             elif not isinstance(asset, FileAsset) or any(
                 isinstance(node, Metric) or not isinstance(node, FileAsset)
@@ -104,6 +106,8 @@ class SimulationRunner:
     @staticmethod
     def _uses_initial_state_only(request) -> bool:
         """Whether a request is known to need no behavior simulation."""
+        if isinstance(request, Metric) and not request.requires_simulation:
+            return True
         if isinstance(request, Metric) and request.compute_iteration is None:
             inputs = SimulationRunner._declared_result_inputs(request)
             return inputs is not None and all(
@@ -115,7 +119,7 @@ class SimulationRunner:
             isinstance(request, ScopedRunTable)
             and request.table_name in {"demand_groups", "opportunities"}
             and all(
-                hasattr(getattr(context.run, "coordinated_run_asset", None), "_advance_cohort_step")
+                hasattr(getattr(context.run, "pooled_run", None), "_advance_pooled_run_step")
                 for context in request.run_contexts
             )
         )
@@ -212,7 +216,7 @@ class SimulationRunner:
 
     def execute_final_state(self, run):
         """Run the complete cohort while retaining the requested final state."""
-        coordinator = run.coordinated_run_asset
+        coordinator = run.pooled_run
         self.validate_external_inputs([run])
         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
         self.resolver.release_in_memory_asset(coordinator)
@@ -221,12 +225,13 @@ class SimulationRunner:
         result = coordinator.get(requirements=requirements)
         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
         self.resolver.release_in_memory_asset(coordinator)
-        return result.final_states_by_run_key[run.coordinated_run_key]
+        return result.final_states_by_run_key[run.pooled_run_key]
 
     def execute(self) -> dict[tuple, pl.DataFrame | pl.LazyFrame | ResultTable]:
         """Cache-check result assets, run shared iteration work, and return values."""
         self.validate_external_inputs(
-            context.run for request in self.requests for context in request.results.run_contexts
+            context.run for request in self.requests
+            for context in (request.run_contexts if isinstance(request, ScopedRunTable) else request.results.run_contexts)
         )
         values_by_request: dict[tuple, pl.DataFrame | pl.LazyFrame | ResultTable] = {}
         pending = []
@@ -236,8 +241,7 @@ class SimulationRunner:
         for request in self.requests:
             metric_dependencies = (
                 isinstance(request, Metric)
-                and any(isinstance(asset, Metric) and asset.results is request.results
-                        for asset in request.inputs["dependencies"])
+                and any(isinstance(asset, Metric) for asset in request.inputs["dependencies"])
             )
             if metric_dependencies:
                 # Preparing this graph now could execute a requested upstream
@@ -260,7 +264,7 @@ class SimulationRunner:
         remaining = []
         for request in pending:
             if (isinstance(request, Metric) and request.compute_iteration is None
-                    and self._capturable_tables(request) == ()):
+                    and (not request.requires_simulation or self._capturable_tables(request) == ())):
                 values_by_request[asset_graph_key(request)] = self.resolver.get(request)
             else:
                 remaining.append(request)
@@ -381,15 +385,19 @@ class SimulationRunner:
                 )
             ]
             if live_requests:
-                contexts = live_requests[0].results.run_contexts
+                contexts = [
+                    context
+                    for request in live_requests
+                    for context in (request.run_contexts if isinstance(request, ScopedRunTable) else request.results.run_contexts)
+                ]
                 coordinators = []
                 for context in contexts:
-                    coordinator = getattr(context.run, "coordinated_run_asset", None)
+                    coordinator = getattr(context.run, "pooled_run", None)
                     if not any(coordinator is item for item in coordinators):
                         coordinators.append(coordinator)
                 if coordinators and all(
                     coordinator is not None
-                    and hasattr(coordinator, "_advance_cohort_step")
+                    and hasattr(coordinator, "_advance_pooled_run_step")
                     and all(
                         1 <= iteration <= coordinator.parameters.run.n_steps
                         for request in [*live_requests, *table_dependencies.values()]
@@ -409,6 +417,12 @@ class SimulationRunner:
                             self.resolver.lane_scoped_tables = []
                             try:
                                 for request in live_requests:
+                                    request_contexts = (
+                                        request.run_contexts if isinstance(request, ScopedRunTable)
+                                        else request.results.run_contexts
+                                    )
+                                    if not any(context.run.pooled_run is coordinator for context in request_contexts):
+                                        continue
                                     if asset_graph_key(request) in table_backed_metrics:
                                         continue
                                     if iteration not in request.selected_iterations:
@@ -427,6 +441,8 @@ class SimulationRunner:
                                             raise TypeError("A replication result must contain metric partials.")
                                         lane_values[request_key][iteration].append(value)
                                 for key, dependency in table_dependencies.items():
+                                    if not any(context.run.pooled_run is coordinator for context in dependency.run_contexts):
+                                        continue
                                     if iteration in dependency.selected_iterations:
                                         # A requested table with the same identity already
                                         # owns this fragment for the caller.
@@ -451,7 +467,12 @@ class SimulationRunner:
                         requirements = self._simulation_requirements(
                             coordinator, required_iterations=required_iterations,
                         )
-                        coordinator.get(step_consumer=consume_lane_step, requirements=requirements)
+                        completed_result = coordinator.get(step_consumer=consume_lane_step, requirements=requirements)
+                        completed_step = getattr(completed_result, "current_iteration", None)
+                        if completed_step is not None:
+                            if not hasattr(self.resolver, "completed_pooled_steps"):
+                                self.resolver.completed_pooled_steps = {}
+                            self.resolver.completed_pooled_steps[id(coordinator)] = int(completed_step)
                         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
                         self.resolver.release_in_memory_asset(coordinator)
                     for request in live_requests:

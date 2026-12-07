@@ -21,7 +21,6 @@ from ..evaluation.population_weighted_plan_steps import (
     PopulationWeightedSurveyReferenceSteps,
 )
 from ..evaluation.calibration_plan_steps import (
-    ObservedCalibrationPlanSteps,
     PopulationWeightedCalibrationPlanSteps,
 )
 from ..evaluation.iteration_metrics import IterationMetricsBuilder, IterationMetricsHistory
@@ -29,7 +28,6 @@ from ..evaluation.model_entropy import ModelEntropy
 from ..evaluation.model_loss import ModelLoss
 from ..evaluation.model_trip_count_loss import ModelTripCountLoss
 from ..evaluation.trip_pattern_distribution import (
-    ObservedTripPatternDistribution,
     PopulationWeightedTripPatternDistribution,
 )
 from ..plans import ActivitySequences, DestinationSequences, ModeSequences
@@ -43,12 +41,12 @@ from .progress import (
     get_group_day_trips_progress,
     is_group_day_trips_progress_active,
 )
-from .results import RunResults
 from .run_state import RunState
-from .coordinated_run_result import current_coordinated_result
-from .multi_scenario_run import MultiScenarioRunAsset
+from .pooled_run_result import current_pooled_run_result
+from .pooled_run import PooledRunAsset
 from ..results.simulation_runner import SimulationRunner
-from ..results.results import GroupDayTripsResults
+from ..results.results import ResultRun
+from ..results.assets.scoped_tables import ScopedRunTable
 from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
@@ -140,8 +138,8 @@ class Run:
         enabled: bool = True,
         scenario: str | Scenario,
         replication: int = 0,
-        cohort_identity: object = None,
-        cohort_state_identity: object = None,
+        expanded_scenarios_identity: object = None,
+        shared_search_inputs_hash: object = None,
         timetable_hashes: dict | None = None,
         road_geometry_hashes: dict | None = None,
     ) -> None:
@@ -176,7 +174,7 @@ class Run:
             "is_weekday": is_weekday,
             "enabled": enabled,
             "scenario_member": scenario_context.computational_identity(),
-            "cohort": cohort_identity,
+            "expanded_scenarios_identity": expanded_scenarios_identity,
         }
         run_context_hash = hash_inputs(run_context_inputs)
         self._timetable_hashes = run_context_inputs["timetable_file_hashes"]
@@ -192,7 +190,7 @@ class Run:
             **run_context_inputs,
             "parameters": checkpoint_parameters,
             # Other cohort members can change this run's shared candidates.
-            "cohort_state_identity": cohort_state_identity,
+            "shared_search_inputs_hash": shared_search_inputs_hash,
             # Compact candidate checkpoints use a different set of files.
             "checkpoint_version": 40 if parameters.destination_sequences.sampling_method == "utility" else 35,
         }
@@ -211,7 +209,7 @@ class Run:
 
         self.transport_costs = transport_costs
         self._expected_diagnostics_inputs: ExpectedDiagnosticsInputs | None = None
-        self.coordinated_run_asset = None
+        self.pooled_run = None
         self.coordinated_final_transport_cost_asset = None
 
         project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
@@ -249,7 +247,7 @@ class Run:
             parameters=parameters,
             scenario=scenario_context,
             initial_state=self.initial_iteration_state,
-            cohort_state_identity=cohort_state_identity if cohort_state_identity is not None else cohort_identity,
+            shared_search_inputs_hash=shared_search_inputs_hash if shared_search_inputs_hash is not None else expanded_scenarios_identity,
         )
         if parameters.outputs.checkpoint_each_step:
             for state_asset in self.iteration_state_assets:
@@ -288,13 +286,13 @@ class Run:
     def _execute(self) -> RunState:
         """Run the simulation and return its final state."""
         self._raise_if_disabled()
-        self._ensure_coordinator()
-        direct_request = not getattr(self.coordinated_run_asset, "_is_running", False)
+        self._ensure_pooled_run()
+        direct_request = not getattr(self.pooled_run, "_is_running", False)
         if direct_request:
             day_type = "weekday" if self.is_weekday else "weekend"
             label = (
                 f"GroupDayTrips {day_type} coordinated runs="
-                f"{len(self.coordinated_run_asset.run_keys)}"
+                f"{len(self.pooled_run.run_keys)}"
             )
             with asset_resolution_context() as resolver:
                 if is_group_day_trips_progress_active():
@@ -303,10 +301,10 @@ class Run:
                     label=label, total_iterations=self.parameters.run.n_steps,
                 ):
                     return SimulationRunner(requests=[], resolver=resolver).execute_final_state(self)
-        coordinated = current_coordinated_result(self.coordinated_run_asset)
+        coordinated = current_pooled_run_result(self.pooled_run)
         if coordinated is None:
             raise RuntimeError("No completed simulation step is available to this result.")
-        state = coordinated.final_states_by_run_key.get(self.coordinated_run_key)
+        state = coordinated.final_states_by_run_key.get(self.pooled_run_key)
         if state is None:
             raise RuntimeError("The final simulation state is only available after the last step.")
         return state
@@ -324,24 +322,24 @@ class Run:
         return self.scenario_context.sensitivity_case_id
 
     @property
-    def coordinated_run_key(self) -> int:
+    def pooled_run_key(self) -> int:
         return self.scenario_context.scenario_id
 
     def get(self):
         """Explain how to migrate from the former asset interface."""
         raise RuntimeError(
-            "Run.get() is no longer available. Use run.table('plan_steps') "
-            "for a result table, or run.results() for analysis."
+            "Run.get() is no longer available. Declare outputs on "
+            "PopulationGroupDayTrips and call its get() method."
         )
 
     def parameters_dataframe(self, recursive: bool = True):
         """Describe the parameters used to build this run's final state."""
         return self.final_iteration_state.parameters_dataframe(recursive=recursive)
 
-    def _ensure_coordinator(self) -> None:
+    def _ensure_pooled_run(self) -> None:
         """Give a directly constructed run the same coordinated engine."""
-        if self.coordinated_run_asset is None:
-            self.coordinated_run_asset = MultiScenarioRunAsset({self.coordinated_run_key: self})
+        if self.pooled_run is None:
+            self.pooled_run = PooledRunAsset({self.pooled_run_key: self})
 
     def _build_iteration_state_assets(
         self,
@@ -355,7 +353,7 @@ class Run:
         parameters: GroupDayTripsParameters,
         scenario: Scenario,
         initial_state: Asset,
-        cohort_state_identity: object = None,
+        shared_search_inputs_hash: object = None,
     ) -> list[IterationStateAsset]:
         """Build the content-addressed state asset chain for the run iterations."""
         state_assets: list[IterationStateAsset] = []
@@ -434,7 +432,7 @@ class Run:
                 scenario=scenario,
                 resolved_activity_parameters=resolved_activities,
                 cache_step_events=parameters.outputs.cache_step_events,
-                cohort_state_identity=cohort_state_identity,
+                shared_search_inputs_hash=shared_search_inputs_hash,
             )
             state_assets.append(state_asset)
             previous_state = state_asset
@@ -555,8 +553,8 @@ class Run:
         if self.parameters.outputs.cache_step_events is False:
             return pl.DataFrame(schema=TRANSITION_EVENT_SCHEMA)
 
-        coordinator = getattr(self, "coordinated_run_asset", None)
-        active_result = current_coordinated_result(coordinator)
+        coordinator = getattr(self, "pooled_run", None)
+        active_result = current_pooled_run_result(coordinator)
         completed_steps = (
             active_result.current_iteration if active_result is not None
             else len(self.iteration_state_assets)
@@ -595,33 +593,30 @@ class Run:
         self._raise_if_disabled()
         self._table_asset(table_name, iteration=iteration)  # Validate the request.
         if table_name not in {"opportunities", "demand_groups"}:
-            self._ensure_coordinator()
+            self._ensure_pooled_run()
         if (
-            self.coordinated_run_asset is not None
-            and not getattr(self.coordinated_run_asset, "_is_running", False)
+            self.pooled_run is not None
+            and not getattr(self.pooled_run, "_is_running", False)
             and table_name not in {"opportunities", "demand_groups"}
             and (iteration is None or table_name in {"plans", "plan_steps", "costs", "iteration_metrics"})
         ):
             return self._resolve_run_tables({table_name: iteration})[table_name]
         return self._table_asset(table_name, iteration=iteration).get()
 
-    def _result_scope(self) -> GroupDayTripsResults:
-        """Plan outputs for this existing run without reconstructing members."""
-        return GroupDayTripsResults(
-            run=lambda *args, **kwargs: self,
-            day_type="weekday" if self.is_weekday else "weekend",
-            expanded_scenarios=[self.scenario_context],
-            n_replications=self.replication + 1,
-            replication=self.replication,
+    def _result_context(self) -> ResultRun:
+        """Describe this run for a table request."""
+        return ResultRun(
+            run=self, scenario_context=self.scenario_context,
+            day_type="weekday" if self.is_weekday else "weekend", replication=self.replication,
         )
 
     def _resolve_run_tables(self, tables: dict[str, int | None]) -> dict[str, pl.DataFrame]:
-        """Request this run's tables together while its full cohort advances."""
-        self._ensure_coordinator()
-        results = self._result_scope()
+        """Request this run's tables together while its pooled run advances."""
+        self._ensure_pooled_run()
+        context = self._result_context()
         requests = {
-            name: results.tables._table(
-                name,
+            name: ScopedRunTable(
+                run_contexts=[context], table_name=name,
                 iterations=(
                     "all" if name == "iteration_metrics" and iteration is None
                     else "last" if iteration is None else iteration
@@ -629,12 +624,18 @@ class Run:
             )
             for name, iteration in tables.items()
         }
-        values = results.get_all(**requests)
-        try:
-            return {name: self._unscoped_run_table(name, table) for name, table in values.items()}
-        finally:
-            for table in values.values():
-                table.close()
+        with asset_resolution_context() as resolver:
+            values = {}
+            try:
+                values = SimulationRunner(requests=list(requests.values()), resolver=resolver).execute()
+                return {
+                    name: self._unscoped_run_table(name, values[asset_graph_key(request)])
+                    for name, request in requests.items()
+                }
+            finally:
+                for table in values.values():
+                    table.close()
+                resolver.release_transient_values()
 
     @staticmethod
     def _unscoped_run_table(name, table) -> pl.DataFrame:
@@ -653,52 +654,6 @@ class Run:
         if name not in {"iteration_metrics", "transitions"}:
             added_columns.append("step")
         return result.drop(added_columns, strict=False)
-
-    @staticmethod
-    def _resolve_cohort_run_tables(runs, table_names):
-        """Request final tables for related scenario runs in one execution."""
-        coordinator = runs[0].coordinated_run_asset
-        if coordinator is None or any(run.coordinated_run_asset is not coordinator for run in runs):
-            raise ValueError("Related run tables require one shared scenario cohort.")
-        requests = {}
-        for run in runs:
-            results = run._result_scope()
-            for name in table_names:
-                requests[(run.coordinated_run_key, name)] = results.tables._table(name, iterations="last")
-        with asset_resolution_context() as resolver:
-            values = {}
-            try:
-                values = SimulationRunner(requests=list(requests.values()), resolver=resolver).execute()
-                return {
-                    key: Run._unscoped_run_table(key[1], values[asset_graph_key(request)])
-                    for key, request in requests.items()
-                }
-            finally:
-                for table in values.values():
-                    table.close()
-                resolver.release_transient_values()
-
-    @staticmethod
-    def _resolve_diagnostic_step_tables(runs, table_name: str, iterations: list[int], *, include_final_costs=False):
-        """Stream selected steps for related runs in one cohort execution."""
-        resolver = get_current_asset_resolver()
-        if resolver is None:
-            raise RuntimeError("A diagnostic table batch needs an active resolver.")
-        requests = []
-        cost_requests = []
-        for run in runs:
-            results = run._result_scope()
-            requests.append(results.tables._table(table_name, iterations=iterations))
-            if include_final_costs:
-                cost_requests.append(results.tables.costs())
-        values = SimulationRunner(requests=[*requests, *cost_requests], resolver=resolver).execute()
-        step_tables = {run.coordinated_run_key: values[asset_graph_key(request)]
-                       for run, request in zip(runs, requests)}
-        if not include_final_costs:
-            return step_tables
-        cost_tables = {run.coordinated_run_key: values[asset_graph_key(request)]
-                       for run, request in zip(runs, cost_requests)}
-        return step_tables, cost_tables
 
     def _table_asset(
         self,
@@ -744,13 +699,13 @@ class Run:
                 "Saved iteration tables currently support `plans`, `plan_steps` and `costs`. "
                 f"Received `{table_name}`."
             )
-        self._ensure_coordinator()
+        self._ensure_pooled_run()
         if (
-            getattr(self, "coordinated_run_asset", None) is not None
-            and not getattr(self.coordinated_run_asset, "_is_running", False)
+            getattr(self, "pooled_run", None) is not None
+            and not getattr(self.pooled_run, "_is_running", False)
         ):
             return self.table(table_name, iteration=iteration).lazy()
-        coordinated = current_coordinated_result(self.coordinated_run_asset)
+        coordinated = current_pooled_run_result(self.pooled_run)
         if coordinated is None:
             raise RuntimeError("No simulation step is currently available.")
         live_iteration = coordinated.current_iteration
@@ -770,7 +725,7 @@ class Run:
                 ["cost", "distance", "time", "ghg_emissions_per_trip"]
             ).lazy()
 
-        state = coordinated.current_states_by_run_key[self.coordinated_run_key]
+        state = coordinated.current_states_by_run_key[self.pooled_run_key]
         if table_name == "plans":
             return state.current_plans.lazy()
         if state.current_plan_steps is None:
@@ -781,47 +736,11 @@ class Run:
         return state.current_plan_steps.lazy()
 
 
-    def results(self) -> RunResults:
-        """Return analysis helpers that request each run table when needed."""
-        self._raise_if_disabled()
-        self._ensure_coordinator()
-        expected_inputs = self._get_expected_diagnostics_inputs()
-        observed_calibration_plan_steps = ObservedCalibrationPlanSteps(
-            run=self,
-            is_weekday=self.is_weekday,
-        )
-        observed_trip_pattern_distribution = ObservedTripPatternDistribution(
-            run=self,
-            is_weekday=self.is_weekday,
-        )
-
-        return RunResults(
-            inputs_hash=self.inputs_hash,
-            is_weekday=self.is_weekday,
-            transport_zones=self.population.inputs["transport_zones"],
-            demand_groups=None,
-            plan_steps=None,
-            opportunities=None,
-            costs=None,
-            population_weighted_plan_steps=expected_inputs.population_weighted_plan_steps,
-            expected_calibration_plan_steps=expected_inputs.calibration_plan_steps,
-            observed_calibration_plan_steps=observed_calibration_plan_steps,
-            iteration_metrics=None,
-            expected_entropy_plan_steps=expected_inputs.trip_pattern_distribution,
-            observed_entropy_plan_steps=observed_trip_pattern_distribution,
-            transitions=None,
-            surveys=self.surveys,
-            modes=self.modes,
-            parameters=self.parameters,
-            run=self,
-            defer_run_tables=True,
-        )
-
     def remove(self) -> None:
         """Remove this run's restart checkpoints without clearing shared assets."""
-        coordinated_run_asset = getattr(self, "coordinated_run_asset", None)
-        if coordinated_run_asset is not None:
-            coordinated_run_asset.remove_checkpoint_manifests()
+        pooled_run = getattr(self, "pooled_run", None)
+        if pooled_run is not None:
+            pooled_run.remove_checkpoint_manifests()
         for state_asset in self.iteration_state_assets:
             iteration = self.iterations.iteration(state_asset.iteration)
             for checkpoint_asset in iteration.checkpoint_assets().values():
@@ -859,8 +778,8 @@ class RunTableAsset(InMemoryAsset):
         else:
             self.execution_cost_assets = ()
         if iteration is not None:
-            if run.coordinated_run_asset is not None:
-                dependencies = (run.coordinated_run_asset,)
+            if run.pooled_run is not None:
+                dependencies = (run.pooled_run,)
             elif table_name in {"plans", "plan_steps"}:
                 dependencies = (run.iteration_state_assets[iteration - 1],)
             elif table_name == "costs":
@@ -871,7 +790,7 @@ class RunTableAsset(InMemoryAsset):
                 raise ValueError(
                     f"Iteration-scoped output `{table_name}` is not supported."
                 )
-        elif run.coordinated_run_asset is not None and table_name in {
+        elif run.pooled_run is not None and table_name in {
             "plans",
             "plan_steps",
             "costs",
@@ -880,7 +799,7 @@ class RunTableAsset(InMemoryAsset):
             "adaptive_search_diagnostics",
             "mnl_od_mode_flows",
         }:
-            dependencies = (run.coordinated_run_asset,)
+            dependencies = (run.pooled_run,)
         elif table_name == "iteration_metrics":
             dependencies = tuple(run.iteration_state_assets)
         elif table_name == "transitions":
@@ -915,7 +834,7 @@ class RunTableAsset(InMemoryAsset):
                 "sensitivity_case": run.sensitivity_case,
                 "replication": run.replication,
                 "run_context_hash": run.run_context.inputs_hash,
-                "coordinated_run_key": run.coordinated_run_key,
+                "pooled_run_key": run.pooled_run_key,
                 "dependencies": dependencies,
                 "table_name": table_name,
                 "iteration": iteration,
@@ -926,10 +845,10 @@ class RunTableAsset(InMemoryAsset):
         """Compute only the table selected by this output request."""
         self.run._raise_if_disabled()
         if self.table_name not in {"opportunities", "demand_groups"}:
-            self.run._ensure_coordinator()
+            self.run._ensure_pooled_run()
         if (
-            self.run.coordinated_run_asset is not None
-            and not getattr(self.run.coordinated_run_asset, "_is_running", False)
+            self.run.pooled_run is not None
+            and not getattr(self.run.pooled_run, "_is_running", False)
             and self.table_name not in {"opportunities", "demand_groups"}
         ):
             return self.run._resolve_run_tables({self.table_name: self.iteration})[self.table_name]
@@ -939,12 +858,12 @@ class RunTableAsset(InMemoryAsset):
         if self.iteration is not None:
             if self.table_name == "iteration_metrics":
                 builder = self.run._build_iteration_metrics_builder()
-                coordinated = current_coordinated_result(self.run.coordinated_run_asset)
+                coordinated = current_pooled_run_result(self.run.pooled_run)
                 if coordinated is None:
                     raise RuntimeError("No simulation step is currently available.")
                 if self.iteration != coordinated.current_iteration:
                     raise RuntimeError("Only the current simulation step is available during execution.")
-                state = coordinated.current_states_by_run_key[self.run.coordinated_run_key]
+                state = coordinated.current_states_by_run_key[self.run.pooled_run_key]
                 row = builder.history_row(
                     iteration=self.iteration,
                     current_plans=state.current_plans,
@@ -1018,7 +937,7 @@ class RunTableAsset(InMemoryAsset):
                 else self.run.initial_iteration_state.initial_transport_costs
             )
             try:
-                if self.run.coordinated_run_asset is not None:
+                if self.run.pooled_run is not None:
                     self.run._execute()
                 return self.run._build_final_costs()
             finally:
@@ -1030,7 +949,7 @@ class RunTableAsset(InMemoryAsset):
                     )
                     resolver.consume_execution_cost_root(self)
         if self.table_name == "transitions":
-            if self.run.coordinated_run_asset is not None or self.run.parameters.outputs.cache_step_events:
+            if self.run.pooled_run is not None or self.run.parameters.outputs.cache_step_events:
                 try:
                     self.run._execute()
                 finally:
@@ -1042,12 +961,12 @@ class RunTableAsset(InMemoryAsset):
                 transitions, pl.LazyFrame
             ) else transitions
         if self.table_name == "mnl_od_mode_flows":
-            if self.run.coordinated_run_asset is None:
+            if self.run.pooled_run is None:
                 raise ValueError("MNL flow diagnostics require a coordinated simulation.")
-            coordinated = current_coordinated_result(self.run.coordinated_run_asset)
+            coordinated = current_pooled_run_result(self.run.pooled_run)
             if coordinated is None:
                 raise RuntimeError("No simulation step is currently available.")
             return coordinated.mnl_od_mode_flows_by_run_key[
-                self.run.coordinated_run_key
+                self.run.pooled_run_key
             ]
         raise ValueError(f"Unknown run output table `{self.table_name}`.")

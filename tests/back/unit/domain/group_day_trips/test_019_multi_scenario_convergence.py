@@ -15,7 +15,7 @@ from mobility.trips.group_day_trips.core.multi_scenario import (
     represented_od_mode_flows,
 )
 from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters
-from mobility.trips.group_day_trips.core.multi_scenario_run import MultiScenarioRunAsset
+from mobility.trips.group_day_trips.core.pooled_run import PooledRunAsset
 from mobility.trips.group_day_trips.plans.plan_updater import CandidatePlanEvaluation, PlanUpdater
 from mobility.trips.group_day_trips.plans.plan_ids import PLAN_KEY_COLS
 from mobility.trips.group_day_trips.plans.compact_candidate_steps import (
@@ -42,8 +42,8 @@ def test_infeasible_candidate_counts_group_shared_plans_by_content():
         invalid_cost_row_count=pl.Series([0, 0, 1]),
     )
 
-    assert MultiScenarioRunAsset._count_infeasible_candidates(details, candidates) == (2, 1, 1)
-    assert MultiScenarioRunAsset._count_infeasible_candidates(details.head(0), candidates) == (0, 0, 0)
+    assert PooledRunAsset._count_infeasible_candidates(details, candidates) == (2, 1, 1)
+    assert PooledRunAsset._count_infeasible_candidates(details.head(0), candidates) == (0, 0, 0)
 
     rows = candidates.with_columns(
         country=pl.lit("fr"), csp=pl.lit("worker"), iteration=pl.lit(1),
@@ -53,7 +53,7 @@ def test_infeasible_candidate_counts_group_shared_plans_by_content():
     compact = CompactCandidateSteps(
         rows.select(STEP_COLUMNS).unique(), rows.select(MEMBERSHIP_COLUMNS).unique(), tuple(rows.columns),
     )
-    assert MultiScenarioRunAsset._count_infeasible_candidates(details, compact) == (2, 1, 1)
+    assert PooledRunAsset._count_infeasible_candidates(details, compact) == (2, 1, 1)
 
 
 def test_inner_convergence_requires_consecutive_passes_from_every_scenario():
@@ -212,8 +212,8 @@ def test_coordinated_result_tables_keep_separate_scenario_cache_entries(monkeypa
             sensitivity_case=case,
             replication=0,
             run_context=SimpleNamespace(inputs_hash="shared-context"),
-            coordinated_run_key=index,
-            coordinated_run_asset=coordinator,
+            pooled_run_key=index,
+            pooled_run=coordinator,
             iteration_transport_cost_assets=[costs],
         )
         for index, (scenario, case) in enumerate([
@@ -225,7 +225,7 @@ def test_coordinated_result_tables_keep_separate_scenario_cache_entries(monkeypa
     monkeypatch.setattr(
         RunTableAsset,
         "create_and_get_asset",
-        lambda table: pl.DataFrame({"value": [table.run.coordinated_run_key]}),
+        lambda table: pl.DataFrame({"value": [table.run.pooled_run_key]}),
     )
 
     with asset_resolution_context():
@@ -259,7 +259,7 @@ def test_checkpoint_resume_requires_the_complete_scenario_cohort(
         )
         for run_key, scenario in enumerate(["default", "project"])
     }
-    coordinator = MultiScenarioRunAsset(runs)
+    coordinator = PooledRunAsset(runs)
     # A cohort marker is written only after both scenario states are saved.
     if manifest_ready:
         coordinator._write_checkpoint_manifest(1, mnl_flows={key: pl.DataFrame() for key in runs})

@@ -17,7 +17,7 @@ class SimulationRequirements:
 
 
 @dataclass(frozen=True)
-class CoordinatedRunResult:
+class PooledRunResult:
     """Per-run outer state, behavior and latest inner estimates."""
 
     final_states_by_run_key: dict[int, RunState]
@@ -26,9 +26,9 @@ class CoordinatedRunResult:
     current_states_by_run_key: dict[int, RunState] | None = None
 
 
-def current_coordinated_result(coordinator) -> CoordinatedRunResult | None:
+def current_pooled_run_result(coordinator) -> PooledRunResult | None:
     """Return the step currently supplied to this execution's consumers."""
     resolver = get_current_asset_resolver()
-    if resolver is not None and getattr(resolver, "simulation_coordinator", None) is coordinator:
+    if resolver is not None and getattr(resolver, "active_pooled_run", None) is coordinator:
         return getattr(resolver, "simulation_step_result", None)
     return None

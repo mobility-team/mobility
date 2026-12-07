@@ -20,6 +20,31 @@ def _complete_replication_bins(values: pl.DataFrame, dimensions: list[str], colu
             .with_columns(pl.col(columns).fill_null(0.0)))
 
 
+def _inner_residents(plan_steps, demand_groups, transport_zones):
+    """Filter scoped rows using the same home-zone selection for every source."""
+    if transport_zones is None:
+        return plan_steps
+    if isinstance(plan_steps, pl.DataFrame):
+        plan_steps = plan_steps.lazy()
+    if "home_zone_id" not in plan_steps.collect_schema().names():
+        if demand_groups is None:
+            raise ValueError("Inner-zone filtering requires home_zone_id or scoped demand groups.")
+        if isinstance(demand_groups, pl.DataFrame):
+            demand_groups = demand_groups.lazy()
+        plan_columns = plan_steps.collect_schema().names()
+        group_columns = demand_groups.collect_schema().names()
+        join_columns = [column for column in SCOPE_COLUMNS + ["demand_group_id", "demand_subgroup_id"]
+                        if column in plan_columns and column in group_columns]
+        if "demand_group_id" not in join_columns:
+            raise ValueError("Inner-zone filtering requires a demand_group_id on plan steps and demand groups.")
+        plan_steps = plan_steps.join(
+            demand_groups.select(join_columns + ["home_zone_id"]).unique(), on=join_columns, how="left"
+        )
+    zones = transport_zones.get()
+    ids = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
+    return plan_steps.filter(pl.col("home_zone_id").cast(pl.String).is_in(ids))
+
+
 class ActivityDurationDistribution(InMemoryAsset):
     """Compute model-vs-survey activity duration distributions."""
 
@@ -33,6 +58,8 @@ class ActivityDurationDistribution(InMemoryAsset):
         iterations: list[int],
         replications: list[int],
         bin_width_minutes: int,
+        demand_groups: list[Asset] = (),
+        inner_transport_zones: Asset | None = None,
     ) -> None:
         if bin_width_minutes <= 0:
             raise ValueError("bin_width_minutes must be positive.")
@@ -44,6 +71,8 @@ class ActivityDurationDistribution(InMemoryAsset):
         self.iterations = list(iterations)
         self.replications = list(replications)
         self.bin_width_minutes = bin_width_minutes
+        self.demand_groups = list(demand_groups)
+        self.inner_transport_zones = inner_transport_zones
 
         super().__init__(
             {
@@ -55,6 +84,8 @@ class ActivityDurationDistribution(InMemoryAsset):
                 "iterations": tuple(iterations),
                 "replications": tuple(replications),
                 "bin_width_minutes": bin_width_minutes,
+                "demand_groups": tuple(self.demand_groups),
+                "inner_transport_zones": inner_transport_zones,
             }
         )
 
@@ -65,21 +96,25 @@ class ActivityDurationDistribution(InMemoryAsset):
         results = []
         for iteration, plan_steps_asset in zip(self.iterations, self.plan_steps):
             try:
+                group_asset = self.demand_groups[len(results)] if self.demand_groups else None
                 results.append(self.combine_replications(
-                    self.iteration_by_replication(iteration, plan_steps_asset)
+                    self.iteration_by_replication(iteration, plan_steps_asset, group_asset)
                 ))
             finally:
                 release_scoped_run_tables(iteration)
         return pl.concat(results, how="vertical_relaxed")
 
-    def iteration_by_replication(self, iteration: int, plan_steps_asset: Asset) -> pl.DataFrame:
+    def iteration_by_replication(self, iteration: int, plan_steps_asset: Asset, demand_groups_asset: Asset | None = None) -> pl.DataFrame:
         """Reduce model and optional survey samples for one selected step."""
-        duration_tables = [_activity_duration_samples(plan_steps_asset.get(), source="model")]
+        groups = demand_groups_asset.get() if demand_groups_asset is not None else None
+        model_steps = _inner_residents(plan_steps_asset.get(), groups, self.inner_transport_zones)
+        duration_tables = [_activity_duration_samples(model_steps, source="model")]
         if self.reference_plan_steps is not None:
             survey_steps = _with_result_scope(
                 self.reference_plan_steps.get(), scenario_cases=self.scenario_cases,
                 day_type=self.day_type, iterations=[iteration], replications=self.replications,
             )
+            survey_steps = _inner_residents(survey_steps, groups, self.inner_transport_zones)
             duration_tables.append(_activity_duration_samples(survey_steps, source="survey"))
         durations = pl.concat(duration_tables, how="vertical_relaxed")
         return self.distribution_by_replication(durations)
@@ -169,6 +204,7 @@ class ActivityTimeSeries(InMemoryAsset):
         iterations: list[int],
         replications: list[int],
         interval_minutes: int,
+        inner_transport_zones: Asset | None = None,
     ) -> None:
         if interval_minutes <= 0 or 1440 % interval_minutes != 0:
             raise ValueError("interval_minutes must be a positive divisor of 1440.")
@@ -181,6 +217,7 @@ class ActivityTimeSeries(InMemoryAsset):
         self.iterations = list(iterations)
         self.replications = list(replications)
         self.interval_minutes = interval_minutes
+        self.inner_transport_zones = inner_transport_zones
 
         super().__init__(
             {
@@ -193,6 +230,7 @@ class ActivityTimeSeries(InMemoryAsset):
                 "iterations": tuple(iterations),
                 "replications": tuple(replications),
                 "interval_minutes": interval_minutes,
+                "inner_transport_zones": inner_transport_zones,
             }
         )
 
@@ -240,13 +278,17 @@ class ActivityTimeSeries(InMemoryAsset):
     ) -> pl.DataFrame:
         """Keep one activity time series per seed for the final reduction."""
         bins = _time_bins(interval_minutes=self.interval_minutes)
+        groups = demand_groups_asset.get()
+        filtered_groups = _inner_residents(groups, None, self.inner_transport_zones)
         total_population = (
-            demand_groups_asset.get()
+            filtered_groups
             .group_by(SCOPE_COLUMNS)
             .agg(total_population=pl.col("n_persons").cast(pl.Float64).sum())
         )
         model_series = _add_residual_home_time(
-            _time_series_from_plan_steps(plan_steps_asset.get(), interval_minutes=self.interval_minutes),
+            _time_series_from_plan_steps(
+                _inner_residents(plan_steps_asset.get(), groups, self.inner_transport_zones),
+                interval_minutes=self.interval_minutes),
             bins=bins,
             total_population=total_population,
         ).with_columns(source=pl.lit("model"))
@@ -259,6 +301,7 @@ class ActivityTimeSeries(InMemoryAsset):
                 iterations=[iteration],
                 replications=self.replications,
             )
+            survey_steps = _inner_residents(survey_steps, groups, self.inner_transport_zones)
             survey_series = _add_residual_home_time(
                 _time_series_from_plan_steps(survey_steps, interval_minutes=self.interval_minutes),
                 bins=bins,
@@ -364,6 +407,7 @@ def _filter_terminal_home_steps(plan_steps: pl.LazyFrame, column_names: set[str]
         ]
         plan_keys = [column for column in plan_key_candidates if column in column_names]
         if plan_keys:
+            plan_keys = [column for column in SCOPE_COLUMNS if column in column_names] + plan_keys
             return (
                 plan_steps
                 .with_columns(is_terminal_step=pl.col("seq_step_index") == pl.col("seq_step_index").max().over(plan_keys))
@@ -381,13 +425,17 @@ def _time_series_from_plan_steps(
     plan_steps: pl.LazyFrame,
     *,
     interval_minutes: int,
+    scope_columns: list[str] | None = None,
 ) -> pl.DataFrame:
     """Aggregate explicit states stored in plan steps over time bins."""
+    if interval_minutes <= 0 or 1440 % interval_minutes != 0:
+        raise ValueError("interval_minutes must be a positive divisor of 1440.")
+    scope_columns = SCOPE_COLUMNS if scope_columns is None else scope_columns
     bins = _time_bins(interval_minutes=interval_minutes)
     bin_duration_hours = interval_minutes / 60.0
     n_bins = bins.height
     required_columns = set(
-        SCOPE_COLUMNS
+        scope_columns
         + [
             "activity",
             "mode",
@@ -406,7 +454,7 @@ def _time_series_from_plan_steps(
         mode=pl.col("mode").cast(pl.String),
     )
     activity_intervals = plan_steps.select(
-        SCOPE_COLUMNS
+        scope_columns
         + [
             pl.col("activity").alias("label"),
             pl.col("arrival_time").alias("interval_start"),
@@ -415,7 +463,7 @@ def _time_series_from_plan_steps(
         ]
     )
     transit_intervals = plan_steps.select(
-        SCOPE_COLUMNS
+        scope_columns
         + [
             pl.format("in_transit:{}", pl.col("mode")).alias("label"),
             pl.col("departure_time").alias("interval_start"),
@@ -455,9 +503,9 @@ def _time_series_from_plan_steps(
         .with_columns(
             n_persons=(pl.col("n_persons") * pl.col("overlap_hours") / pl.lit(bin_duration_hours)),
         )
-        .group_by(SCOPE_COLUMNS + ["time_bin_start", "time_label", "label"])
+        .group_by(scope_columns + ["time_bin_start", "time_label", "label"])
         .agg(n_persons=pl.col("n_persons").sum())
-        .sort(SCOPE_COLUMNS + ["time_bin_start", "label"])
+        .sort(scope_columns + ["time_bin_start", "label"])
         .collect(engine="streaming")
     )
 
@@ -466,21 +514,25 @@ def _add_residual_home_time(
     time_series: pl.DataFrame,
     *,
     bins: pl.DataFrame,
-    total_population: pl.LazyFrame,
+    total_population: pl.LazyFrame | float,
+    scope_columns: list[str] | None = None,
 ) -> pl.DataFrame:
     """Fill missing occupancy in each bin as home time."""
+    scope_columns = SCOPE_COLUMNS if scope_columns is None else scope_columns
+    if isinstance(total_population, (float, int)):
+        total_population = pl.DataFrame({"total_population": [total_population]}).lazy()
     scope_bins = (
         total_population
-        .select(SCOPE_COLUMNS + ["total_population"])
+        .select(scope_columns + ["total_population"])
         .join(bins.lazy(), how="cross")
     )
     residual_home = (
         scope_bins
         .join(
             time_series.lazy()
-            .group_by(SCOPE_COLUMNS + ["time_bin_start", "time_label"])
+            .group_by(scope_columns + ["time_bin_start", "time_label"])
             .agg(stacked_total=pl.col("n_persons").sum()),
-            on=SCOPE_COLUMNS + ["time_bin_start", "time_label"],
+            on=scope_columns + ["time_bin_start", "time_label"],
             how="left",
         )
         .with_columns(
@@ -489,14 +541,14 @@ def _add_residual_home_time(
             n_persons=pl.col("total_population") - pl.col("stacked_total"),
         )
         .filter(pl.col("n_persons") != 0.0)
-        .select(SCOPE_COLUMNS + ["time_bin_start", "time_label", "label", "n_persons"])
+        .select(scope_columns + ["time_bin_start", "time_label", "label", "n_persons"])
         .collect(engine="streaming")
     )
     return (
         pl.concat([time_series, residual_home], how="vertical_relaxed")
-        .group_by(SCOPE_COLUMNS + ["time_bin_start", "time_label", "label"])
+        .group_by(scope_columns + ["time_bin_start", "time_label", "label"])
         .agg(n_persons=pl.col("n_persons").sum())
-        .sort(SCOPE_COLUMNS + ["time_bin_start", "label"])
+        .sort(scope_columns + ["time_bin_start", "label"])
     )
 
 

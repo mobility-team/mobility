@@ -177,18 +177,10 @@ class GroupDayTripsRunParameters(BaseModel):
 
 
 class GroupDayTripsPeriodParameters(BaseModel):
-    """Day-type and reporting-period settings."""
+    """Reporting-period settings."""
 
     model_config = ConfigDict(extra="forbid")
 
-    simulate_weekend: Annotated[
-        bool,
-        Field(
-            default=False,
-            title="Weekend simulation",
-            description="Whether a model can simulate a weekend day.",
-        ),
-    ]
     weekday_weight: Annotated[
         float,
         Field(

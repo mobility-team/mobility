@@ -1,9 +1,9 @@
-import logging
 
 import polars as pl
 import geopandas as gpd
 
 from shapely import linestrings
+from .graph_lines import graph_lines
 
 class CarTrafficEvaluation:
     
@@ -11,10 +11,8 @@ class CarTrafficEvaluation:
         self.results = results
     
     
-    def get(
-            self,
-            iteration: int | None = None
-        ):
+    def calculate(self, iteration: int | None = None) -> gpd.GeoDataFrame:
+        """Calculate congestion geometry without writing an export."""
         if iteration is None:
             iteration = int(self.results.parameters.run.n_steps)
 
@@ -37,8 +35,8 @@ class CarTrafficEvaluation:
                 road_flow_asset
             ).inputs["congested_path_graph"]
 
-        freeflow_graph = self.build_graph_lines_dataframe(travel_costs.modified_path_graph)
-        congested_graph = self.build_graph_lines_dataframe(congested_graph_asset)
+        freeflow_graph = graph_lines(travel_costs.modified_path_graph)
+        congested_graph = graph_lines(congested_graph_asset)
         
         comparison = (
             freeflow_graph
@@ -50,11 +48,14 @@ class CarTrafficEvaluation:
             .with_columns(
                 time_ratio=pl.col("time_congested")/pl.col("time")
             )
+            .with_columns(pl.len().over("edge_id").alias("n_points"))
+            .filter(pl.col("n_points") == 2)
+            .sort(["edge_id", "point_id"])
         )
         
         geoms = linestrings(
             comparison.select(["x", "y"]),
-            indices=comparison["edge_id"]
+            indices=(comparison["edge_id"].rank("dense").cast(pl.Int64) - 1)
         )
         
         gdf = gpd.GeoDataFrame(
@@ -63,66 +64,4 @@ class CarTrafficEvaluation:
             crs="EPSG:3035"
         )
         
-        fp = travel_costs.modified_path_graph.cache_path.parent / f"congestion-iter-{iteration}.gpkg"
-        
-        gdf.to_file(
-            fp,
-            layer="graph",
-            driver="GPKG"
-        )
-        
-        logging.info(f"Congestion gpkg created in {fp}")
-
-        return None
-    
-    
-    def build_graph_lines_dataframe(self, path_graph):
-        
-        graph_file_token = path_graph.cache_path
-        graph_file_folder = graph_file_token.parent
-        graph_file_hash = graph_file_token.stem.split("-")[0]
-        
-        graph_data_path = graph_file_folder / (graph_file_hash + "data.parquet")
-        graph_dict_path = graph_file_folder / (graph_file_hash + "dict.parquet")
-        
-        graph_data = ( 
-            pl.read_parquet(graph_data_path)
-            .with_row_index("edge_id")
-        )
-            
-        graph_dict = pl.read_parquet(graph_dict_path)
-        
-        vertices_path = graph_file_folder.parent / (graph_file_hash + "-vertices.parquet")
-        vertices = pl.read_parquet(vertices_path)
-        
-        graph_lines = pl.concat([
-            
-            graph_data
-            .join(graph_dict, left_on="from", right_on="id")
-            .join(vertices, left_on="ref", right_on="vertex_id")
-            .select(["edge_id", "x", "y"])
-            .with_columns(
-                point_id=pl.lit(0, pl.UInt8)
-            )
-            
-            ,
-            
-            graph_data
-            .join(graph_dict, left_on="to", right_on="id")
-            .join(vertices, left_on="ref", right_on="vertex_id")
-            .select(["edge_id", "x", "y"])
-            .with_columns(
-                point_id=pl.lit(1, pl.UInt8)
-            )
-            
-        ])
-        
-        graph_lines = ( 
-            
-            graph_lines
-            .join(graph_data.select(["edge_id", "dist"]).rename({"dist": "time"}), on="edge_id")
-            .sort("edge_id")
-            
-        )
-        
-        return graph_lines
+        return gdf

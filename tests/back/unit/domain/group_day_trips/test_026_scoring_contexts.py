@@ -12,7 +12,7 @@ from mobility.trips.group_day_trips.plans.factored_plan_scoring import SectionSc
 from mobility.trips.group_day_trips.plans.plan_updater import CandidatePlanEvaluation, PlanUpdater
 from mobility.trips.group_day_trips.plans.plan_ids import PLAN_KEY_COLS, add_plan_id
 from mobility.trips.group_day_trips.core.parameters import BehaviorChangeScope
-from mobility.trips.group_day_trips.core.multi_scenario_run import MultiScenarioRunAsset
+from mobility.trips.group_day_trips.core.pooled_run import PooledRunAsset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.trips.group_day_trips.plans.compact_candidate_steps import (
     CompactCandidateSteps, ScoringCandidateSteps, MEMBERSHIP_COLUMNS, PLAN_COLUMNS, STEP_COLUMNS,
@@ -20,7 +20,7 @@ from mobility.trips.group_day_trips.plans.compact_candidate_steps import (
 
 
 def test_scoring_lookups_share_only_fixed_matching_inputs():
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.run_keys = list(range(8))
     table = pl.DataFrame({"x": [1]})
     state = SimpleNamespace(demand_groups=table, activity_dur=table, destination_saturation=table)
@@ -97,7 +97,7 @@ def test_compact_lookup_takes_priority_over_reusable_section_scores():
 
 
 def test_candidate_evaluations_share_only_matching_inputs():
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator.run_keys = list(range(5))
     table = pl.DataFrame({"x": [1]})
     state = SimpleNamespace(
@@ -224,7 +224,7 @@ def test_context_reuse_uses_demand_and_cost_input_identity():
                 .then(pl.lit(1)).otherwise(pl.lit(0)).cast(pl.UInt32),
             ), {}
 
-    coordinator = object.__new__(MultiScenarioRunAsset)
+    coordinator = object.__new__(PooledRunAsset)
     coordinator._scoring_context_cache = {}
     segments = []
     original = coordinator._get_scoring_contexts(0, demand, Costs(False), segments)
@@ -475,7 +475,7 @@ def test_reusing_scores_maps_timing_and_population_back_to_each_demand_unit():
     settings = {"transport_zones": None, "enable_transition_distance_model": False,
                 "transition_distance_threshold": float("inf"), "transition_utility_pruning_delta": 3.0,
                 "transition_logit_scale": 1.0, "min_transition_utility_gain": 0.0}
-    reduced = MultiScenarioRunAsset._compact_completed_candidate_history(
+    reduced = PooledRunAsset._compact_completed_candidate_history(
         with_extra, PlanUpdater(), BehaviorChangeScope.NO_TRANSITIONS,
         keep_all_steps=False, transition_parameters=settings,
     )
@@ -484,25 +484,25 @@ def test_reusing_scores_maps_timing_and_population_back_to_each_demand_unit():
         def build_allowed_plan_transitions(self, *args, **kwargs):
             raise AssertionError("Compaction should reuse the supplied target IDs")
 
-    reused = MultiScenarioRunAsset._compact_completed_candidate_history(
+    reused = PooledRunAsset._compact_completed_candidate_history(
         with_extra, NoRepeatedEligibility(), BehaviorChangeScope.NO_TRANSITIONS,
         keep_all_steps=False, transition_parameters=settings,
         reachable_ids=pl.DataFrame({"plan_id": [0, 1]}, schema={"plan_id": pl.UInt32}),
     )
     assert_frame_equal(reused.possible_plan_steps.sort("plan_id"), reduced.possible_plan_steps.sort("plan_id"))
-    forced_steps = MultiScenarioRunAsset._compact_completed_candidate_history(
+    forced_steps = PooledRunAsset._compact_completed_candidate_history(
         replace(with_extra, possible_plan_utility=with_extra.possible_plan_utility.with_columns(
             is_feasible=pl.col("mode_seq_id") != 1,
         )), PlanUpdater(), BehaviorChangeScope.NO_TRANSITIONS,
         keep_all_steps=False, transition_parameters=settings,
     )
     assert set(forced_steps.possible_plan_steps["plan_id"].to_list()) == {0, 1, 2}
-    complete = MultiScenarioRunAsset._compact_completed_candidate_history(
+    complete = PooledRunAsset._compact_completed_candidate_history(
         with_extra, PlanUpdater(), BehaviorChangeScope.NO_TRANSITIONS,
         keep_all_steps=True, transition_parameters=settings,
     )
     assert set(complete.possible_plan_steps["plan_id"].to_list()) == {0, 1, 2}
-    finite_distance = MultiScenarioRunAsset._compact_completed_candidate_history(
+    finite_distance = PooledRunAsset._compact_completed_candidate_history(
         with_extra, PlanUpdater(), BehaviorChangeScope.NO_TRANSITIONS, keep_all_steps=False,
         transition_parameters={**settings, "enable_transition_distance_model": True,
                                "transition_distance_threshold": 1.0},
