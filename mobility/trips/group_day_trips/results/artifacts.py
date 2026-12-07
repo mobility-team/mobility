@@ -33,7 +33,7 @@ def publish_artifacts(values):
     if not exports:
         return values
     destinations = [item.destination.absolute() for item in exports]
-    if len(set(destinations)) != len(destinations):
+    if len({destination.resolve() for destination in destinations}) != len(destinations):
         raise ValueError("Export destinations must be unique within a result batch.")
     published = []
     directories = []
@@ -44,7 +44,7 @@ def publish_artifacts(values):
             destination.parent.mkdir(parents=True, exist_ok=True)
             if destination.is_dir():
                 raise IsADirectoryError(f"Export destination is a directory: {destination}")
-            if destination.exists() and not item.overwrite:
+            if os.path.lexists(destination) and not item.overwrite:
                 raise FileExistsError(f"Export destination already exists: {destination}")
             directory = Path(tempfile.mkdtemp(prefix=".mobility-export-", dir=destination.parent))
             directories.append(directory)
@@ -58,7 +58,7 @@ def publish_artifacts(values):
         try:
             for item, destination, temporary, backup in staged:
                 if item.overwrite:
-                    if destination.exists():
+                    if os.path.lexists(destination):
                         if destination.is_dir():
                             raise IsADirectoryError(f"Export destination is a directory: {destination}")
                         os.replace(destination, backup)

@@ -187,6 +187,15 @@ def test_iteration_metrics_reads_recorded_row_without_recomputing(monkeypatch):
     assert table.create_and_get_asset()["total_loss"].item() == 7.0
 
 
+@pytest.mark.parametrize("contents", ["{", "[]", '{"step": 2}'])
+def test_invalid_saved_diagnostics_are_treated_as_missing(tmp_path, contents):
+    iterations = Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path)
+    path = iterations.diagnostic_path(1)
+    path.parent.mkdir(parents=True)
+    path.write_text(contents)
+    assert iterations.read_diagnostic(1) is None
+
+
 @pytest.mark.parametrize("contents,expected_resume", [
     ('{"version": 5, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "iteration_metrics": {"0": {}, "1": {}}, "mnl_flows": {}}', True),
     ('{"version": 4, "pooled_run_hash": "other", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', False),
@@ -388,6 +397,11 @@ def test_resume_uses_last_complete_shared_step(tmp_path, missing_kind, missing_s
                 if state.resume_checkpoint_loader is not None] == list(range(1, expected + 1))
 
 
+def diagnostic_row(step):
+    from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
+    return {name: step if name == "step" else 0.0 for name in IterationMetricsHistory.schema()}
+
+
 def behavioral_state(active_people):
     plans = pl.DataFrame({
         "demand_group_id": [1, 1], "demand_subgroup_id": [0, 0],
@@ -420,7 +434,8 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
     run = SimpleNamespace(parameters=parameters, scenario="default", sensitivity_case_id="base", replication=0,
                           initial_iteration_state=SimpleNamespace(get=lambda: initial), iteration_state_assets=assets,
                           population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)))
-    run._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: {"step": kwargs["iteration"]})
+    run._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: diagnostic_row(kwargs["iteration"]))
+    run.iterations = Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path)
     coordinator = SimpleNamespace(parameters=parameters, runs={0: run}, run_keys=[0])
     coordinator._run_steps = lambda **kwargs: PooledRunAsset._run_steps(coordinator, **kwargs)
     coordinator._log_plan_distribution = lambda **kwargs: None
@@ -494,7 +509,8 @@ def test_resume_loads_only_requested_states_and_restart_state(
             initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20)),
             iteration_state_assets=assets, population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
         )
-        runs[key]._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: {"step": kwargs["iteration"]})
+        runs[key]._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: diagnostic_row(kwargs["iteration"]))
+        runs[key].iterations = Iterations(run_inputs_hash=f"run-{key}", is_weekday=True, base_folder=tmp_path)
     coordinator = SimpleNamespace(parameters=parameters, runs=runs, run_keys=[0, 1])
     coordinator._run_steps = lambda **kwargs: PooledRunAsset._run_steps(coordinator, **kwargs)
     coordinator._prepare_checkpoint_resume = lambda **kwargs: resume_step
@@ -629,6 +645,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     final_cost_iterations = []
     active_outer_step = []
     diagnostic_steps = []
+    recorded_steps = []
     state_assets = []
 
     @contextmanager
@@ -666,11 +683,15 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     run = SimpleNamespace(
         parameters=parameters, run_context=SimpleNamespace(inputs_hash="behavior-test"),
         scenario="default", sensitivity_case_id="default", replication=1,
-        iterations=SimpleNamespace(run_inputs_hash="behavior-test", base_folder=tmp_path),
+        iterations=Iterations(run_inputs_hash="behavior-test", is_weekday=True, base_folder=tmp_path),
         initial_iteration_state=SimpleNamespace(get=lambda: initial),
         iteration_state_assets=state_assets,
         population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
     )
+    def record_history(**kwargs):
+        recorded_steps.append(kwargs["iteration"])
+        return diagnostic_row(kwargs["iteration"])
+    run._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=record_history)
     coordinator = PooledRunAsset({0: run})
     pool = SharedCandidatePoolResult(
         candidate_plan_steps_by_run_key={}, generated_mode_sequences_by_run_key={},
@@ -775,6 +796,8 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     assert not hasattr(coordinator, "_cached_result")
     later = coordinator.get()
     assert len(inner_calls) == before + 2 * iterations
+    assert recorded_steps == list(range(1, iterations + 1))
+    assert run.iterations.read_diagnostic(1) == diagnostic_row(1)
     assert later.current_iteration == iterations
     assert not hasattr(later, "states_by_run_key")
 
@@ -794,11 +817,12 @@ def test_stable_replications_complete_the_configured_outer_iterations(monkeypatc
         run = SimpleNamespace(
             parameters=parameters, run_context=SimpleNamespace(inputs_hash=str(replication)),
             scenario="default", sensitivity_case_id="base", replication=replication,
-            iterations=SimpleNamespace(run_inputs_hash=str(replication), base_folder=tmp_path),
+            iterations=Iterations(run_inputs_hash=str(replication), is_weekday=True, base_folder=tmp_path),
             initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20)),
             iteration_state_assets=states,
             population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
         )
+        run._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: diagnostic_row(kwargs["iteration"]))
         coordinator = PooledRunAsset({replication: run})
         key = replication
         pool = SharedCandidatePoolResult(

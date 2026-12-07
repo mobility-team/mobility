@@ -233,6 +233,10 @@ class SimulationRunner:
             context.run for request in self.requests
             for context in (request.run_contexts if isinstance(request, ScopedRunTable) else request.results.run_contexts)
         )
+        for request in self.requests:
+            validate = getattr(request, "validate_resume_history", None)
+            if callable(validate):
+                validate()
         values_by_request: dict[tuple, pl.DataFrame | pl.LazyFrame | ResultTable] = {}
         pending = []
 

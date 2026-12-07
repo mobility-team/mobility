@@ -23,6 +23,30 @@ class _WaterfallMetric(Metric):
             for event in (getattr(state, "transition_events_asset", None),)
         )
 
+    def validate_resume_history(self):
+        """Reject missing events for completed checkpoints before a resume can replace them."""
+        missing = set()
+        for context in self.results.run_contexts:
+            run = context.run
+            coordinator = getattr(run, "pooled_run", None)
+            checkpoint_path = getattr(coordinator, "_checkpoint_manifest_path", None)
+            if not callable(checkpoint_path) or not run.parameters.outputs.checkpoint_each_step:
+                continue
+            for step, state in enumerate(run.iteration_state_assets, 1):
+                try:
+                    manifest = json.loads(checkpoint_path(step).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if (isinstance(manifest, dict) and manifest.get("version") == 5
+                        and manifest.get("pooled_run_hash") == coordinator._pooled_run_checkpoint_hash
+                        and state.transition_events_asset.is_update_needed()):
+                    missing.add(step)
+        if missing:
+            raise ValueError(
+                "Transition waterfall is missing captured transition events for steps "
+                f"{sorted(missing)}. Clear the saved checkpoints and rerun to regenerate the history."
+            )
+
 
 def transition_waterfall(
     results, *, quantity="distance", steps="all", top_n=5,

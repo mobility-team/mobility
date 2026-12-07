@@ -745,6 +745,7 @@ class Run:
             iteration = self.iterations.iteration(state_asset.iteration)
             for checkpoint_asset in iteration.checkpoint_assets().values():
                 checkpoint_asset.remove()
+            self.iterations.diagnostic_path(state_asset.iteration).unlink(missing_ok=True)
 
 
 class RunTableAsset(InMemoryAsset):
@@ -828,7 +829,7 @@ class RunTableAsset(InMemoryAsset):
             dependencies = (run.final_iteration_state,)
         super().__init__(
             {
-                "version": 6 if table_name in {"adaptive_search_diagnostics", "iteration_metrics"} else 5,
+                "version": 7 if table_name == "iteration_metrics" else 6 if table_name == "adaptive_search_diagnostics" else 5,
                 # Members share a coordinator but return different rows.
                 "scenario": run.scenario,
                 "sensitivity_case": run.sensitivity_case,
@@ -863,17 +864,9 @@ class RunTableAsset(InMemoryAsset):
                 if self.iteration != coordinated.current_iteration:
                     raise RuntimeError("Only the current simulation step is available during execution.")
                 recorded = coordinated.iteration_metrics_by_run_key
-                if recorded is not None:
-                    return IterationMetricsHistory.from_records([recorded[self.run.pooled_run_key]])
-                builder = self.run._build_iteration_metrics_builder()
-                state = coordinated.current_states_by_run_key[self.run.pooled_run_key]
-                row = builder.history_row(
-                    iteration=self.iteration,
-                    current_plans=state.current_plans,
-                    current_plan_steps=state.current_plan_steps,
-                    destination_saturation=state.destination_saturation,
-                )
-                return IterationMetricsHistory.from_records([row])
+                if recorded is None:
+                    raise RuntimeError("The simulation did not record diagnostics for this step.")
+                return IterationMetricsHistory.from_records([recorded[self.run.pooled_run_key]])
             if self.table_name not in {"plans", "plan_steps", "costs"}:
                 raise ValueError(
                     "Iteration-scoped run tables currently support "

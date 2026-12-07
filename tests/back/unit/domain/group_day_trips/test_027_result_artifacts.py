@@ -25,6 +25,39 @@ def test_export_destination_named_previous_does_not_collide_with_backup(tmp_path
     assert destination.read_text() == "new"
 
 
+def test_export_rejects_equivalent_destination_paths(tmp_path):
+    (tmp_path / "sub").mkdir()
+    destination = tmp_path / "result.txt"
+    exports = [ArtifactExport(destination, lambda path: path.write_text("first"), overwrite=True),
+               ArtifactExport(tmp_path / "sub" / ".." / "result.txt", lambda path: path.write_text("second"), overwrite=True)]
+    with pytest.raises(ValueError, match="unique"):
+        publish_artifacts(exports)
+    assert not destination.exists()
+
+
+def test_export_replaces_symlink_entry_without_modifying_target(tmp_path):
+    target, link = tmp_path / "target.txt", tmp_path / "link.txt"
+    target.write_text("original")
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("Symlink creation is unavailable")
+    publish_artifacts(ArtifactExport(link, lambda path: path.write_text("new"), overwrite=True))
+    assert target.read_text() == "original"
+    assert not link.is_symlink() and link.read_text() == "new"
+
+
+def test_export_rejects_dangling_symlink_without_overwrite(tmp_path):
+    target, link = tmp_path / "missing.txt", tmp_path / "link.txt"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("Symlink creation is unavailable")
+    with pytest.raises(FileExistsError):
+        publish_artifacts(ArtifactExport(link, lambda path: path.write_text("new")))
+    assert link.is_symlink() and not target.exists()
+
+
 def test_cached_waterfall_is_invalid_when_captured_events_are_missing(monkeypatch):
     from types import SimpleNamespace
     from mobility.trips.group_day_trips.results.assets.metric import Metric
@@ -39,6 +72,32 @@ def test_cached_waterfall_is_invalid_when_captured_events_are_missing(monkeypatc
     assert not metric.is_update_needed()
     present["value"] = False
     assert metric.is_update_needed()
+
+
+def test_waterfall_reports_missing_checkpoint_events_before_resume(tmp_path):
+    import json
+    from types import SimpleNamespace
+    from mobility.trips.group_day_trips.results.waterfall import _WaterfallMetric
+
+    manifest = tmp_path / "checkpoint.json"
+    manifest.write_text(json.dumps({"version": 5, "pooled_run_hash": "run"}))
+    coordinator = SimpleNamespace(_checkpoint_manifest_path=lambda step: manifest,
+                                  _pooled_run_checkpoint_hash="run")
+    state = SimpleNamespace(transition_events_asset=SimpleNamespace(is_update_needed=lambda: True))
+    run = SimpleNamespace(pooled_run=coordinator, iteration_state_assets=[state],
+                          parameters=SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True)))
+    metric = object.__new__(_WaterfallMetric)
+    metric.results = SimpleNamespace(run_contexts=[SimpleNamespace(run=run)])
+    with pytest.raises(ValueError, match=r"steps \[1\].*Clear the saved checkpoints"):
+        metric.validate_resume_history()
+    from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
+    runner = object.__new__(SimulationRunner)
+    runner.requests = [metric]
+    runner.resolver = None
+    with pytest.raises(ValueError, match=r"steps \[1\].*Clear the saved checkpoints"):
+        runner.execute()
+    manifest.write_text("[]")
+    metric.validate_resume_history()
 
 
 def test_exports_are_published_after_every_artifact_is_staged(tmp_path):

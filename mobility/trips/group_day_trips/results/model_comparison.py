@@ -74,11 +74,14 @@ def model_comparison(
     common = dict(
         by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
         normalize_scope=normalize_scope, inner_zone_residents_only=inner_zone_residents_only,
-        steps=selected_steps, home_zone_ids=home_zone_ids, csp=csp, modes=modes,
+        steps=steps if steps == "last" else selected_steps, home_zone_ids=home_zone_ids, csp=csp, modes=modes,
         output="table", per_replication=True,
     )
     current_metric = builder.metric(name, scenarios=selected_scenarios, **common)
-    reference_metric = reference_model._metric_builder.metric(name, scenarios=[reference_scenario], **common)
+    reference_options = dict(common)
+    if steps == "last" and model.last_iteration != reference_model.last_iteration:
+        reference_options["steps"] = selected_steps
+    reference_metric = reference_model._metric_builder.metric(name, scenarios=[reference_scenario], **reference_options)
     metric_column = builder._metric_column(METRIC_SPECS[name].quantity, normalize_by)
     group_columns = builder._zone_columns(by_zone)
     if by_variable is not None:
@@ -199,6 +202,10 @@ def model_comparison(
                 pl.col(f"{metric_column}_reference_std").alias(f"{metric_column}_std"),
                 pl.lit("reference").alias("series"),
             )
+            if reference_model is model and reference_case is None:
+                model_values = model_values.with_columns(pl.lit(None, dtype=pl.String).alias("reference_source"))
+                reference_values = reference_values.with_columns(pl.lit(reference_scenario).alias("scenario"))
+                reference_values = reference_values.unique(subset=key_columns, maintain_order=True)
             return pl.concat([model_values, reference_values], how="vertical_relaxed")
         return summary
 
@@ -209,7 +216,7 @@ def model_comparison(
         query={"reference_scenario": reference_scenario, "reference_case": reference_case,
                "replication_pairs": pairs, "steps": selected_steps, "view": reference_view,
                "per_replication": per_replication, "relative_delta": relative_delta,
-               "pair_domain_version": 3},
+               "pair_domain_version": 5},
         compute=compare, selected_iterations=selected_steps,
     )
     metric.reference_models = [reference_model]

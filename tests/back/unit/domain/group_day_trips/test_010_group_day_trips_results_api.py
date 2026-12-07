@@ -2194,6 +2194,55 @@ def test_metrics_can_use_scenario_reference(tmp_path, monkeypatch):
     assert emissions_by_home_zone["gap"].to_list() == pytest.approx([0.0, 0.0])
 
 
+def test_scenario_comparison_views_use_the_same_last_step_inputs(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    for context in results.run_contexts:
+        context.run.frames["plan_steps"] = context.run.frames["plan_steps"].with_columns(
+            (pl.col("distance") * 10).alias("distance")
+        )
+    options = dict(by_variable="mode", reference=("scenario", "default"))
+    gaps = results.metrics.travel_distance(**options).get().sort("mode")
+    values = results.metrics.travel_distance(**options, reference_view="values").get()
+    model = values.filter(pl.col("series") == "model").sort("mode")
+    reference = values.filter(pl.col("series") == "reference").sort("mode")
+    final = results.metrics.travel_distance(by_variable="mode").get().filter(
+        pl.col("scenario") == "test"
+    ).sort("mode")
+    assert model["travel_distance"].to_list() == final["travel_distance"].to_list()
+    assert model["travel_distance"].to_list() == gaps["travel_distance"].to_list()
+    assert reference["travel_distance"].to_list() == gaps["travel_distance_reference"].to_list()
+    assert gaps["gap"].to_list() == pytest.approx(
+        (model["travel_distance"] - reference["travel_distance"]).to_list()
+    )
+
+
+def test_scenario_values_return_reference_only_once_for_multiple_scenarios(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test", "another"])
+    values = results.metrics.travel_distance(
+        by_variable="mode", reference=("scenario", "default"), reference_view="values",
+    ).get()
+    reference = values.filter(pl.col("series") == "reference")
+    assert reference.height == reference.select(["scenario", "sensitivity_case", "day_type", "step", "mode"]).unique().height
+
+
+def test_saved_diagnostic_history_does_not_run_simulation(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.iterations.iterations import Iterations
+    from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
+
+    results = _results(tmp_path)
+    for context in results.run_contexts:
+        iterations = Iterations(run_inputs_hash="saved", is_weekday=True, base_folder=tmp_path)
+        row = {name: 3.0 for name in IterationMetricsHistory.schema()}
+        row["step"] = 1
+        iterations.write_diagnostic(1, row)
+        context.run.iterations = iterations
+    def reject(*args, **kwargs):
+        raise AssertionError("Recorded history must not run a simulation")
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", reject)
+    values = results.metrics.calibration_loss(view="history", steps=1).get()
+    assert values["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+
+
 def test_scenario_reference_pairs_replications_within_sensitivity_case(tmp_path, monkeypatch):
     """Check scenario deltas do not mix reference runs from other sensitivity cases."""
     base_factory = _run_factory(tmp_path)
@@ -5085,6 +5134,14 @@ def test_outputs_compare_sensitivity_cases_in_same_scenario(tmp_path, monkeypatc
         n_replications=1, sensitivity_cases=[None, case],
     )
     results._validate_model_scope = lambda: None
+    for chart_type in ("line", "stacked_bar"):
+        figure = results.metrics.modal_share_evolution(
+            steps=[1, 2], modes=["car"], show_sensitivity=True,
+            chart_type=chart_type, output="plot",
+        ).get()
+        assert len(figure.data) == 2
+        assert all(list(trace.x) == [1, 2] for trace in figure.data)
+        assert len({trace.xaxis for trace in figure.data}) == 2
     for context in results.run_contexts:
         if context.sensitivity_case_id == "car_1":
             context.run._iteration_plan_steps[1] = context.run._iteration_plan_steps[1].with_columns(

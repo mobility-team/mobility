@@ -201,10 +201,15 @@ def modal_share_evolution(
         value_column = "modal_share_delta" if reference is not None else "modal_share"
         data = values.to_pandas()
         mode_labels = values["mode_label"].unique(maintain_order=True).to_list()
+        if show_sensitivity and data["sensitivity_case"].nunique() > 1:
+            data["panel"] = data["scenario"] + " · " + data["sensitivity_case"]
+            facet_col = "panel"
+        else:
+            facet_col = "scenario" if data["scenario"].nunique() > 1 else None
         kwargs = dict(data_frame=data, x="step", y=value_column, color="mode_label", width=width, height=height,
                       color_discrete_map=_mode_label_color_map(mode_labels),
                       category_orders={"mode_label": mode_labels},
-                      facet_col="scenario" if data["scenario"].nunique() > 1 else None)
+                      facet_col=facet_col)
         figure = px.bar(**kwargs, barmode="relative" if reference is not None else "stack") if chart_type == "stacked_bar" else px.line(**kwargs, markers=True)
         apply_report_layout(figure)
         figure.update_layout(xaxis_title="Iteration", yaxis_title="Modal share difference" if reference is not None else "Modal share",

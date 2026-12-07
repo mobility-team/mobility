@@ -1,6 +1,7 @@
 ﻿"""Configured calibration, trip-count and trip-pattern diagnostics."""
 
 import hashlib
+import json
 import math
 from types import SimpleNamespace
 
@@ -69,6 +70,35 @@ def diagnostic(results, kind, *, view, steps="last", epsilon=None, group_columns
 
     selected_steps = results.selected_iterations(steps)
     if view == "history":
+        recorded = []
+        for context in results.run_contexts:
+            reader = getattr(getattr(context.run, "iterations", None), "read_diagnostic", None)
+            if not callable(reader):
+                recorded = []
+                break
+            for step in selected_steps:
+                row = reader(step)
+                if row is None:
+                    recorded = []
+                    break
+                recorded.append({**row, "scenario": context.scenario,
+                                 "sensitivity_case": context.sensitivity_case_id,
+                                 "day_type": context.day_type, "replication": context.replication})
+            if not recorded:
+                break
+        if recorded:
+            columns = ["scenario", "sensitivity_case", "day_type", "replication", "step", *_HISTORY_COLUMNS[kind]]
+            required = set(columns) - ({"trip_count_loss"} if kind == "calibration_loss" else set())
+            if all(required <= row.keys() for row in recorded):
+                digest = hashlib.sha256(json.dumps(recorded, sort_keys=True).encode()).hexdigest()
+                frame = pl.DataFrame(recorded).select([name for name in columns if name in recorded[0]]).with_columns(
+                    pl.col("step", "replication").cast(pl.Int32),
+                )
+                return Metric(
+                    name=f"{kind}_history", results=results, dependencies=[],
+                    query={"steps": tuple(selected_steps), "recorded_digest": digest},
+                    compute=lambda: frame, selected_iterations=(), requires_simulation=False,
+                )
         table = ScopedRunTable(results=results, table_name="iteration_metrics", iterations=steps)
 
         def compute_history():

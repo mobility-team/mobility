@@ -179,8 +179,9 @@ Acceptance requires a completed parity checklist, tests through normal `Populati
   scenario, sensitivity case, day type and mode, or explicit GIF paths.
 - Graph-only routing and transit geometry use the scenario's resolved first-step
   graph. Traffic geometry uses the graph resolved for each selected step.
-- Step checkpoints include recorded diagnostic rows. Earlier checkpoint formats
-  are invalidated; compatibility with saved data is not required.
+- Every simulation records per-step diagnostic rows independently of checkpoint
+  settings; checkpoints also include those rows for resume. Earlier checkpoint
+  formats are invalidated; compatibility with saved data is not required.
 - Diagnostic observations can be supplied as an unscoped Polars DataFrame or
   asset. Plots return figures unless an explicit destination requests export;
   cross-model comparisons are declarations using the reference selector above.

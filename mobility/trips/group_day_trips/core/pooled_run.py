@@ -483,16 +483,18 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         }
                     )
 
-                iteration_metrics = None
-                if self.parameters.outputs.checkpoint_each_step:
-                    iteration_metrics = {
-                        run_key: self.runs[run_key]._build_iteration_metrics_builder().history_row(
+                iteration_metrics = {}
+                for run_key, state in next_states.items():
+                    run = self.runs[run_key]
+                    row = run.iterations.read_diagnostic(iteration)
+                    if row is None:
+                        row = run._build_iteration_metrics_builder().history_row(
                             iteration=iteration, current_plans=state.current_plans,
                             current_plan_steps=state.current_plan_steps,
                             destination_saturation=state.destination_saturation,
                         )
-                        for run_key, state in next_states.items()
-                    }
+                        run.iterations.write_diagnostic(iteration, row)
+                    iteration_metrics[run_key] = row
                 self._write_checkpoint_manifest(
                     iteration,
                     diagnostics=[row for row in diagnostics if row["outer_step"] == iteration],
