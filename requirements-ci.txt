@@ -226,7 +226,7 @@ requests==2.34.2
     #   gtfs-kit
 retrying==1.4.2
     # via dash
-rich==14.3.4
+rich==15.0.0
     # via mobility-tools (pyproject.toml)
 rtree==1.4.1
     # via gtfs-kit
