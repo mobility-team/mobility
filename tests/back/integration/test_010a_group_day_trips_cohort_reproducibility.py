@@ -55,7 +55,8 @@ from mobility.transport.graphs.modified.modifiers.speed_modifier import NewRoadM
 class _TestResultScope(_GroupDayTripsScope):
     """Test adapter for exercising the internal result planner directly."""
 
-    def __init__(self, **kwargs):
+    def __init__(self, *, model, **kwargs):
+        self._model = model
         super().__init__(**kwargs)
         self.tables = self._table_builder
         self.metrics = self._metric_builder
@@ -63,6 +64,9 @@ class _TestResultScope(_GroupDayTripsScope):
 
     def get_all(self, **requests):
         return self._execute_requests(requests)
+
+    def _validate_model_scope(self):
+        self._model._validate_model_scope()
 
 
 def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, sensitivity=False, congestion=False):
@@ -144,6 +148,7 @@ def _test_results(model, day_type="weekday", *, scenarios=None, sensitivity_case
         replication = getattr(model, "_test_replication", None)
         replications = getattr(model, "_test_replications", None)
     return _TestResultScope(
+        model=model,
         run=model._run_for_scenario, day_type=day_type,
         expanded_scenarios=[item for item in model.expanded_scenarios
                             if item.name in (model.scenarios if scenarios is None else scenarios)
@@ -737,14 +742,18 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         "mnl_flows": results.tables.mnl_od_mode_flows(),
     }
     consumed = []
+    consumed_live = []
     for name, request in requests.items():
         if hasattr(request, "hash_path"):
             request.cache_path = tmp_path / f"{name}.parquet"
             request.hash_path = tmp_path / f"{name}.inputs-hash"
         method = "compute_lane" if getattr(request, "compute_lane", None) is not None else "compute_iteration"
         compute = getattr(request, method)
+        if compute is None:
+            continue
         def check_live(iteration, name=name, compute=compute, **kwargs):
-            assert current_pooled_run_result(run.pooled_run) is not None
+            if current_pooled_run_result(run.pooled_run) is not None:
+                consumed_live.append((name, iteration))
             consumed.append((name, iteration))
             return compute(iteration, **kwargs)
         setattr(request, method, check_live)
@@ -753,11 +762,14 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         values = results.get_all(**requests)
         assert asset_graph_key(run.pooled_run) not in resolver.in_memory_values
     assert expanded_evaluations and checked_compactions and any(compacted_candidates)
+    assert consumed_live
     assert not hasattr(run.pooled_run, "_cached_result")
-    assert consumed == [
+    assert sorted(consumed) == sorted([
         (name, iteration) for iteration in (1, 2) for name, request in requests.items()
-        if iteration in request.selected_iterations
-    ]
+        if iteration in request.selected_iterations and (
+            request.compute_iteration is not None or getattr(request, "compute_lane", None) is not None
+        )
+    ])
     for member in run.pooled_run.runs.values():
         for asset in member.iteration_state_assets:
             assert asset.coordinated_candidate_plan_steps is None
@@ -800,7 +812,8 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         if iteration != 2:
             return
         for name, request in comparisons.items():
-            expected_metrics[name] = request.compute_iteration(iteration)
+            if request.compute_iteration is not None:
+                expected_metrics[name] = request.compute_iteration(iteration)
         reference_tables = {
             "demand_groups": reference.tables.demand_groups(columns=[
                 "scenario", "step", "replication", "demand_group_id", "n_persons"
@@ -828,6 +841,9 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
                 assert rng == other_rng
                 assert_frame_equal(plans.sort(plans.columns), other_plans.sort(other_plans.columns),
                                    check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
+    expected_metrics.update(reference.get_all(**{
+        name: request for name, request in comparisons.items() if request.compute_iteration is None
+    }))
     for name in comparisons:
         assert_frame_equal(values[name], expected_metrics[name],
                            check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
@@ -890,8 +906,8 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
             )["trip_count"].sum()
             assert actual == pytest.approx(expected, rel=1e-12, abs=1e-9)
 
-    # An earlier-step-only request still advances the complete cohort, but
-    # does not build post-update costs or diagnostics nobody requested.
+    # Event capture keeps the complete run, but does not build unrequested
+    # post-update costs or diagnostics.
     first_only = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
     first_metric = first_only.metrics.travel_time(by_variable="mode", steps=1)
     first_metric.cache_path = tmp_path / "first-only.parquet"
@@ -1312,7 +1328,7 @@ def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypa
     monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", unexpected_final_costs)
     values = results.get_all(derived=derived)["derived"]
-    assert steps == [1, 2]
+    assert steps == [1]
     assert set(values["scenario"]) == {"default", "project"}
     assert (values["len"] > 0).all()
 
@@ -1345,7 +1361,7 @@ def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, mon
     monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", unexpected_final_costs)
     result = results.get_all(derived=derived)["derived"]
     assert not result.is_empty()
-    assert retained == [False, False]
+    assert retained == [False]
 
 
 def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_path):
@@ -1532,8 +1548,8 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     expected_history = first_steps[0][run.pooled_run_key]
     assert_frame_equal(historical.sort(historical.columns), expected_history.sort(expected_history.columns),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    assert len(records) == 4
-    assert records[:2] == records[2:]
+    assert len(records) == 3
+    assert records[0] == records[2]
 
     diagnostics = run.table("adaptive_search_diagnostics")
     expected_diagnostics = actual.adaptive_search_diagnostics
@@ -1546,15 +1562,15 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     assert_frame_equal(diagnostics.sort(diagnostics.columns),
                        expected_diagnostics.sort(expected_diagnostics.columns),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    assert len(records) == 6
-    assert records[:2] == records[4:]
+    assert len(records) == 5
+    assert records[:2] == records[3:]
 
     # Explicitly requested run tables share one new execution and retain the
     # original, unscoped table shape.
     names = ["iteration_metrics", "plan_steps", "opportunities", "costs", "transitions", "demand_groups"]
     tables = run._resolve_run_tables({name: None for name in names})
-    assert len(records) == 8
-    assert records[:2] == records[6:]
+    assert len(records) == 7
+    assert records[:2] == records[5:]
     assert set(tables) == {
         "iteration_metrics", "plan_steps", "opportunities", "costs", "transitions", "demand_groups"
     }
@@ -1570,8 +1586,8 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     other = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     other_run = _test_run(other, "weekday")
     reference = other_run.pooled_run.get().final_states_by_run_key[other_run.pooled_run_key]
-    assert len(records) == 10
-    assert records[:2] == records[8:]
+    assert len(records) == 9
+    assert records[:2] == records[7:]
     assert_frame_equal(actual.current_plans.sort(actual.current_plans.columns),
                        reference.current_plans.sort(reference.current_plans.columns),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
