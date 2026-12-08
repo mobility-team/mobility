@@ -18,7 +18,6 @@ from mobility.trips.group_day_trips import (
     PopulationGroupDayTrips,
 )
 from mobility.surveys.france import EMPMobilitySurvey
-from mobility.transport.modes.public_transport.gtfs.gtfs_router import GTFSRouter
 
 
 def _select_subway_endpoints(transport_zones: mobility.TransportZones) -> tuple[dict, dict]:
@@ -110,7 +109,7 @@ def _build_gtfs_zip(
     return str(gtfs_zip)
 
 
-def _build_modes(transport_zones: mobility.TransportZones, additional_gtfs_files, gtfs_sources_folder: str, *, congestion=False):
+def _build_modes(transport_zones: mobility.TransportZones, gtfs_files, *, congestion=False):
     car_mode = mobility.CarMode(transport_zones, congestion=congestion)
     walk_mode = mobility.WalkMode(transport_zones)
     bicycle_mode = mobility.BicycleMode(transport_zones)
@@ -130,11 +129,9 @@ def _build_modes(transport_zones: mobility.TransportZones, additional_gtfs_files
         first_intermodal_transfer=synthetic_gtfs_transfer,
         last_intermodal_transfer=synthetic_gtfs_transfer,
         routing_parameters=mobility.PublicTransportRoutingParameters(
-            gtfs_reference_date="2026-01-01",
-            gtfs_sources_folder=gtfs_sources_folder,
-            # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
-            additional_gtfs_files=additional_gtfs_files,
+            gtfs_source="files",
+
+            gtfs_files=gtfs_files,
             max_traveltime=10.0,
             max_perceived_time=10.0,
         ),
@@ -142,7 +139,7 @@ def _build_modes(transport_zones: mobility.TransportZones, additional_gtfs_files
     return [car_mode, walk_mode, bicycle_mode, public_transport_mode]
 
 
-def test_cohort_restart_with_public_transport_and_congestion(test_data, gtfs_sources_folder, monkeypatch, tmp_path):
+def test_cohort_restart_with_public_transport_and_congestion(test_data, monkeypatch, tmp_path):
     """Resuming a shared cohort keeps its allocations and random state with both networks."""
     from polars.testing import assert_frame_equal
     from mobility.trips.group_day_trips.iterations.iterations import Iterations
@@ -152,7 +149,6 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, gtfs_sou
             super().__init__(run_inputs_hash=run_inputs_hash, is_weekday=is_weekday, base_folder=tmp_path / "states")
 
     monkeypatch.setattr("mobility.trips.group_day_trips.core.run.Iterations", IsolatedIterations)
-    monkeypatch.setattr(GTFSRouter, "get_gtfs_files", lambda self, stops: [])
     zones = mobility.TransportZones(local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
                                     radius=test_data["transport_zones_radius"])
     feed = _build_gtfs_zip(zones, output_name="restart-test-line.zip", segment_travel_time=300.0)
@@ -160,7 +156,7 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, gtfs_sou
     setup = PopulationGroupDayTrips(
         outputs={"parameters": _test_output_declaration()},
         population=population,
-        modes=_build_modes(zones, [feed], gtfs_sources_folder, congestion=True),
+        modes=_build_modes(zones, [feed], congestion=True),
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=population)],
         surveys=[EMPMobilitySurvey()], scenarios=[mobility.Scenario(name="default"), mobility.Scenario(name="project")],
         parameters=GroupDayTripsParameters(
@@ -209,11 +205,8 @@ def _read_cppr_graph_edges(graph_path: str | pathlib.Path, output_path: pathlib.
 )
 def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parameter_values(
     test_data,
-    gtfs_sources_folder,
-    monkeypatch,
     tmp_path,
 ):
-    monkeypatch.setattr(GTFSRouter, "get_gtfs_files", lambda self, stops: [])
 
     transport_zones = mobility.TransportZones(
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
@@ -260,13 +253,13 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
         population=pop,
         modes=_build_modes(
             transport_zones,
-            additional_gtfs_files=mobility.ParameterValue.by_step(
+
+            gtfs_files=mobility.ParameterValue.by_step(
                 {
                     1: [slow_gtfs_zip],
                     2: [slow_gtfs_zip],
                 },
             ),
-            gtfs_sources_folder=gtfs_sources_folder,
         ),
         activities=[
             HomeActivity(),
@@ -282,13 +275,13 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
         population=pop,
         modes=_build_modes(
             transport_zones,
-            additional_gtfs_files=mobility.ParameterValue.by_step(
+
+            gtfs_files=mobility.ParameterValue.by_step(
                 {
                     1: [slow_gtfs_zip],
                     2: [fast_gtfs_zip],
                 },
             ),
-            gtfs_sources_folder=gtfs_sources_folder,
         ),
         activities=[
             HomeActivity(),

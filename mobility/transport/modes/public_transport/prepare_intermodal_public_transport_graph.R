@@ -25,7 +25,7 @@ args <- commandArgs(trailingOnly = TRUE)
 #   '{"max_travel_time": 0.3333333333333333, "average_speed": 15.0, "transfer_time": 2.0, "shortcuts_transfer_time": null, "shortcuts_locations": null}',
 #   '{"max_travel_time": 0.3333333333333333, "average_speed": 5.0, "transfer_time": 1.0, "shortcuts_transfer_time": null, "shortcuts_locations": null}',
 #   '',
-#   '{"start_time_min": 6.5, "start_time_max": 8.0, "max_traveltime": 1.0, "wait_time_coeff": 2.0, "transfer_time_coeff": 2.0, "no_show_perceived_prob": 0.2, "target_time": 8.0, "max_wait_time_at_destination": 0.25, "max_perceived_time": 2.0, "additional_gtfs_files": [], "expected_agencies": null}',
+#   '{"start_time_min": 6.5, "start_time_max": 8.0, "max_traveltime": 1.0, "wait_time_coeff": 2.0, "transfer_time_coeff": 2.0, "no_show_perceived_prob": 0.2, "target_time": 8.0, "max_wait_time_at_destination": 0.25, "max_perceived_time": 2.0, "gtfs_files": [], "expected_agencies": null}',
 #   'D:\\data\\mobility\\projects\\grand-geneve\\bicycle_public_transport_walk_intermodal_transport_graph\\simplified\\d313450666183d193cda1298f3b9f310-done'
 # )
 

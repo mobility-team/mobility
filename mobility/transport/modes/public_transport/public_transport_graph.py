@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import geopandas as gpd
 import numpy as np
-from typing import Annotated
+from typing import Annotated, Literal
 
 from importlib import resources
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -51,24 +51,28 @@ class PublicTransportGraph(FileAsset):
                 "with an explicit `gtfs_reference_date` and `gtfs_sources_folder`."
             )
         
-        gtfs_sources = GTFSSources(
-            gtfs_reference_date=parameters.gtfs_reference_date,
-            gtfs_sources_folder=parameters.gtfs_sources_folder,
-            countries=self.get_countries(transport_zones),
-            use_live_gtfs=parameters.use_live_gtfs,
-            max_gtfs_file_age_days=parameters.max_gtfs_file_age_days,
-            transport_zones=transport_zones,
-            excluded_gtfs_sources=parameters.excluded_gtfs_sources,
-            gtfs_service_start_date=parameters.gtfs_service_start_date,
-            gtfs_service_end_date=parameters.gtfs_service_end_date,
-        )
+        gtfs_sources = None
+        if parameters.gtfs_source != "files":
+            gtfs_sources = GTFSSources(
+                gtfs_reference_date=parameters.gtfs_reference_date,
+                gtfs_sources_folder=parameters.gtfs_sources_folder,
+                countries=self.get_countries(transport_zones),
+                use_live_gtfs=parameters.use_live_gtfs,
+                max_gtfs_file_age_days=parameters.max_gtfs_file_age_days,
+                transport_zones=transport_zones,
+                excluded_gtfs_sources=parameters.excluded_gtfs_sources,
+                gtfs_service_start_date=parameters.gtfs_service_start_date,
+                gtfs_service_end_date=parameters.gtfs_service_end_date,
+            )
 
         gtfs_router = GTFSRouter(
             transport_zones=transport_zones,
             gtfs_sources=gtfs_sources,
-            additional_gtfs_files=parameters.additional_gtfs_files,
+            gtfs_files=parameters.gtfs_files,
             expected_agencies=parameters.expected_agencies,
             gtfs_feed_priority=parameters.gtfs_feed_priority,
+            service_start_date=parameters.gtfs_service_start_date,
+            service_end_date=parameters.gtfs_service_end_date,
         )
 
         # R needs routing settings; source assets stay in the router.
@@ -202,12 +206,14 @@ class PublicTransportRoutingParameters(PublicTransportRoutingSettings):
 
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
-    additional_gtfs_files: Annotated[
+    gtfs_source: Literal["auto", "files", "both"] = "auto"
+    gtfs_files: Annotated[
         ParameterValue | SensitivityValue
         | list[str | pathlib.Path | CustomGTFS]
         | str | pathlib.Path | CustomGTFS | None,
         Field(default=None),
     ]
+
     expected_agencies: Annotated[list[str] | None, Field(default=None)]
     gtfs_feed_priority: Annotated[
         list[str],
@@ -265,12 +271,29 @@ class PublicTransportRoutingParameters(PublicTransportRoutingSettings):
         ),
     ]
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_old_gtfs_files_name(cls, values):
+        if isinstance(values, dict) and "additional_gtfs_files" in values:
+            raise ValueError("`additional_gtfs_files` was removed; use `gtfs_files` and set `gtfs_source='both'` to keep including automatically selected feeds.")
+        return values
+
     @model_validator(mode="after")
     def validate_sources(self) -> "PublicTransportRoutingParameters":
         if len(self.gtfs_feed_priority) != len(set(self.gtfs_feed_priority)):
             raise ValueError("gtfs_feed_priority must not contain duplicate feed IDs.")
-        if self.additional_gtfs_files == []:
-            self.additional_gtfs_files = None
+        if self.gtfs_files == []:
+            self.gtfs_files = None
+        if self.gtfs_source == "auto" and self.gtfs_files is not None:
+            raise ValueError("Set gtfs_source='both' to combine automatic feeds and gtfs_files, or 'files' to use only gtfs_files.")
+        if self.gtfs_source == "files" and self.gtfs_files is None:
+            raise ValueError("gtfs_source='files' requires gtfs_files.")
+        if self.gtfs_source == "files":
+            if (self.gtfs_service_start_date is None) != (self.gtfs_service_end_date is None):
+                raise ValueError("Provide both gtfs_service_start_date and gtfs_service_end_date.")
+            if self.gtfs_service_start_date:
+                GTFSSources.resolve_service_window(self.gtfs_service_start_date, self.gtfs_service_start_date, self.gtfs_service_end_date)
+            return self
         if self.gtfs_reference_date is None:
             raise ValueError(
                 "Public transport routing requires `gtfs_reference_date` "

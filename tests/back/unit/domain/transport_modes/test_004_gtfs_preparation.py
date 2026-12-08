@@ -581,9 +581,8 @@ def test_asset_writes_preparation_tables_and_invalidates_changed_manual_feed(
     path = write_feed(tmp_path / "feed.zip", feed_files)
     zone_asset = InMemoryAsset({"zones": "fixture"})
     monkeypatch.setattr(zone_asset, "get", lambda: zones)
-    asset = GTFSRouter(zone_asset, None, additional_gtfs_files=[path])
-    asset.prepare_gtfs_router(zone_asset, [path])
-    paths = asset.get_cached_asset()
+    asset = GTFSRouter(zone_asset, None, gtfs_files=[path])
+    paths = asset.create_and_get_asset()
     assert paths == asset.cache_path
     assert set(paths) == {"agency", "routes", "stops", "trips", "stop_times", "transfers", "stops_and_lines"}
     summary = gpd.read_file(paths["stops_and_lines"], layer="summary")
@@ -614,7 +613,7 @@ def test_asset_writes_preparation_tables_and_invalidates_changed_manual_feed(
         "20260908,20260915", "20261006,20261006"
     )
     write_feed(path, feed_files)
-    changed = GTFSRouter(zone_asset, None, additional_gtfs_files=[path])
+    changed = GTFSRouter(zone_asset, None, gtfs_files=[path])
     assert changed.inputs_hash != asset.inputs_hash
 
 
@@ -636,7 +635,7 @@ def test_stops_and_lines_counts_selected_journeys_and_keeps_both_directions(
     path = write_feed(tmp_path / "feed.zip", feed_files)
     zone_asset = InMemoryAsset({"zones": "fixture"})
     monkeypatch.setattr(zone_asset, "get", lambda: zones)
-    asset = GTFSRouter(zone_asset, None, additional_gtfs_files=[path])
+    asset = GTFSRouter(zone_asset, None, gtfs_files=[path])
 
     # Writing again replaces the map rather than appending duplicate features.
     for _ in range(2):
@@ -660,9 +659,10 @@ def test_version_changes_invalidate_timetable_graph_and_downstream_assets(
     zones = InMemoryAsset({"zones": "fixture"})
     zones.countries = ["fr"]
     parameters = graph_module.PublicTransportRoutingParameters(
+        gtfs_source="both",
         gtfs_reference_date="2026-09-01",
         gtfs_sources_folder=str(tmp_path),
-        additional_gtfs_files=[str(write_feed(tmp_path / "feed.zip", feed_files))],
+        gtfs_files=[str(write_feed(tmp_path / "feed.zip", feed_files))],
     )
     file_asset_init = FileAsset.__init__
     monkeypatch.setattr(graph_module, "GTFSSources", lambda **kwargs: None)
