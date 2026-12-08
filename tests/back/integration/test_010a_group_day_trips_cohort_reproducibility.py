@@ -391,7 +391,7 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
     # The file is an identity input only: constructing these requests does not
     # open it as a timetable or run the simulation.
     setup.modes[0].routing_parameters = SimpleNamespace(
-        additional_gtfs_files=mobility.ParameterValue.by_scenario(
+        gtfs_files=mobility.ParameterValue.by_scenario(
             default=None, project=[str(feed)]
         )
     )

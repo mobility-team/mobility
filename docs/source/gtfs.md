@@ -3,6 +3,28 @@
 
 Mobility combines GTFS feeds into one Tuesday timetable for the study area.
 
+## Choose feeds
+
+`gtfs_source` controls which feeds Mobility uses:
+
+- `"auto"` (the default) selects feeds for the study area.
+- `"files"` uses only the supplied `gtfs_files`, without looking up sources.
+- `"both"` combines automatically selected feeds and `gtfs_files`.
+
+For example, to use your own timetable without source discovery:
+
+```python
+routing_parameters = mobility.PublicTransportRoutingParameters(
+    gtfs_source="files",
+    gtfs_files=["inputs/timetable.zip"],
+)
+```
+
+Files-only mode does not require `gtfs_reference_date` or `gtfs_sources_folder`.
+You can still set both service dates to choose the period to model. The old
+`additional_gtfs_files` argument has been removed: use `gtfs_files` and
+`gtfs_source="both"` to retain its previous behaviour.
+
 ## Freeze sources
 
 ```python
@@ -20,7 +42,7 @@ If an archive is missing, Mobility stops and lists the affected feeds. You can o
 
 ## Choose service dates
 
-By default, Mobility looks at the 28 days starting on the reference date and selects the Tuesday with the most scheduled stop visits, taking calendar exceptions into account. This describes the level of service, not passenger demand. Set both `gtfs_service_start_date` and `gtfs_service_end_date` to use another window, or set both to the same Tuesday to model that particular day.
+For automatically selected feeds, Mobility looks at the 28 days starting on the reference date and selects the Tuesday with the most scheduled stop visits, taking calendar exceptions into account. For files-only feeds without service dates, it considers the dates available in the files. This describes the level of service, not passenger demand. Set both `gtfs_service_start_date` and `gtfs_service_end_date` to use another window, or set both to the same Tuesday to model that particular day.
 
 An old archive can still contain valid service, so Mobility does not limit archive age by default. You can set `max_gtfs_file_age_days` if you need a limit, and use `expected_agencies` to require particular operators on the selected day.
 
@@ -119,6 +141,6 @@ builder.add_line([("a", "b", 27 * 60)],
 custom_gtfs = builder.build_asset()
 ```
 
-Pass the result as `additional_gtfs_files=[custom_gtfs]`. The generated service runs daily from 2000 through 2100, and its ZIP is cached from the builder's inputs. Later edits to the builder do not change an existing asset.
+Pass the result as `gtfs_files=[custom_gtfs]` with `gtfs_source="files"` or `"both"`. The generated service runs daily from 2000 through 2100, and its ZIP is cached from the builder's inputs. Later edits to the builder do not change an existing asset.
 
 You can also pass paths to external ZIPs. After editing one of those files, recreate the mode so Mobility can hash the new contents. The builder's `write_zip()` and `write_project_zip()` methods remain available when you need to write a ZIP directly.

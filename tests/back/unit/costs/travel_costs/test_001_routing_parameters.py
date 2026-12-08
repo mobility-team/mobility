@@ -60,9 +60,11 @@ def test_public_transport_routing_parameters_exposes_explicit_outer_distance():
 
 def test_public_transport_routing_parameters_resolve_list_profiles_by_step():
     params = PublicTransportRoutingParameters(
+        gtfs_source="both",
         gtfs_reference_date="2025-01-01",
         gtfs_sources_folder="inputs/gtfs_sources",
-        additional_gtfs_files=ParameterValue.by_step(
+
+        gtfs_files=ParameterValue.by_step(
             {
                 1: ["base.zip"],
                 2: ["base.zip", "event.zip"],
@@ -73,15 +75,17 @@ def test_public_transport_routing_parameters_resolve_list_profiles_by_step():
     step_1 = resolve_parameter_values(params, iteration=1)
     step_2 = resolve_parameter_values(params, iteration=2)
 
-    assert step_1.additional_gtfs_files == ["base.zip"]
-    assert step_2.additional_gtfs_files == ["base.zip", "event.zip"]
+    assert step_1.gtfs_files == ["base.zip"]
+    assert step_2.gtfs_files == ["base.zip", "event.zip"]
 
 
 def test_public_transport_routing_parameters_resolve_scenario_gtfs_files():
     params = PublicTransportRoutingParameters(
+        gtfs_source="both",
         gtfs_reference_date="2025-01-01",
         gtfs_sources_folder="inputs/gtfs_sources",
-        additional_gtfs_files=ParameterValue.by_scenario_and_step(
+
+        gtfs_files=ParameterValue.by_scenario_and_step(
             baseline=None,
             saleve_jura={
                 1: [],
@@ -90,18 +94,18 @@ def test_public_transport_routing_parameters_resolve_scenario_gtfs_files():
         )
     )
 
-    assert params.additional_gtfs_files.scenario_names() == {"baseline", "saleve_jura"}
+    assert params.gtfs_files.scenario_names() == {"baseline", "saleve_jura"}
 
     baseline = resolve_parameter_values(params, scenario="baseline", iteration=1)
     saleve_jura_1 = resolve_parameter_values(params, scenario="saleve_jura", iteration=1)
     saleve_jura_5 = resolve_parameter_values(params, scenario="saleve_jura", iteration=5)
 
     assert isinstance(baseline, PublicTransportRoutingParameters)
-    assert baseline.additional_gtfs_files is None
+    assert baseline.gtfs_files is None
 
     assert isinstance(saleve_jura_1, PublicTransportRoutingParameters)
-    assert saleve_jura_1.additional_gtfs_files is None
-    assert saleve_jura_5.additional_gtfs_files == ["rer.zip"]
+    assert saleve_jura_1.gtfs_files is None
+    assert saleve_jura_5.gtfs_files == ["rer.zip"]
 
 
 def test_scenario_generalized_cost_parameter_uses_default_fallback():

@@ -18,12 +18,43 @@ from mobility.transport.modes.public_transport.gtfs_builder import GTFSBuilder
 from mobility.trips.group_day_trips.core.run import _timetable_file_hashes
 
 
+def test_file_only_gtfs_does_not_discover_sources(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    feed = tmp_path / "feed.zip"
+    feed.write_bytes(b"feed")
+    zones = InMemoryAsset({"zones": "test"})
+    discovery = Mock(side_effect=AssertionError("unexpected catalogue access"))
+    monkeypatch.setattr(graph_module, "GTFSSources", discovery)
+    parameters = graph_module.PublicTransportRoutingParameters(
+        gtfs_source="files", gtfs_files=[feed]
+    )
+    graph = graph_module.PublicTransportGraph(zones, parameters)
+    assert graph.gtfs_router.gtfs_sources is None
+    assert graph.gtfs_router.inputs["gtfs_files"] == [feed]
+    discovery.assert_not_called()
+
+
+def test_old_gtfs_files_name_has_migration_message():
+    with pytest.raises(ValueError, match="gtfs_files.*gtfs_source='both'"):
+        graph_module.PublicTransportRoutingParameters(additional_gtfs_files=["feed.zip"])
+
+
+@pytest.mark.parametrize("options", [
+    {"gtfs_source": "files"},
+    {"gtfs_source": "auto", "gtfs_files": ["feed.zip"]},
+])
+def test_gtfs_source_rejects_ambiguous_inputs(options):
+    with pytest.raises(ValueError, match="gtfs_files"):
+        graph_module.PublicTransportRoutingParameters(**options)
+
+
 def test_run_timetable_identity_tracks_selected_file_contents(tmp_path):
     feed = tmp_path / "service.zip"
     feed.write_bytes(b"first")
     missing = tmp_path / "not-selected.zip"
     mode = SimpleNamespace(routing_parameters=SimpleNamespace(
-        additional_gtfs_files=ParameterValue.by_scenario_and_step(
+
+        gtfs_files=ParameterValue.by_scenario_and_step(
             default=None, project={1: None, 2: [str(feed)]},
             other=[str(missing)],
         )
@@ -38,7 +69,7 @@ def test_run_timetable_identity_tracks_selected_file_contents(tmp_path):
 
 
 @pytest.mark.parametrize("generated", [False, True])
-def test_additional_gtfs_files_are_selected_for_each_scenario_and_iteration(
+def test_gtfs_files_are_selected_for_each_scenario_and_iteration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generated: bool
 ) -> None:
     """Define a future service before selecting the iteration that introduces it."""
@@ -70,9 +101,11 @@ def test_additional_gtfs_files_are_selected_for_each_scenario_and_iteration(
         first_leg_mode=walk,
         last_leg_mode=walk,
         routing_parameters=pt_module.PublicTransportRoutingParameters(
+            gtfs_source="both",
             gtfs_reference_date="2026-07-24",
             gtfs_sources_folder=tmp_path / "sources",
-            additional_gtfs_files=ParameterValue.by_scenario_and_step(
+
+            gtfs_files=ParameterValue.by_scenario_and_step(
                 default=None, serm={1: [], 5: [additional_source]}
             ),
         ),
@@ -91,13 +124,13 @@ def test_additional_gtfs_files_are_selected_for_each_scenario_and_iteration(
         assert resolved.travel_costs.inputs_hash != hash_inputs(old_cost_inputs)
         graphs[scenario, iteration] = graph
         settings = graph.inputs["parameters"]
-        assert "additional_gtfs_files" not in type(settings).model_fields
+        assert "gtfs_files" not in type(settings).model_fields
         assert "gtfs_reference_date" not in type(settings).model_fields
         assert resolved.travel_costs.inputs["parameters"] is settings
         assert resolved.travel_costs.intermodal_graph.inputs["parameters"] is settings
         assert settings.model_dump(mode="json")["wait_time_coeff"] == 2.0
         expected = [additional_source] if scenario == "serm" and iteration >= 5 else None
-        sources = graph.gtfs_router.inputs["additional_gtfs_files"]
+        sources = graph.gtfs_router.inputs["gtfs_files"]
         if generated and expected:
             # Parameter resolution may copy assets; their input identity is retained.
             assert [source.inputs_hash for source in sources] == [additional_source.inputs_hash]
@@ -115,7 +148,7 @@ def test_additional_gtfs_files_are_selected_for_each_scenario_and_iteration(
         assert _timetable_file_hashes([mode], "serm", 5) == {}
         # Recreating an unchanged service must reuse the graph.
         parameters = mode.routing_parameters
-        parameters.additional_gtfs_files = ParameterValue.by_scenario_and_step(
+        parameters.gtfs_files = ParameterValue.by_scenario_and_step(
             default=None, serm={1: [], 5: [builder.build_asset()]}
         )
         repeated = mode.for_iteration(5, scenario="serm")
@@ -124,7 +157,7 @@ def test_additional_gtfs_files_are_selected_for_each_scenario_and_iteration(
         assert not additional_source.cache_path.exists()
 
         builder.add_line([("a", "b", 60)], start_time=1200, end_time=1800, period=150)
-        parameters.additional_gtfs_files = ParameterValue.by_scenario_and_step(
+        parameters.gtfs_files = ParameterValue.by_scenario_and_step(
             default=None, serm={1: [], 5: [builder.build_asset()]}
         )
     else:
