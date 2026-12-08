@@ -34,9 +34,9 @@ as simulation steps become available; some dependencies can require separate
 work. Requesting initial demand groups alone does not run the behavior model.
 Metric tables are cached; raw tables are transient.
 
-Exporting Plotly plots as image files, or rendering animation frames, requires
-Google Chrome. If it is not installed, run `plotly_get_chrome` in the Mobility
-environment. Returning a plot as a figure does not require Chrome.
+Exporting Plotly plots as images, or rendering animation frames, requires a
+compatible browser. See [Plotly's static image export documentation](https://plotly.com/python/static-image-export/)
+for setup. Returning a plot as a figure does not require a browser.
 
 When every requested simulation output selects numbered steps, the model can
 stop after the highest selected step. Requests for the final result, full
