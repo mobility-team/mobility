@@ -2289,6 +2289,7 @@ def test_saved_diagnostic_history_does_not_run_simulation(tmp_path, monkeypatch)
         iterations = Iterations(run_inputs_hash="saved", is_weekday=True, base_folder=tmp_path)
         row = {name: 3.0 for name in IterationMetricsHistory.schema()}
         row["step"] = 1
+        row["trip_count_loss"] = row.pop("trip_count_loss")
         iterations.write_diagnostic(1, row)
         context.run.iterations = iterations
     def reject(*args, **kwargs):
@@ -2306,7 +2307,9 @@ def test_saved_diagnostic_history_does_not_run_simulation(tmp_path, monkeypatch)
     assert values["loss"]["total_loss"].to_list() == [3.0] * len(results.run_contexts)
     assert values["entropy"]["observed_entropy"].to_list() == [3.0] * len(results.run_contexts)
     assert values["trips"]["trip_count_loss"].to_list() == [3.0] * len(results.run_contexts)
-    assert values["steps"].collect()["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+    steps = values["steps"].collect()
+    assert steps["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+    assert steps.columns == [*IterationMetricsHistory.schema(), "scenario", "sensitivity_case", "day_type", "replication"]
     values["steps"].close()
 
 

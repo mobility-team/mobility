@@ -9,6 +9,7 @@ import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
+from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
 from mobility.trips.group_day_trips.results.selection import (
     last_iteration_for_run, selected_iterations, validate_iterations,
 )
@@ -245,9 +246,11 @@ class ScopedRunTable(InMemoryAsset):
                           for context in self.run_contexts if context.run.pooled_run is coordinator}
                 selected = [row for row in selected if (row["scenario"], row["sensitivity_case"],
                             row["day_type"], row["replication"]) in scopes]
-            table = pl.DataFrame(selected or self.recorded_diagnostics).with_columns(
-                pl.col("step", "replication").cast(pl.Int32)
-            ).lazy()
+            table = pl.DataFrame(selected or self.recorded_diagnostics).select(
+                *[pl.col(name).cast(dtype) for name, dtype in IterationMetricsHistory.schema().items()],
+                "scenario", "sensitivity_case", "day_type",
+                pl.col("replication").cast(pl.Int32),
+            ).with_columns(pl.col("step").cast(pl.Int32)).lazy()
             if not selected:
                 table = table.limit(0)
             return self._select_columns(table)
