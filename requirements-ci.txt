@@ -154,7 +154,7 @@ pillow==13.0.0
     #   matplotlib
 platformdirs==4.14.9
     # via choreographer
-plotly==6.9.0
+plotly==7.2.0
     # via
     #   mobility-tools (pyproject.toml)
     #   dash
@@ -228,7 +228,7 @@ requests==2.34.2
     #   gtfs-kit
 retrying==1.4.2
     # via dash
-rich==14.3.4
+rich==15.0.0
     # via mobility-tools (pyproject.toml)
 rtree==1.4.1
     # via gtfs-kit
