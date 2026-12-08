@@ -152,7 +152,7 @@ pillow==13.0.0
     #   matplotlib
 platformdirs==4.14.9
     # via choreographer
-plotly==6.9.0
+plotly==7.2.0
     # via
     #   mobility-tools (pyproject.toml)
     #   dash
