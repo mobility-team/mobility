@@ -39,6 +39,19 @@ from mobility.trips.group_day_trips.results.plots import (
 from mobility.group_day_trips import outputs as day_trip_outputs
 
 
+@pytest.fixture
+def plotly_svg_writer(monkeypatch):
+    """Keep export and figure checks independent of the Chrome renderer."""
+    calls = []
+
+    def write_image(figure, path, **kwargs):
+        calls.append((figure, Path(path)))
+        Path(path).write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+
+    monkeypatch.setattr(BaseFigure, "write_image", write_image)
+    return calls
+
+
 class _Results(_GroupDayTripsScope):
     """Test adapter for exercising the internal result planner directly."""
 
@@ -2764,7 +2777,7 @@ def test_activity_duration_distribution_and_time_series_can_plot(tmp_path, monke
     assert time_series_fig.layout.barmode == "stack"
 
 
-def test_activity_plot_exports_are_explicit_and_share_calculations(tmp_path, monkeypatch):
+def test_activity_plot_exports_are_explicit_and_share_calculations(tmp_path, monkeypatch, plotly_svg_writer):
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
@@ -2791,6 +2804,8 @@ def test_activity_plot_exports_are_explicit_and_share_calculations(tmp_path, mon
     assert outputs["time_svg"] == time_path
     assert duration_path.read_text(encoding="utf-8").lstrip().startswith("<svg")
     assert time_path.read_text(encoding="utf-8").lstrip().startswith("<svg")
+    assert len(plotly_svg_writer) == 2
+    assert all(isinstance(figure, BaseFigure) and path.suffix == ".svg" for figure, path in plotly_svg_writer)
 
 
 def test_configured_demand_group_and_opportunity_views_share_work(tmp_path, monkeypatch):
@@ -3210,7 +3225,7 @@ def test_reference_gap_map_uses_diverging_colors(tmp_path, monkeypatch):
     assert zone_calls[0]["args"][1]["gap"].to_list() == pytest.approx([0.0, 0.0])
 
 
-def test_configured_od_flows_filter_modes_and_share_the_map_calculation(tmp_path, monkeypatch):
+def test_configured_od_flows_filter_modes_and_share_the_map_calculation(tmp_path, monkeypatch, plotly_svg_writer):
     from mobility.trips.group_day_trips.results import od_flows
 
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
@@ -3262,6 +3277,7 @@ def test_configured_od_flows_filter_modes_and_share_the_map_calculation(tmp_path
     assert calls[0][1]["label_sizes"] == (12, 8, 5)
     assert calls[0][1]["label_color"] == "green"
     assert result["export"].read_text(encoding="utf-8").lstrip().startswith("<svg")
+    assert len(plotly_svg_writer) == 1 and isinstance(plotly_svg_writer[0][0], BaseFigure)
 
 
 def test_od_flow_mode_counts_include_empty_replications(tmp_path):
@@ -3679,7 +3695,7 @@ def test_waterfall_late_step_keeps_initial_utility_baseline(tmp_path, monkeypatc
     assert list(trace.measure)[:2] == ["absolute", "absolute"]
 
 
-def test_combined_travel_indicators_with_missing_modes(tmp_path, monkeypatch):
+def test_combined_travel_indicators_with_missing_modes(tmp_path, monkeypatch, plotly_svg_writer):
 
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
@@ -3732,6 +3748,7 @@ def test_combined_travel_indicators_with_missing_modes(tmp_path, monkeypatch):
     assert {annotation.text for annotation in output["plot"].layout.annotations} == {"Trips", "Travel time", "Distance"}
     assert output["plot"].layout.yaxis.matches is None
     assert output["export"].read_text(encoding="utf-8").lstrip().startswith("<svg")
+    assert len(plotly_svg_writer) == 1 and isinstance(plotly_svg_writer[0][0], BaseFigure)
 
 
 def test_combined_indicators_include_replications_missing_a_mode(tmp_path, monkeypatch):
