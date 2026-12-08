@@ -32,10 +32,9 @@ from mobility.trips.group_day_trips import (
     GroupDayTripsRunParameters,
     PopulationGroupDayTrips,
 )
-from mobility.trips.group_day_trips.core.multi_scenario_run import MultiScenarioRunAsset
-from mobility.trips.group_day_trips.core.coordinated_run_result import current_coordinated_result
+from mobility.trips.group_day_trips.core.pooled_run import PooledRunAsset
+from mobility.trips.group_day_trips.core.pooled_run_result import current_pooled_run_result
 from mobility.trips.group_day_trips.core.multi_scenario import allocation_od_mode_flows, represented_od_mode_flows
-from mobility.trips.group_day_trips.core.metrics import RunMetrics
 from mobility.trips.group_day_trips.core.run import Run
 from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
 from mobility.trips.group_day_trips.iterations.iterations import Iterations
@@ -48,9 +47,26 @@ from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringContext
 from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringLookup
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.result_table import ResultTable
-from mobility.trips.group_day_trips.results.results import GroupDayTripsResults
+from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
 from mobility.trips.group_day_trips.transitions.transition_schema import TRANSITION_EVENT_SCHEMA
 from mobility.transport.graphs.modified.modifiers.speed_modifier import NewRoadModifier
+
+
+class _TestResultScope(_GroupDayTripsScope):
+    """Test adapter for exercising the internal result planner directly."""
+
+    def __init__(self, *, model, **kwargs):
+        self._model = model
+        super().__init__(**kwargs)
+        self.tables = self._table_builder
+        self.metrics = self._metric_builder
+        self.diagnostics = self.tables
+
+    def get_all(self, **requests):
+        return self._execute_requests(requests)
+
+    def _validate_model_scope(self):
+        self._model._validate_model_scope()
 
 
 def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, sensitivity=False, congestion=False):
@@ -120,7 +136,7 @@ def _test_run(model, day_type="weekday", *, scenario=None, sensitivity_case=None
     if sensitivity_case is not None:
         scenario = next(item for item in model.expanded_scenarios
                         if item.name == (scenario or "default") and item.sensitivity_case_id == sensitivity_case.case_id)
-    return model._cohort_run(
+    return model._run_for_scenario(
         day_type, scenario=scenario, replication=0 if replication is None else replication,
     )
 
@@ -131,8 +147,9 @@ def _test_results(model, day_type="weekday", *, scenarios=None, sensitivity_case
     if replication is None and replications is None:
         replication = getattr(model, "_test_replication", None)
         replications = getattr(model, "_test_replications", None)
-    return GroupDayTripsResults(
-        run=model._cohort_run, day_type=day_type,
+    return _TestResultScope(
+        model=model,
+        run=model._run_for_scenario, day_type=day_type,
         expanded_scenarios=[item for item in model.expanded_scenarios
                             if item.name in (model.scenarios if scenarios is None else scenarios)
                             and item.sensitivity_case_id in {"base" if case is None else case.case_id
@@ -175,7 +192,7 @@ def test_restricted_choices_keep_the_same_transition_probabilities(test_data, mo
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", expand_unit_choices)
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
     with asset_resolution_context():
-        _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+        _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
     assert checked, "The test must compare at least one restricted choice set."
 
 
@@ -213,7 +230,7 @@ def test_context_transition_distances_match_unit_calculation(test_data, monkeypa
 
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", compare)
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
-    _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+    _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
     assert BehaviorChangeScope.MODE_REPLANNING in checked
 
 
@@ -227,7 +244,7 @@ def test_intermediate_restricted_scoring_preserves_reachable_flows(test_data, mo
         BehaviorChangePhase(start_step=2, scope=scope)
     ]
     evaluate = PlanUpdater.evaluate_candidate_pool
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
     checked = []
     scored_scopes = []
 
@@ -267,9 +284,9 @@ def test_intermediate_restricted_scoring_preserves_reachable_flows(test_data, mo
         return result
 
     monkeypatch.setattr(PlanUpdater, "evaluate_candidate_pool", compare)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
-    _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+    _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
     assert checked, "The test must compare at least one restricted scoring batch."
     assert all(actual <= full for actual, full in checked)
     assert any(actual < full for actual, full in checked)
@@ -287,7 +304,7 @@ def test_single_scenario_and_batch_do_not_build_a_reusable_plan_catalogue(test_d
     monkeypatch.setattr(PlanCatalogue, "from_candidates", classmethod(unexpected_cache))
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
     with asset_resolution_context():
-        _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+        _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
 
 
 def test_single_batch_only_estimates_allocation_when_flows_are_requested(test_data, monkeypatch, tmp_path, caplog):
@@ -334,7 +351,7 @@ def test_time_index_reuse_preserves_cohort_results_and_random_state(test_data, m
     setup = make_setup(test_data, n_steps=2)
     setup.parameters.adaptive_search.max_search_batches = 2
     assign = plan_updater_module.assign_time_sequence_ids
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
     use_cache = [True]
     hits = []
     states = []
@@ -353,12 +370,12 @@ def test_time_index_reuse_preserves_cohort_results_and_random_state(test_data, m
 
     monkeypatch.setattr(plan_updater_module, "assign_time_sequence_ids", assign_with_optional_cache)
     monkeypatch.setattr(shared_pool_module, "assign_time_sequence_ids", assign_with_optional_cache)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_state)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_state)
     for enabled in (True, False):
         use_cache[0] = enabled
         cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
         with asset_resolution_context():
-            _test_run(cohort, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+            _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
     assert hits
     assert len(states) == 4
     for (actual_ids, actual_states), (expected_ids, expected_states) in zip(states[:2], states[2:]):
@@ -392,8 +409,8 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
         return (
             run.run_context.inputs_hash,
             run.iterations.run_inputs_hash,
-            run.coordinated_run_asset.inputs_hash,
-            run.coordinated_run_asset._checkpoint_cohort_hash,
+            run.pooled_run.inputs_hash,
+            run.pooled_run._pooled_run_checkpoint_hash,
             metric.inputs_hash,
             run.iteration_state_assets[0].inputs_hash,
             run.iteration_transport_cost_assets[1].congestion_flows.inputs_hash,
@@ -452,20 +469,20 @@ def test_configured_output_cohort_has_all_scenarios_and_sensitivity_cases(test_d
         outputs={"trips": day_trip_outputs.trip_count(by_variable="mode", scenarios="default")},
     )
     plan = model.explain()
-    assert plan["cohort_member_count"] == 4
+    assert plan["run_count"] == 4
     assert {(item["scenario"], item["sensitivity_case"]) for item in plan["lanes"][0]["cohort"]} == {
         ("default", "base"), ("project", "base"),
         ("default", "car_cost_1"), ("project", "car_cost_1"),
     }
     contexts = model.run_contexts
-    assert len({id(context.run.coordinated_run_asset) for context in contexts}) == 1
+    assert len({id(context.run.pooled_run) for context in contexts}) == 1
 
 
 def test_dag_viewer_uses_configured_scenario_and_sensitivity_contexts(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=1, n_replications=2, sensitivity=True)
     monkeypatch.setattr(dag_ui, "_raise_if_dash_is_missing", lambda: None)
     monkeypatch.setattr(
-        MultiScenarioRunAsset, "get",
+        PooledRunAsset, "get",
         lambda *args, **kwargs: pytest.fail("The DAG viewer must not run the simulation."),
     )
     monkeypatch.setattr(dag_ui, "create_asset_dag_app_from_graph", lambda graph, **kwargs: graph)
@@ -505,7 +522,7 @@ def test_configured_output_matches_joint_scenario_results(test_data, tmp_path, m
     setup = make_setup(test_data, n_steps=1)
     reference_model = _test_model(setup, scenarios=["default", "project"], replication=0)
     reference_run = _test_run(reference_model)
-    reference_coordinator = reference_run.coordinated_run_asset
+    reference_coordinator = reference_run.pooled_run
     reference_states = reference_coordinator.get().final_states_by_run_key
     reference = pl.concat([
         reference_states[key].current_plan_steps
@@ -522,7 +539,7 @@ def test_configured_output_matches_joint_scenario_results(test_data, tmp_path, m
         scenarios=[Scenario(name="default"), Scenario(name="project")],
         outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
     )
-    assert model._cohort_run("weekday") is not reference_run
+    assert model._run_for_scenario("weekday") is not reference_run
     metric_init = Metric.__init__
 
     def isolated_metric(metric, *args, **kwargs):
@@ -587,7 +604,7 @@ def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_p
         metric = _test_results(cohort, scenarios=["default"]).metrics.trip_count(by_variable="mode")
         return (
             run.run_context.inputs_hash, run.iterations.run_inputs_hash,
-            run.coordinated_run_asset._checkpoint_cohort_hash,
+            run.pooled_run._pooled_run_checkpoint_hash,
             metric.inputs_hash, run.iteration_state_assets[0].inputs_hash,
             run.iteration_transport_cost_assets[1].congestion_flows.inputs_hash,
         )
@@ -609,8 +626,8 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data, record_events=True)
     steps = []
     final_states = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
-    finalize = MultiScenarioRunAsset._finalize_cohort
+    advance = PooledRunAsset._advance_pooled_run_step
+    finalize = PooledRunAsset._finalize_pooled_run
     expand = PlanUpdater.expand_context_evaluation
     compact = CompactCandidateSteps.from_frame
     expanded_evaluations = []
@@ -666,8 +683,8 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         final_states.append(result)
         return result
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", record_final)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", record_final)
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", record_evaluation)
     monkeypatch.setattr(CompactCandidateSteps, "from_frame", classmethod(check_compaction))
     cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
@@ -725,28 +742,35 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         "mnl_flows": results.tables.mnl_od_mode_flows(),
     }
     consumed = []
+    consumed_live = []
     for name, request in requests.items():
         if hasattr(request, "hash_path"):
             request.cache_path = tmp_path / f"{name}.parquet"
             request.hash_path = tmp_path / f"{name}.inputs-hash"
         method = "compute_lane" if getattr(request, "compute_lane", None) is not None else "compute_iteration"
         compute = getattr(request, method)
+        if compute is None:
+            continue
         def check_live(iteration, name=name, compute=compute, **kwargs):
-            assert current_coordinated_result(run.coordinated_run_asset) is not None
+            if current_pooled_run_result(run.pooled_run) is not None:
+                consumed_live.append((name, iteration))
             consumed.append((name, iteration))
             return compute(iteration, **kwargs)
         setattr(request, method, check_live)
 
     with asset_resolution_context() as resolver:
         values = results.get_all(**requests)
-        assert asset_graph_key(run.coordinated_run_asset) not in resolver.in_memory_values
+        assert asset_graph_key(run.pooled_run) not in resolver.in_memory_values
     assert expanded_evaluations and checked_compactions and any(compacted_candidates)
-    assert not hasattr(run.coordinated_run_asset, "_cached_result")
-    assert consumed == [
+    assert consumed_live
+    assert not hasattr(run.pooled_run, "_cached_result")
+    assert sorted(consumed) == sorted([
         (name, iteration) for iteration in (1, 2) for name, request in requests.items()
-        if iteration in request.selected_iterations
-    ]
-    for member in run.coordinated_run_asset.runs.values():
+        if iteration in request.selected_iterations and (
+            request.compute_iteration is not None or getattr(request, "compute_lane", None) is not None
+        )
+    ])
+    for member in run.pooled_run.runs.values():
         for asset in member.iteration_state_assets:
             assert asset.coordinated_candidate_plan_steps is None
             assert asset.coordinated_current_plans is None
@@ -788,7 +812,8 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         if iteration != 2:
             return
         for name, request in comparisons.items():
-            expected_metrics[name] = request.compute_iteration(iteration)
+            if request.compute_iteration is not None:
+                expected_metrics[name] = request.compute_iteration(iteration)
         reference_tables = {
             "demand_groups": reference.tables.demand_groups(columns=[
                 "scenario", "step", "replication", "demand_group_id", "n_persons"
@@ -807,7 +832,7 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         })
 
     with asset_resolution_context():
-        _test_run(other, "weekday").coordinated_run_asset.get(step_consumer=consume_reference)
+        _test_run(other, "weekday").pooled_run.get(step_consumer=consume_reference)
         assert len(steps) == 4
         for (ids, states), (other_ids, other_states) in zip(steps[:2], steps[2:]):
             assert ids == other_ids
@@ -816,6 +841,9 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
                 assert rng == other_rng
                 assert_frame_equal(plans.sort(plans.columns), other_plans.sort(other_plans.columns),
                                    check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
+    expected_metrics.update(reference.get_all(**{
+        name: request for name, request in comparisons.items() if request.compute_iteration is None
+    }))
     for name in comparisons:
         assert_frame_equal(values[name], expected_metrics[name],
                            check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
@@ -871,15 +899,15 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
     assert set(search_diagnostics["outer_step"].unique()) == {1, 2}
     for iteration, (_, states) in enumerate(steps[:2], start=1):
         for key, (_, _, frame) in states.items():
-            scenario = run.coordinated_run_asset.runs[key].scenario
+            scenario = run.pooled_run.runs[key].scenario
             expected = frame.filter(pl.col("activity_seq_id") != 0)["n_persons"].sum()
             actual = values["history"].filter(
                 (pl.col("step") == iteration) & (pl.col("scenario") == scenario)
             )["trip_count"].sum()
             assert actual == pytest.approx(expected, rel=1e-12, abs=1e-9)
 
-    # An earlier-step-only request still advances the complete cohort, but
-    # does not build post-update costs or diagnostics nobody requested.
+    # Event capture keeps the complete run, but does not build unrequested
+    # post-update costs or diagnostics.
     first_only = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
     first_metric = first_only.metrics.travel_time(by_variable="mode", steps=1)
     first_metric.cache_path = tmp_path / "first-only.parquet"
@@ -899,7 +927,7 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
     def unexpected_simulation(*args, **kwargs):
         raise AssertionError("Demand groups do not need a behavior simulation.")
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", unexpected_simulation)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", unexpected_simulation)
     demand_request = reference.tables.demand_groups(columns=[
         "scenario", "step", "replication", "demand_group_id", "n_persons"
     ])
@@ -918,7 +946,7 @@ def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch,
     lanes = results.explain(steps=results.tables.plan_steps())["lanes"]
     assert [(lane["replication"], lane["seed"]) for lane in lanes] == [(0, 108), (1, 109)]
     observed = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, current_states, **kwargs):
         assets, states, search = advance(coordinator, iteration, current_states, **kwargs)
@@ -928,7 +956,7 @@ def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch,
         ))
         return assets, states, search
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     requests = {
         "steps": results.tables.plan_steps(columns=[
             "scenario", "replication", "step", "mode", "n_persons"
@@ -981,7 +1009,7 @@ def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch,
     tables = results.get_all(**requests)
     assert len(observed) == 2
     for context in results.run_contexts:
-        assert not hasattr(context.run.coordinated_run_asset, "_cached_result")
+        assert not hasattr(context.run.pooled_run, "_cached_result")
 
     reference = _test_results(setup, "weekday", scenarios=["default", "project"])
     reference_requests = {
@@ -1053,176 +1081,23 @@ def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch,
 def test_direct_diagnostics_read_step_from_full_cohort(test_data, monkeypatch, table_name):
     setup = make_setup(test_data)
     run = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
     observed = []
 
     def record_step(coordinator, iteration, states, **kwargs):
         assets, next_states, search = advance(coordinator, iteration, states, **kwargs)
         if iteration == 1:
-            state = next_states[run.coordinated_run_key]
+            state = next_states[run.pooled_run_key]
             table = state.current_plans if table_name == "plans" else state.current_plan_steps
             observed.append((len(coordinator.runs), table.clone()))
         return assets, next_states, search
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    metrics = object.__new__(RunMetrics)
-    actual = (
-        metrics._saved_iteration_plans(run, 1) if table_name == "plans"
-        else metrics._saved_iteration_plan_steps(run, 1)
-    )
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
+    actual = run.table(table_name, iteration=1)
     assert len(observed) == 1 and observed[0][0] == 2
     expected = observed[0][1]
     sort_columns = [column for column, dtype in actual.schema.items() if dtype not in (pl.Float32, pl.Float64)]
     assert_frame_equal(actual.sort(sort_columns), expected.sort(sort_columns))
-
-
-def test_direct_comparison_batches_selected_steps_and_scenarios(test_data, monkeypatch):
-    setup = make_setup(test_data)
-    run = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
-    reference = next(member for member in run.coordinated_run_asset.runs.values() if member.scenario == "project")
-    advance = MultiScenarioRunAsset._advance_cohort_step
-    append = ResultTable._append
-    observed = []
-    directories = []
-    shares = {}
-
-    def record_step(coordinator, iteration, states, **kwargs):
-        observed.append((iteration, len(coordinator.runs)))
-        assets, next_states, search = advance(coordinator, iteration, states, **kwargs)
-        for key, state in next_states.items():
-            rows = state.current_plan_steps.filter(pl.col("activity_seq_id") != 0)
-            total = rows["n_persons"].sum()
-            car = rows.filter(pl.col("mode").cast(pl.String) == "car")["n_persons"].sum()
-            shares[(coordinator.runs[key].scenario, iteration)] = car / total if total else 0.0
-        return assets, next_states, search
-
-    def record_append(table, value):
-        directories.append(table._directory.name)
-        return append(table, value)
-
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    monkeypatch.setattr(ResultTable, "_append", record_append)
-    analysis = run.results()
-    assert observed == []
-    result = analysis.metrics.modal_share_delta_evolution_by_step(
-        reference, iterations=[1, 2], modes=["car"], plot=False,
-    )
-    assert set(result["step"]) == {1, 2}
-    assert observed == [(1, 2), (2, 2)]
-    assert directories and all(not Path(directory).exists() for directory in directories)
-    for row in result.iter_rows(named=True):
-        assert row["modal_share"] == pytest.approx(shares[("default", row["step"])])
-        assert row["modal_share_reference"] == pytest.approx(shares[("project", row["step"])])
-
-    observed.clear()
-    directories.clear()
-    complete = analysis.metrics._complete_modal_share_evolution_table
-
-    def interrupt_after_read(*args, **kwargs):
-        raise KeyboardInterrupt()
-
-    monkeypatch.setattr(analysis.metrics, "_complete_modal_share_evolution_table", interrupt_after_read)
-    with pytest.raises(KeyboardInterrupt):
-        analysis.metrics.modal_share_delta_evolution_by_step(
-            reference, iterations=[1, 2], modes=["car"], plot=False,
-        )
-    assert observed == [(1, 2), (2, 2)]
-    assert directories and all(not Path(directory).exists() for directory in directories)
-
-    monkeypatch.setattr(analysis.metrics, "_complete_modal_share_evolution_table", complete)
-    observed.clear()
-    directories.clear()
-    utility_delta = analysis.metrics.plot_delta_by_step(
-        reference, iteration=1, value="mean_utility", zone="home", plot=False,
-    )
-    assert not utility_delta.is_empty()
-    assert observed == [(1, 2), (2, 2)]
-    assert directories and all(not Path(directory).exists() for directory in directories)
-
-    observed.clear()
-    directories.clear()
-    emissions_delta = analysis.metrics.plot_delta_by_step(
-        reference, iteration=1, value="ghg_emissions", zone="home", plot=False,
-    )
-    assert not emissions_delta.is_empty()
-    assert observed == [(1, 2), (2, 2)]
-    assert directories and all(not Path(directory).exists() for directory in directories)
-
-    observed.clear()
-    directories.clear()
-    monkeypatch.setattr(analysis.metrics, "_ghg_emissions_by_zone_for_saved_iteration", interrupt_after_read)
-    with pytest.raises(KeyboardInterrupt):
-        analysis.metrics.plot_delta_by_step(
-            reference, iteration=1, value="ghg_emissions", zone="home", plot=False,
-        )
-    assert observed == [(1, 2), (2, 2)]
-    assert directories and all(not Path(directory).exists() for directory in directories)
-
-
-def test_direct_paired_diagnostic_runs_each_replication_once(test_data, monkeypatch):
-    setup = make_setup(test_data, n_replications=2)
-    contexts = _test_results(setup, "weekday", scenarios=["default", "project"]).run_contexts
-    runs = {(context.replication, context.scenario): context.run for context in contexts}
-    analysis = runs[(0, "default")].results()
-    pairs = [(runs[(seed, "default")], runs[(seed, "project")]) for seed in (0, 1)]
-    advance = MultiScenarioRunAsset._advance_cohort_step
-    observed = []
-
-    def record_step(coordinator, iteration, states, **kwargs):
-        seed = coordinator.runs[coordinator.run_keys[0]].replication
-        observed.append((seed, iteration, len(coordinator.runs)))
-        return advance(coordinator, iteration, states, **kwargs)
-
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    result = analysis.metrics.plot_delta_by_step(
-        None, iteration=1, value="mean_utility", zone="home", paired_runs=pairs, plot=False,
-    )
-    assert not result.is_empty()
-    assert observed == [(0, 1, 2), (0, 2, 2), (1, 1, 2), (1, 2, 2)]
-    observed.clear()
-    emissions = analysis.metrics.plot_delta_by_step(
-        None, iteration=1, value="ghg_emissions", zone="home", paired_runs=pairs, plot=False,
-    )
-    assert not emissions.is_empty()
-    assert observed == [(0, 1, 2), (0, 2, 2), (1, 1, 2), (1, 2, 2)]
-
-
-def test_direct_sensitivity_comparison_shares_complete_cohort(test_data, monkeypatch):
-    setup = make_setup(test_data, n_steps=1, sensitivity=True)
-    cases = setup.sensitivity_cases
-    cohort = _test_model(setup,
-        "weekday", scenarios=["default", "project"], sensitivity_cases=cases, replication=0,
-    )
-    run = _test_run(cohort, "weekday")
-    reference = next(
-        member for member in run.coordinated_run_asset.runs.values()
-        if member.scenario == run.scenario and member.sensitivity_case_id != run.sensitivity_case_id
-    )
-    analysis = run.results()
-    advance = MultiScenarioRunAsset._advance_cohort_step
-    observed = []
-    shares = {}
-
-    def record_step(coordinator, iteration, states, **kwargs):
-        observed.append((iteration, len(coordinator.runs)))
-        assets, next_states, search = advance(coordinator, iteration, states, **kwargs)
-        for key, state in next_states.items():
-            member = coordinator.runs[key]
-            if member.scenario == run.scenario:
-                rows = state.current_plan_steps.filter(pl.col("activity_seq_id") != 0)
-                total = rows["n_persons"].sum()
-                car = rows.filter(pl.col("mode").cast(pl.String) == "car")["n_persons"].sum()
-                shares[member.sensitivity_case_id] = car / total if total else 0.0
-        return assets, next_states, search
-
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    result = analysis.metrics.modal_share_delta_evolution_by_step(
-        reference, iterations=[1], modes=["car"], plot=False,
-    )
-    assert not result.is_empty()
-    assert observed == [(1, 4)]
-    assert result["modal_share"].item() == pytest.approx(shares[run.sensitivity_case_id])
-    assert result["modal_share_reference"].item() == pytest.approx(shares[reference.sensitivity_case_id])
 
 
 def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, tmp_path):
@@ -1240,7 +1115,7 @@ def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, t
     def unexpected_step(*args, **kwargs):
         raise AssertionError("The demand-group metric must not run a simulation step.")
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", unexpected_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", unexpected_step)
     opportunities = results.tables._table("opportunities", iterations="last")
     assert "No simulation" in results.explain(opportunities=opportunities)["simulation"]
     values = results.get_all(custom=metric, groups=dependency, opportunities=opportunities)
@@ -1309,7 +1184,7 @@ def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp
     assert all(lane["final_costs"] == "not needed" and lane["inner_flow_diagnostics"] == "not needed"
                for lane in description["lanes"])
     steps = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, *args, **kwargs):
         assert not kwargs["keep_inner_flows"]
@@ -1319,8 +1194,8 @@ def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp
     def unexpected_final_costs(*args, **kwargs):
         raise AssertionError("Explicit step tables do not need final costs.")
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", unexpected_final_costs)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", unexpected_final_costs)
     values = results.get_all(
         custom=custom, reference=independent, table=results.tables.plan_steps(steps="all"),
     )
@@ -1352,13 +1227,13 @@ def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, 
     custom.cache_path = tmp_path / "custom.parquet"
     custom.hash_path = tmp_path / "custom.inputs-hash"
     steps = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, *args, **kwargs):
         steps.append(iteration)
         return advance(coordinator, iteration, *args, **kwargs)
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     values = results.get_all(
         custom=custom,
         trips=results.metrics.trip_count(by_variable="mode", steps="all"),
@@ -1392,13 +1267,13 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
     outer.cache_path = tmp_path / "outer.parquet"
     outer.hash_path = tmp_path / "outer.inputs-hash"
     steps = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, *args, **kwargs):
         steps.append(iteration)
         return advance(coordinator, iteration, *args, **kwargs)
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     values = results.get_all(
         outer=outer, derived=derived, trips=trips,
         table=results.tables.plan_steps(steps="all", columns=["scenario", "step", "mode"]),
@@ -1440,7 +1315,7 @@ def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypa
     derived.cache_path = tmp_path / "mixed.parquet"
     derived.hash_path = tmp_path / "mixed.inputs-hash"
     steps = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, *args, **kwargs):
         steps.append(iteration)
@@ -1450,10 +1325,10 @@ def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypa
     def unexpected_final_costs(*args, **kwargs):
         raise AssertionError("Earlier-step dependencies do not need final costs.")
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", unexpected_final_costs)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", unexpected_final_costs)
     values = results.get_all(derived=derived)["derived"]
-    assert steps == [1, 2]
+    assert steps == [1]
     assert set(values["scenario"]) == {"default", "project"}
     assert (values["len"] > 0).all()
 
@@ -1473,7 +1348,7 @@ def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, mon
     derived.hash_path = tmp_path / "derived.inputs-hash"
     assert results.explain(derived=derived)["lanes"][0]["final_costs"] == "not needed"
     retained = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, *args, **kwargs):
         retained.append(kwargs["keep_inner_flows"])
@@ -1482,11 +1357,11 @@ def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, mon
     def unexpected_final_costs(*args, **kwargs):
         raise AssertionError("An earlier-step metric does not need final costs.")
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", unexpected_final_costs)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", unexpected_final_costs)
     result = results.get_all(derived=derived)["derived"]
     assert not result.is_empty()
-    assert retained == [False, False]
+    assert retained == [False]
 
 
 def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_path):
@@ -1511,7 +1386,7 @@ def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_
     lane = results.explain(derived=derived)["lanes"][0]
     assert lane["final_costs"] == "not needed"
     assert lane["inner_flow_diagnostics"] == "planned"
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
     retained = []
     batches = []
     fresh_calls = []
@@ -1530,9 +1405,9 @@ def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_
     def unexpected_final_costs(*args, **kwargs):
         raise AssertionError("Inner-flow diagnostics do not need final costs.")
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     monkeypatch.setattr(PlanUpdater, "estimate_mnl_allocation", record_fresh)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", unexpected_final_costs)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", unexpected_final_costs)
     values = results.get_all(custom=metric, derived=derived)
     assert set(values["custom"]["scenario"]) == {"default", "project"}
     assert values["derived"]["doubled"].to_list() == (values["custom"]["len"] * 2).to_list()
@@ -1562,7 +1437,7 @@ def test_cached_metric_does_not_trigger_unneeded_final_costs(test_data, monkeypa
     def unexpected_final_costs(*args, **kwargs):
         raise AssertionError("A cached metric must not cause final costs to be built.")
 
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
     steps = []
 
     def record_step(coordinator, iteration, states, **kwargs):
@@ -1570,8 +1445,8 @@ def test_cached_metric_does_not_trigger_unneeded_final_costs(test_data, monkeypa
         steps.append((iteration, len(coordinator.runs)))
         return advance(coordinator, iteration, states, **kwargs)
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", unexpected_final_costs)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", unexpected_final_costs)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     values = results.get_all(cached=metric, derived=derived, steps=results.tables.plan_steps(steps=2))
     assert_frame_equal(values["cached"], expected)
     assert values["derived"]["doubled"].to_list() == (expected["trip_count"] * 2).to_list()
@@ -1584,13 +1459,13 @@ def test_step_and_inner_flow_tables_do_not_build_final_costs(test_data, monkeypa
     """These tables use live step data and do not need post-update costs."""
     setup = make_setup(test_data)
     finalized = []
-    finalize = MultiScenarioRunAsset._finalize_cohort
+    finalize = PooledRunAsset._finalize_pooled_run
 
     def record_final(coordinator, *args, **kwargs):
         finalized.append(True)
         return finalize(coordinator, *args, **kwargs)
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", record_final)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", record_final)
 
     def request_tables(results, include_final_costs):
         requests = {
@@ -1632,58 +1507,13 @@ def test_step_and_inner_flow_tables_do_not_build_final_costs(test_data, monkeypa
                            check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
-def test_direct_metric_batches_its_required_run_tables(test_data, monkeypatch):
-    setup = make_setup(test_data)
-    run = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
-    steps = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
-
-    def record_step(coordinator, iteration, *args, **kwargs):
-        steps.append(iteration)
-        return advance(coordinator, iteration, *args, **kwargs)
-
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    analysis = run.results()
-    assert steps == []
-    result = analysis.metrics.metric_per_person("distance")
-    assert steps == [1, 2]
-    assert "distance_per_person" in result.columns
-    steps.clear()
-    reference = next(member for member in run.coordinated_run_asset.runs.values() if member.scenario == "project")
-    comparison = analysis.metrics.metric_per_person("distance", compare_with=reference)
-    assert steps == [1, 2]
-    assert "distance_per_person_comp" in comparison.columns
-    assert "delta" in comparison.columns
-    steps.clear()
-    reference_result = reference.results().metrics.metric_per_person("distance")
-    assert steps == [1, 2]
-    keys = ["transport_zone_id", "csp", "n_cars"]
-    expected = (
-        result.select(keys + ["distance_per_person"])
-        .join(reference_result.select(keys + ["distance_per_person"]), on=keys, suffix="_comp")
-        .with_columns(delta=pl.col("distance_per_person") - pl.col("distance_per_person_comp"))
-        .sort(keys)
-    )
-    assert_frame_equal(comparison.select(expected.columns).sort(keys), expected,
-                       check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    steps.clear()
-    comparison_from_results = analysis.metrics.metric_per_person("distance", compare_with=reference.results())
-    assert steps == [1, 2]
-    assert_frame_equal(comparison_from_results.select(expected.columns).sort(keys), expected,
-                       check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    steps.clear()
-    diagnostic = analysis.diagnostics.trip_count_loss()
-    assert steps == [1, 2]
-    assert diagnostic.history()["step"].to_list() == [1, 2]
-
-
 def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     """A direct final-state request keeps the cohort's random path and result."""
     setup = make_setup(test_data)
     records = []
     first_steps = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
-    finalize = MultiScenarioRunAsset._finalize_cohort
+    advance = PooledRunAsset._advance_pooled_run_step
+    finalize = PooledRunAsset._finalize_pooled_run
 
     def record_step(coordinator, iteration, states, **kwargs):
         assets, next_states, search = advance(coordinator, iteration, states, **kwargs)
@@ -1704,22 +1534,22 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
             assert previous.coordinated_candidate_plan_steps is None
         return finalize(coordinator, *args)
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_finalize_cohort", check_release)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_finalize_pooled_run", check_release)
     cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     run = _test_run(cohort, "weekday")
     with asset_resolution_context() as resolver:
         marker = InMemoryAsset({"name": "unrelated-caller-value"})
         marker_value = resolver.get_in_memory_asset(marker, object)
         actual = run._execute()
-        assert not hasattr(run.coordinated_run_asset, "_cached_result")
+        assert not hasattr(run.pooled_run, "_cached_result")
         historical = run.iteration_table("plan_steps", 1).collect()
         assert resolver.in_memory_values[asset_graph_key(marker)] is marker_value
-    expected_history = first_steps[0][run.coordinated_run_key]
+    expected_history = first_steps[0][run.pooled_run_key]
     assert_frame_equal(historical.sort(historical.columns), expected_history.sort(expected_history.columns),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    assert len(records) == 4
-    assert records[:2] == records[2:]
+    assert len(records) == 3
+    assert records[0] == records[2]
 
     diagnostics = run.table("adaptive_search_diagnostics")
     expected_diagnostics = actual.adaptive_search_diagnostics
@@ -1732,15 +1562,15 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     assert_frame_equal(diagnostics.sort(diagnostics.columns),
                        expected_diagnostics.sort(expected_diagnostics.columns),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    assert len(records) == 6
-    assert records[:2] == records[4:]
+    assert len(records) == 5
+    assert records[:2] == records[3:]
 
     # Explicitly requested run tables share one new execution and retain the
     # original, unscoped table shape.
     names = ["iteration_metrics", "plan_steps", "opportunities", "costs", "transitions", "demand_groups"]
     tables = run._resolve_run_tables({name: None for name in names})
-    assert len(records) == 8
-    assert records[:2] == records[6:]
+    assert len(records) == 7
+    assert records[:2] == records[5:]
     assert set(tables) == {
         "iteration_metrics", "plan_steps", "opportunities", "costs", "transitions", "demand_groups"
     }
@@ -1751,13 +1581,13 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     assert tables["iteration_metrics"]["step"].unique().sort().to_list() == [1, 2]
     assert tables["iteration_metrics"].schema == pl.Schema(IterationMetricsHistory.schema())
     assert tables["transitions"].schema == pl.Schema(TRANSITION_EVENT_SCHEMA)
-    assert not hasattr(run.coordinated_run_asset, "_cached_result")
+    assert not hasattr(run.pooled_run, "_cached_result")
 
     other = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     other_run = _test_run(other, "weekday")
-    reference = other_run.coordinated_run_asset.get().final_states_by_run_key[other_run.coordinated_run_key]
-    assert len(records) == 10
-    assert records[:2] == records[8:]
+    reference = other_run.pooled_run.get().final_states_by_run_key[other_run.pooled_run_key]
+    assert len(records) == 9
+    assert records[:2] == records[7:]
     assert_frame_equal(actual.current_plans.sort(actual.current_plans.columns),
                        reference.current_plans.sort(reference.current_plans.columns),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
@@ -1775,13 +1605,11 @@ def test_directly_constructed_run_uses_same_cohort_engine(test_data):
         activities=reference.activities, modes=reference.modes, surveys=reference.surveys,
         survey_plan_assets=reference.survey_plan_assets, parameters=reference.parameters,
         is_weekday=True, scenario="default", replication=0,
-        cohort_identity=(("default", None),),
+        expanded_scenarios_identity=(("default", None),),
     )
-    assert standalone.coordinated_run_asset is None
-    analysis = standalone.results()
-    assert isinstance(standalone.coordinated_run_asset, MultiScenarioRunAsset)
-    assert analysis.run is standalone
+    assert standalone.pooled_run is None
     assert standalone.table("plan_steps", iteration=1).height > 0
+    assert isinstance(standalone.pooled_run, PooledRunAsset)
     actual = standalone._execute()
     assert actual.rng_state == expected.rng_state
     assert_frame_equal(
@@ -1822,7 +1650,7 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     second = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     second_run = _test_run(second, "weekday")
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is None
-               for member in second_run.coordinated_run_asset.runs.values())
+               for member in second_run.pooled_run.runs.values())
     second_run._execute()
     assert_frame_equal(pl.read_parquet(asset.cache_path).sort(original.columns),
                        original.sort(original.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
@@ -1831,14 +1659,14 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     assert rewritten_events.height == original_events.height
     third = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     third_run = _test_run(third, "weekday")
-    assert third_run.coordinated_run_asset._prepare_checkpoint_resume() == 1
+    assert third_run.pooled_run._prepare_checkpoint_resume() == 1
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is not None
-               for member in third_run.coordinated_run_asset.runs.values())
+               for member in third_run.pooled_run.runs.values())
     # Recheck files when execution starts, not just when the cohort is built.
     asset.hash_path.unlink()
     third_run._execute()
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is None
-               for member in third_run.coordinated_run_asset.runs.values())
+               for member in third_run.pooled_run.runs.values())
     assert_frame_equal(pl.read_parquet(asset.cache_path).sort(original.columns),
                        original.sort(original.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
@@ -1859,7 +1687,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     setup = make_setup(test_data, record_events=record_events)
     setup.parameters.outputs.checkpoint_each_step = True
     observed = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, states, **kwargs):
         assets, next_states, search = advance(coordinator, iteration, states, **kwargs)
@@ -1869,7 +1697,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
         ))
         return assets, next_states, search
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     first = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     first_run = _test_run(first, "weekday")
     first_results = _test_results(first)
@@ -1877,7 +1705,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     first_metric.cache_path = tmp_path / "first-metric.parquet"
     first_metric.hash_path = tmp_path / "first-metric.inputs-hash"
     baseline = first_metric.get()
-    coordinator = first_run.coordinated_run_asset
+    coordinator = first_run.pooled_run
     saved = [
         member.iterations.iteration(step).checkpoint_assets()["current_plans"].cache_path
         for member in coordinator.runs.values() for step in (1, 2)
@@ -1887,16 +1715,16 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
 
     resumed = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     resumed_run = _test_run(resumed, "weekday")
-    assert resumed_run.coordinated_run_asset._prepare_checkpoint_resume() == 2
+    assert resumed_run.pooled_run._prepare_checkpoint_resume() == 2
     assert all(asset.resume_checkpoint_loader is not None
-               for member in resumed_run.coordinated_run_asset.runs.values()
+               for member in resumed_run.pooled_run.runs.values()
                for asset in member.iteration_state_assets)
     resumed_metric = _test_results(resumed).metrics.trip_count(by_variable="mode", steps="all")
     resumed_metric.cache_path = tmp_path / "resumed-metric.parquet"
     resumed_metric.hash_path = tmp_path / "resumed-metric.inputs-hash"
     actual = resumed_metric.get()
     assert [path.stat().st_mtime_ns for path in saved] == saved_times
-    assert all(asset._loaded_checkpoint for member in resumed_run.coordinated_run_asset.runs.values()
+    assert all(asset._loaded_checkpoint for member in resumed_run.pooled_run.runs.values()
                for asset in member.iteration_state_assets)
     assert_frame_equal(actual, baseline, check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
     final_only = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
@@ -1907,7 +1735,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     final_value = final_metric.get()
     assert_frame_equal(final_value, baseline.filter(pl.col("step") == 2),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
-    for member in final_run.coordinated_run_asset.runs.values():
+    for member in final_run.pooled_run.runs.values():
         assert not member.iteration_state_assets[0]._loaded_checkpoint
         assert member.iteration_state_assets[1]._loaded_checkpoint
     # A resumed step loads its state directly; it does not regenerate the
@@ -1915,7 +1743,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     assert len(observed) == 2
     for step, (_, states) in enumerate(observed, start=1):
         for key, (rng, plans) in states.items():
-            restored = resumed_run.coordinated_run_asset.runs[key].iterations.iteration(step).load_state()
+            restored = resumed_run.pooled_run.runs[key].iterations.iteration(step).load_state()
             assert rng == restored.rng_state
             assert_frame_equal(plans.sort(plans.columns), restored.current_plans.sort(plans.columns),
                                check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
@@ -1934,7 +1762,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
     assert all(member.iteration_state_assets[0]._loaded_checkpoint
                and not member.iteration_state_assets[1]._loaded_checkpoint
-               for member in partial_run.coordinated_run_asset.runs.values())
+               for member in partial_run.pooled_run.runs.values())
     recomputed_ids, recomputed_states = observed.pop()
     assert recomputed_ids == observed[1][0]
     for key, (rng, plans) in recomputed_states.items():
@@ -1945,7 +1773,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
 
     # A marker from this cohort cannot authorize a different scenario set.
     smaller = _test_run(_test_model(setup, "weekday", scenarios=["default"], replication=0), "weekday")
-    assert smaller.coordinated_run_asset._prepare_checkpoint_resume() == 0
+    assert smaller.pooled_run._prepare_checkpoint_resume() == 0
     assert all(asset.resume_checkpoint_loader is None for asset in smaller.iteration_state_assets)
 
     # Missing candidate or event files disable resume for every scenario.
@@ -1954,9 +1782,9 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     original_membership = membership_path.read_bytes()
     membership_path.unlink()
     missing_candidates = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
-    assert missing_candidates.coordinated_run_asset._prepare_checkpoint_resume() == 0
+    assert missing_candidates.pooled_run._prepare_checkpoint_resume() == 0
     assert all(asset.resume_checkpoint_loader is None
-               for member in missing_candidates.coordinated_run_asset.runs.values()
+               for member in missing_candidates.pooled_run.runs.values()
                for asset in member.iteration_state_assets)
     membership_path.write_bytes(original_membership)
 
@@ -1965,18 +1793,18 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
         original_events = event_path.read_bytes()
         event_path.unlink()
         missing_events = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
-        assert missing_events.coordinated_run_asset._prepare_checkpoint_resume() == 0
+        assert missing_events.pooled_run._prepare_checkpoint_resume() == 0
         assert all(asset.resume_checkpoint_loader is None
-                   for member in missing_events.coordinated_run_asset.runs.values()
+                   for member in missing_events.pooled_run.runs.values()
                    for asset in member.iteration_state_assets)
         event_path.write_bytes(original_events)
 
     # A missing file in one member must disable resume for the whole cohort.
     saved[0].unlink()
     incomplete = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
-    assert incomplete.coordinated_run_asset._prepare_checkpoint_resume() == 0
+    assert incomplete.pooled_run._prepare_checkpoint_resume() == 0
     assert all(asset.resume_checkpoint_loader is None
-               for member in incomplete.coordinated_run_asset.runs.values()
+               for member in incomplete.pooled_run.runs.values()
                for asset in member.iteration_state_assets)
     assert all(path.exists() for path in saved[1:])
 
@@ -1991,10 +1819,10 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     short_run._execute()
     extended = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     extended_run = _test_run(extended, "weekday")
-    assert extended_run.coordinated_run_asset._prepare_checkpoint_resume() == 1
+    assert extended_run.pooled_run._prepare_checkpoint_resume() == 1
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is not None
                and member.iteration_state_assets[1].resume_checkpoint_loader is None
-               for member in extended_run.coordinated_run_asset.runs.values())
+               for member in extended_run.pooled_run.runs.values())
     extended_metric = _test_results(extended).metrics.trip_count(by_variable="mode", steps="all")
     extended_metric.cache_path = tmp_path / "extended-metric.parquet"
     extended_metric.hash_path = tmp_path / "extended-metric.inputs-hash"
@@ -2021,7 +1849,7 @@ def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monk
         "weekday", scenarios=["default", "project"], sensitivity_cases=cases, replication=0
     )
     records = []
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
 
     def record_step(coordinator, iteration, states, **kwargs):
         assert not kwargs["keep_inner_flows"]
@@ -2033,7 +1861,7 @@ def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monk
         ))
         return assets, next_states, search
 
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_step)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     full = _test_results(cohort)
     full_metric = full.metrics.trip_count(by_variable="mode")
     full_metric.cache_path = tmp_path / "full-sensitivity.parquet"
@@ -2082,7 +1910,7 @@ def test_other_member_checkpoint_identity_tracks_sensitivity_variation(test_data
 
     def identities(change):
         case = mobility.SensitivityValue.relative(3.0, [change], name="cost").cases()[0]
-        monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda self: [None, case])
+        monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
         model = PopulationGroupDayTrips(
             population=setup.population, modes=setup.modes, activities=setup.activities,
             surveys=setup.surveys, parameters=setup.parameters,
@@ -2124,7 +1952,7 @@ def test_display_changes_reuse_simulation_cache_and_render_new_labels(test_data,
     first.get()
     second = model("Updated scenario", "Updated cost", "Updated change")
     monkeypatch.setattr(
-        MultiScenarioRunAsset, "_advance_cohort_step",
+        PooledRunAsset, "_advance_pooled_run_step",
         lambda *args, **kwargs: pytest.fail("Display changes must reuse the simulation cache"),
     )
     figure = second.get()["plot"]
@@ -2145,7 +1973,7 @@ def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
         )
         ids = sorted((item.scenario_id, item.name, item.sensitivity_case_id)
                      for item in model.expanded_scenarios)
-        coordinator = _test_run(model).coordinated_run_asset
+        coordinator = _test_run(model).pooled_run
         states = coordinator.get().final_states_by_run_key
         return ids, {key: (state.rng_state, state.current_plans.clone())
                      for key, state in states.items()}

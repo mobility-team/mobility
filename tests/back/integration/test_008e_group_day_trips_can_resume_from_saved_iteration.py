@@ -10,7 +10,6 @@ from mobility.trips.group_day_trips import (
     GroupDayTripsModeSequenceParameters,
     GroupDayTripsOutputParameters,
     GroupDayTripsParameters,
-    GroupDayTripsPeriodParameters,
     GroupDayTripsRunParameters,
     PopulationGroupDayTrips,
 )
@@ -39,7 +38,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
             gtfs_reference_date="2026-01-01",
             gtfs_sources_folder=gtfs_sources_folder,
             # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253"],
+            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
             # Prefer the regional feed, then the other overlapping feeds.
             gtfs_feed_priority=[
                 "transport_data_gouv:82321",
@@ -64,7 +63,6 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
                 n_steps_per_cost_update=0,
                 seed=108,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             outputs=GroupDayTripsOutputParameters(
                 cache_step_events=True,
                 checkpoint_each_step=True,
@@ -89,7 +87,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
 )
 def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data, gtfs_sources_folder):
     pop_trips = _build_group_day_trips(test_data, gtfs_sources_folder)
-    run = pop_trips._cohort_run("weekday")
+    run = pop_trips._run_for_scenario("weekday")
     run.remove()
 
     run._execute()
@@ -107,7 +105,7 @@ def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data,
 
     # Checkpointing is opt-in. The next identical run resumes from these saved
     # states while rebuilding its transient result tables in memory.
-    rerun = _build_group_day_trips(test_data, gtfs_sources_folder)._cohort_run("weekday")
+    rerun = _build_group_day_trips(test_data, gtfs_sources_folder)._run_for_scenario("weekday")
     assert rerun.final_iteration_state.inputs_hash == run.final_iteration_state.inputs_hash
 
     rerun._execute()

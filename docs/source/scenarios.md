@@ -131,10 +131,10 @@ sensitivity cases share candidate plans within each replication; different
 replications keep separate choice sets. Behavior, costs and results remain
 separate for each member.
 
-Adding a scenario or sensitivity case creates a different cohort
+Adding a scenario or sensitivity case changes the expanded scenarios
 and can introduce new shared plans or change the coordinated search. Results for an existing member can therefore
 change when the experiment's members change, even if that member's own inputs
-and seed remain the same. Keep the cohort fixed when comparing repeated results.
+and seed remain the same. Keep the expanded scenarios fixed when comparing repeated results.
 
 ```python
 from mobility.group_day_trips import outputs
@@ -183,8 +183,8 @@ an explicit name must agree on whether they are enabled.
 Request `outputs.trip_count(by_variable="mode", output="plot",
 show_sensitivity=True)` to show each scenario and case as a separate series.
 The default plot shows the base case only; tables retain all cases. Display
-choices do not change the simulated cohort. Inspect `population_trips.explain()`
-before `get()` to see the cases and number of cohort members.
+choices do not change the expanded scenarios. Inspect `population_trips.explain()`
+before `get()` to see the cases and number of runs.
 
 ## Practical Advice
 

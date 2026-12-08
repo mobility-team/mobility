@@ -5,22 +5,24 @@ import polars as pl
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 
-from .person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS, add_demand_group_columns
+from .person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS, add_demand_group_columns, filter_demand_groups_to_inner_zone_residents
 from .scoped_tables import release_scoped_run_tables
 
 
 class TripCountByDemandGroup(InMemoryAsset):
     """Compute trip counts by demand group across selected replications."""
 
-    def __init__(self, *, plan_steps: list[Asset], demand_groups: list[Asset]) -> None:
+    def __init__(self, *, plan_steps: list[Asset], demand_groups: list[Asset], inner_transport_zones: Asset | None = None) -> None:
         self.plan_steps = list(plan_steps)
         self.demand_groups = list(demand_groups)
+        self.inner_transport_zones = inner_transport_zones
         if len(self.plan_steps) != len(self.demand_groups):
             raise ValueError("Trip-count metrics need one demand-group asset per iteration.")
         super().__init__({
             "version": 3,
             "plan_steps": tuple(self.plan_steps),
             "demand_groups": tuple(self.demand_groups),
+            "inner_transport_zones": inner_transport_zones,
         })
 
     def create_and_get_asset(self) -> pl.DataFrame:
@@ -39,15 +41,13 @@ class TripCountByDemandGroup(InMemoryAsset):
                     release_scoped_run_tables(iteration)
         return pl.concat(values, how="vertical_relaxed")
 
-    @staticmethod
-    def _iteration_values(plan_steps_asset: Asset, demand_groups_asset: Asset) -> pl.DataFrame:
+    def _iteration_values(self, plan_steps_asset: Asset, demand_groups_asset: Asset) -> pl.DataFrame:
         """Reduce one iteration before moving to the next state."""
         return TripCountByDemandGroup.combine_replications(
-            TripCountByDemandGroup.iteration_by_replication(plan_steps_asset, demand_groups_asset)
+            self.iteration_by_replication(plan_steps_asset, demand_groups_asset)
         )
 
-    @staticmethod
-    def iteration_by_replication(plan_steps_asset: Asset, demand_groups_asset: Asset) -> pl.DataFrame:
+    def iteration_by_replication(self, plan_steps_asset: Asset, demand_groups_asset: Asset) -> pl.DataFrame:
         """Keep each seed's demand-group totals for the final reduction."""
         plan_steps = plan_steps_asset.get()
         demand_groups = demand_groups_asset.get()
@@ -72,6 +72,8 @@ class TripCountByDemandGroup(InMemoryAsset):
                 n_trips_per_person=pl.col("n_trips") / pl.col("n_persons").clip(1e-12),
             )
         )
+        if self.inner_transport_zones is not None:
+            per_replication = filter_demand_groups_to_inner_zone_residents(per_replication, self.inner_transport_zones)
         return per_replication.collect(engine="streaming")
 
     @staticmethod
@@ -146,7 +148,7 @@ class Immobility(InMemoryAsset):
                 for iteration in getattr(plan_steps_asset, "selected_iterations", ()):
                     release_scoped_run_tables(iteration)
         if survey_immobility is not None:
-            values[0] = self._with_survey_reference(values[0], survey_immobility)
+            values = [self._with_survey_reference(value, survey_immobility) for value in values]
         return pl.concat(values, how="vertical_relaxed")
 
     def _iteration_values(
@@ -221,7 +223,7 @@ class Immobility(InMemoryAsset):
         metric: pl.DataFrame,
         survey_immobility: pl.DataFrame,
     ) -> pl.DataFrame:
-        """Add the external survey comparison to the final iteration."""
+        """Add the external survey comparison to selected iterations."""
         return (
             metric
             .join(survey_immobility, on=["country", "csp"], how="left")

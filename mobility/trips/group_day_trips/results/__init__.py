@@ -1,6 +1,3 @@
-from .results import GroupDayTripsResults, ResultRun
+from .results import ResultRun
 
-__all__ = [
-    "GroupDayTripsResults",
-    "ResultRun",
-]
+__all__ = ["ResultRun"]

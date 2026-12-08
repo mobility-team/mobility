@@ -1,6 +1,9 @@
 import pathlib
+import json
+import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Any
 
@@ -347,6 +350,33 @@ class Iterations:
         """Return the persisted object for one iteration."""
         return Iteration(self, iteration)
 
+    def diagnostic_path(self, iteration: int) -> pathlib.Path:
+        return self.base_folder / "iteration-diagnostics" / f"{self.run_inputs_hash}_{int(self.is_weekday)}_{iteration}.json"
+
+    def read_diagnostic(self, iteration: int) -> dict | None:
+        path = self.diagnostic_path(iteration)
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeError):
+            return None
+        from ..evaluation.iteration_metrics import IterationMetricsHistory
+        if (not isinstance(row, dict) or type(row.get("step")) is not int or row["step"] != iteration
+                or any(type(row.get(name)) not in (int, float)
+                       for name in IterationMetricsHistory.schema() if name != "step")):
+            return None
+        return row
+
+    def write_diagnostic(self, iteration: int, row: dict) -> None:
+        path = self.diagnostic_path(iteration)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as output:
+                json.dump(row, output)
+            os.replace(temporary, path)
+        finally:
+            pathlib.Path(temporary).unlink(missing_ok=True)
+
 
     def discard_future_iterations(self, *, iteration: int) -> None:
         """Delete per-iteration artifacts strictly after the given iteration."""
@@ -391,6 +421,7 @@ class Iterations:
         """
         for path in self.folder_paths.values():
             shutil.rmtree(path, ignore_errors=True)
+        shutil.rmtree(self.base_folder / "iteration-diagnostics", ignore_errors=True)
 
 
     def _build_folder_paths(self) -> dict[str, pathlib.Path]:

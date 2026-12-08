@@ -392,13 +392,13 @@ Main arguments:
 - `modes`: list of available transport modes,
 - `activities`: list of activities and opportunity assumptions,
 - `surveys`: list of mobility surveys used for behaviour patterns,
-- `scenarios`: exact joint scenario cohort, optional for a default run,
+- `scenarios`: scenario declarations to run together, optional for a default run,
 - `parameters`: run and model parameters,
 - `outputs`: named output declarations resolved together by `get()`.
 
 When you add a new country, keep the population, survey, local admin unit, opportunity, and GTFS inputs aligned on the same `country` code. The shared workflow only combines those prepared tables.
 
-Use `population_trips.explain()` to inspect the cohort and requested work,
+Use `population_trips.explain()` to inspect the expanded scenarios and requested work,
 then `population_trips.get()` to compute the configured outputs together.
 
 ## Group-Day-Trip Parameters

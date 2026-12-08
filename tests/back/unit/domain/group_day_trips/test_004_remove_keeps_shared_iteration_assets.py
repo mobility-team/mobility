@@ -29,7 +29,9 @@ def test_remove_clears_run_checkpoints_and_keeps_shared_iteration_assets(tmp_pat
         }
     )
     run = object.__new__(Run)
-    run.iterations = SimpleNamespace(iteration=lambda number: iteration)
+    diagnostic_path = tmp_path / "diagnostic.json"
+    diagnostic_path.write_text("{}", encoding="utf-8")
+    run.iterations = SimpleNamespace(iteration=lambda number: iteration, diagnostic_path=lambda number: diagnostic_path)
     run.iteration_state_assets = [
         SimpleNamespace(
             iteration=1,
@@ -40,5 +42,6 @@ def test_remove_clears_run_checkpoints_and_keeps_shared_iteration_assets(tmp_pat
     run.remove()
 
     assert not checkpoint_path.exists()
+    assert not diagnostic_path.exists()
     assert transition_path.exists()
     assert shared_iteration_path.exists()

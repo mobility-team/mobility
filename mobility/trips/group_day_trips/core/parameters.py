@@ -177,18 +177,10 @@ class GroupDayTripsRunParameters(BaseModel):
 
 
 class GroupDayTripsPeriodParameters(BaseModel):
-    """Day-type and reporting-period settings."""
+    """Reporting-period settings."""
 
     model_config = ConfigDict(extra="forbid")
 
-    simulate_weekend: Annotated[
-        bool,
-        Field(
-            default=False,
-            title="Weekend simulation",
-            description="Whether a model can simulate a weekend day.",
-        ),
-    ]
     weekday_weight: Annotated[
         float,
         Field(
@@ -222,6 +214,14 @@ class GroupDayTripsOutputParameters(BaseModel):
     """Settings for optional saved simulation outputs."""
 
     model_config = ConfigDict(extra="forbid")
+
+    record_step_metrics: Annotated[
+        bool,
+        Field(default=False, title="Record step diagnostics", description=(
+            "Save loss, entropy, and other diagnostics at every simulation step. "
+            "Requests for step history also record the steps they compute."
+        )),
+    ]
 
     @model_validator(mode="before")
     @classmethod

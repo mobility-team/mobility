@@ -1,17 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+import hashlib
+import json
 from typing import TYPE_CHECKING
 
 import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.assets.resolver import get_current_asset_resolver
+from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
+from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
+from mobility.trips.group_day_trips.results.selection import (
+    last_iteration_for_run, selected_iterations, validate_iterations,
+)
 
 if TYPE_CHECKING:
-    from mobility.trips.group_day_trips.results import (
-        GroupDayTripsResults,
-    )
+    from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
 
 IterationSelector = str | int | list[int] | range
 
@@ -59,24 +63,31 @@ class ScopedRunTable(InMemoryAsset):
     def __init__(
         self,
         *,
-        results: "GroupDayTripsResults",
         table_name: str,
+        results: "_GroupDayTripsScope" | None = None,
+        run_contexts: Sequence | None = None,
         iterations: IterationSelector = "last",
         columns: list[str] | tuple[str, ...] | None = None,
         strict_columns: bool = False,
     ) -> None:
-        run_contexts = results.run_contexts
+        if results is not None and run_contexts is not None:
+            raise ValueError("Provide either results or run_contexts, not both.")
+        if results is not None:
+            run_contexts = results.run_contexts
         if not run_contexts:
             raise ValueError("ScopedRunTable needs at least one run context.")
 
         self.results = results
         self.run_contexts = list(run_contexts)
+        self.owner = getattr(results, "owner", results)
+        self.replications = tuple(sorted({context.replication for context in self.run_contexts}))
         self.table_name = table_name
         self.columns = None if columns is None else tuple(dict.fromkeys(columns))
         self.strict_columns = strict_columns
-        self.iterations = results._validate_iterations(iterations)
-        self.selected_iterations = results.selected_iterations(iterations)
-        self.uses_last_iteration = results.uses_last_iteration(iterations)
+        last_iteration = max(int(context.run.parameters.run.n_steps) for context in run_contexts)
+        self.iterations = validate_iterations(iterations, last_iteration)
+        self.selected_iterations = selected_iterations(iterations, last_iteration)
+        self.uses_last_iteration = self.iterations == "last"
         self.last_iterations_by_run = [
             int(run_context.run.parameters.run.n_steps)
             for run_context in self.run_contexts
@@ -100,10 +111,31 @@ class ScopedRunTable(InMemoryAsset):
                 "None of the selected runs completed the requested outer iteration(s): "
                 f"{self.selected_iterations}."
             )
+        self.recorded_diagnostics = None
+        if self.table_name == "iteration_metrics":
+            recorded = []
+            for run_context, iterations in zip(self.run_contexts, self.selected_iterations_by_run):
+                reader = getattr(getattr(run_context.run, "iterations", None), "read_diagnostic", None)
+                if not callable(reader):
+                    break
+                for iteration in iterations:
+                    row = reader(iteration)
+                    if row is None:
+                        break
+                    recorded.append({**row, "scenario": run_context.scenario,
+                                     "sensitivity_case": run_context.sensitivity_case_id,
+                                     "day_type": run_context.day_type, "replication": run_context.replication})
+                else:
+                    continue
+                break
+            else:
+                self.recorded_diagnostics = recorded
         self.run_output_assets = []
         for run_index, run_context in enumerate(self.run_contexts):
             run_iterations = self.selected_iterations_by_run[run_index]
-            if self.table_name in {"plans", "iteration_metrics"}:
+            if self.recorded_diagnostics is not None:
+                output_assets = []
+            elif self.table_name in {"plans", "iteration_metrics"}:
                 output_assets = [
                     run_context.run._table_asset(
                         self.table_name,
@@ -155,6 +187,10 @@ class ScopedRunTable(InMemoryAsset):
                 for run_context in self.run_contexts
             ),
         }
+        if self.recorded_diagnostics is not None:
+            inputs["recorded_digest"] = hashlib.sha256(
+                json.dumps(self.recorded_diagnostics, sort_keys=True).encode()
+            ).hexdigest()
         if strict_columns:
             inputs["strict_columns"] = True
         super().__init__(inputs)
@@ -182,7 +218,17 @@ class ScopedRunTable(InMemoryAsset):
                     for iteration in self.selected_iterations
                 ], how="vertical_relaxed")
             return super().get()
-        return self.results._execute_requests({"table": self})["table"]
+        if self.results is not None:
+            return self.results._execute_requests({"table": self})["table"]
+        from mobility.runtime.assets.graph import asset_graph_key
+        from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
+
+        with asset_resolution_context() as resolver:
+            try:
+                values = SimulationRunner(requests=[self], resolver=resolver).execute()
+                return values[asset_graph_key(self)]
+            finally:
+                resolver.release_transient_values()
 
     def compute_iteration(self, iteration: int, *, coordinator=None) -> pl.LazyFrame:
         """Build scoped rows for one step, optionally for one replication lane."""
@@ -191,11 +237,29 @@ class ScopedRunTable(InMemoryAsset):
                 f"Iteration {iteration} is not selected for {self.table_name}."
             )
 
+        if self.recorded_diagnostics is not None:
+            selected = self.recorded_diagnostics
+            if not self.uses_last_iteration:
+                selected = [row for row in selected if row["step"] == iteration]
+            if coordinator is not None:
+                scopes = {(context.scenario, context.sensitivity_case_id, context.day_type, context.replication)
+                          for context in self.run_contexts if context.run.pooled_run is coordinator}
+                selected = [row for row in selected if (row["scenario"], row["sensitivity_case"],
+                            row["day_type"], row["replication"]) in scopes]
+            table = pl.DataFrame(selected or self.recorded_diagnostics).select(
+                *[pl.col(name).cast(dtype) for name, dtype in IterationMetricsHistory.schema().items()],
+                "scenario", "sensitivity_case", "day_type",
+                pl.col("replication").cast(pl.Int32),
+            ).with_columns(pl.col("step").cast(pl.Int32)).lazy()
+            if not selected:
+                table = table.limit(0)
+            return self._select_columns(table)
+
         scoped_tables = []
         for run_index, (run_context, output_assets) in enumerate(
             zip(self.run_contexts, self.run_output_assets)
         ):
-            if coordinator is not None and run_context.run.coordinated_run_asset is not coordinator:
+            if coordinator is not None and run_context.run.pooled_run is not coordinator:
                 continue
             if not self.uses_last_iteration and iteration not in self.selected_iterations_by_run[run_index]:
                 continue
@@ -211,7 +275,7 @@ class ScopedRunTable(InMemoryAsset):
 
             # Resolve the actual stopping point only during execution, inside
             # the runner's shared resolver. Later requested iterations are empty.
-            last_iteration = self.results._last_iteration_for_run(run_context.run)
+            last_iteration = last_iteration_for_run(run_context.run)
             empty_iteration = not self.uses_last_iteration and iteration > last_iteration
             if output_asset.iteration is not None and (
                 empty_iteration or self.uses_last_iteration
@@ -219,7 +283,7 @@ class ScopedRunTable(InMemoryAsset):
                 output_asset = run_context.run._table_asset(
                     self.table_name, iteration=last_iteration
                 )
-            active_coordinator = getattr(run_context.run, "coordinated_run_asset", None)
+            active_coordinator = getattr(run_context.run, "pooled_run", None)
             if (
                 self.table_name == "transitions"
                 and active_coordinator is not None

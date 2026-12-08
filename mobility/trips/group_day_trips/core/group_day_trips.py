@@ -12,13 +12,14 @@ from mobility.runtime.parameter_values import (
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.runtime.assets.asset import Asset
-from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes, expand_scenarios
+from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes
 from mobility.transport.costs.transport_costs import TransportCosts
 from ..results.results import _GroupDayTripsScope
+from ..results.artifacts import publish_artifacts
 from ..results.result_table import ResultTable
 from .parameters import GroupDayTripsParameters
 from .run import Run, _road_geometry_hashes, _timetable_file_hashes
-from .multi_scenario_run import MultiScenarioRunAsset
+from .pooled_run import PooledRunAsset
 from mobility.activities import Activity, HomeActivity, OtherActivity
 from mobility.surveys import SurveyPlanAssets
 from mobility.surveys.mobility_survey import MobilitySurvey
@@ -34,19 +35,19 @@ class DayType(StrEnum):
     WEEKEND = "weekend"
 
 
-def _cohort_state_fingerprint(cohort_inputs, activities, modes):
+def _shared_search_inputs_hash(scenario_inputs, activities, modes):
     """Identify all shared-search inputs that can change a member's state."""
     return hash_inputs({
-        "members": cohort_inputs,
+        "members": scenario_inputs,
         "activities": [activity.inputs for activity in activities],
         "modes": [mode.inputs for mode in modes],
     })
 
 
-def _build_cohort_lane(setup, parameters, day_type, scenarios, replication):
+def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     """Build all expanded scenario members sharing one seed."""
-    cohort = tuple(scenario.computational_identity() for scenario in scenarios)
-    cohort_inputs = tuple(
+    expanded_scenarios_identity = tuple(scenario.computational_identity() for scenario in scenarios)
+    scenario_inputs = tuple(
         (
             scenario,
             _timetable_file_hashes(setup.modes, scenario, parameters.run.n_steps),
@@ -54,34 +55,34 @@ def _build_cohort_lane(setup, parameters, day_type, scenarios, replication):
         )
         for scenario in scenarios
     )
-    cohort_state_identity = _cohort_state_fingerprint(
+    shared_search_inputs_hash = _shared_search_inputs_hash(
         tuple((scenario.computational_identity(), timetable, road)
-              for scenario, timetable, road in cohort_inputs),
+              for scenario, timetable, road in scenario_inputs),
         setup.activities, setup.modes,
     )
     logging.info(
-        "Simulation lane | day_type=%s | members=%s | replication=%s | seed=%s | steps=%s",
+        "Pooled run | day_type=%s | scenarios=%s | replication=%s | seed=%s | steps=%s",
         day_type.value, [(item.name, item.sensitivity_case_id) for item in scenarios],
         replication, parameters.run.seed_for_replication(replication), parameters.run.n_steps,
     )
     survey_assets = SurveyPlanAssets(surveys=setup.surveys, activities=setup.activities, modes=setup.modes)
     costs = TransportCosts(setup.modes)
     runs = {}
-    for variant, timetable_hashes, road_hashes in cohort_inputs:
+    for scenario, timetable_hashes, road_hashes in scenario_inputs:
         run = Run(
             population=setup.population, transport_costs=costs, activities=setup.activities,
             modes=setup.modes, surveys=setup.surveys, survey_plan_assets=survey_assets,
             parameters=parameters.with_replication(replication), is_weekday=day_type is DayType.WEEKDAY,
-            enabled=True, scenario=variant,
-            replication=replication, cohort_identity=cohort,
-            cohort_state_identity=cohort_state_identity,
+            enabled=True, scenario=scenario,
+            replication=replication, expanded_scenarios_identity=expanded_scenarios_identity,
+            shared_search_inputs_hash=shared_search_inputs_hash,
             timetable_hashes=timetable_hashes, road_geometry_hashes=road_hashes,
         )
-        runs[variant.scenario_id] = run
-    coordinator = MultiScenarioRunAsset(runs)
+        runs[scenario.scenario_id] = run
+    pooled_run = PooledRunAsset(runs)
     for run in runs.values():
-        run.coordinated_run_asset = coordinator
-    return coordinator
+        run.pooled_run = pooled_run
+    return pooled_run
 
 
 class PopulationGroupDayTrips(_GroupDayTripsScope):
@@ -102,7 +103,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         """Create a grouped day-trips simulation setup.
 
         The setup checks required model inputs and stores the output requests.
-        Scenario members and replications share work within a fixed cohort;
+        Expanded scenarios share work within each replication;
         model execution starts when the configured outputs are resolved.
 
         Args:
@@ -128,41 +129,22 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             TypeError: If any element of modes, activities, or surveys has an
                 incorrect type.
         """
-        self._validate_modes(modes)
-        self._validate_activities(activities)
-        self._validate_surveys(surveys)
-        self._validate_outputs(outputs)
-
-        if parameters is None:
-            parameters = GroupDayTripsParameters()
-        self._validate_parameters(parameters)
-
-        if scenarios is None:
-            scenarios = [Scenario(name=DEFAULT_SCENARIO, title="Reference")]
-        self._validate_scenarios(scenarios, modes, activities, parameters)
-
         self.population = population
-        self.modes = modes
-        self.activities = activities
-        self.surveys = self._select_surveys(population, surveys)
-        self.parameters = parameters
-        self.outputs = outputs
+        self.surveys = self._prepare_surveys(population, surveys)
+        self.modes = self._prepare_modes(modes)
+        self.activities = self._prepare_activities(activities)
+        self.outputs = self._prepare_outputs(outputs)
+        self.parameters = self._prepare_parameters(parameters)
+        scenarios, expanded_scenarios = self._prepare_scenarios(
+            scenarios, self.modes, self.activities, self.parameters
+        )
 
         self.day_type = DayType(day_type)
-        if self.day_type is DayType.WEEKEND and not parameters.periods.simulate_weekend:
-            raise ValueError("Weekend simulation requires periods.simulate_weekend=True.")
-        self._cohort_coordinators = {}
-        sensitivity_cases = self._collect_sensitivity_cases()
-        members = expand_scenarios(scenarios, sensitivity_cases)
-        scenario_order = {item.name: index for index, item in enumerate(scenarios)}
-        case_order = {"base" if case is None else case.case_id: index
-                      for index, case in enumerate(sensitivity_cases)}
-        display_members = sorted(members, key=lambda item: (scenario_order[item.name], case_order[item.sensitivity_case_id]))
+        self._pooled_runs_by_replication = {}
         _GroupDayTripsScope.__init__(
-            self, run=self._cohort_run, day_type=self.day_type.value,
-            expanded_scenarios=display_members,
+            self, run=self._run_for_scenario, day_type=self.day_type.value,
+            expanded_scenarios=expanded_scenarios,
             n_replications=self.parameters.run.n_replications,
-            legacy_views=False,
         )
         # Keep all declarations available on the model, including disabled ones.
         self.scenario_definitions = {item.name: item for item in scenarios}
@@ -172,7 +154,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         self._fixed_day_type = self.day_type
         self._fixed_replications = tuple(self.replications)
         self._fixed_sensitivities = hash_inputs({"cases": self.sensitivity_cases})
-        self._fixed_expanded_scenarios = self._expanded_scenario_identity()
+        self._fixed_expanded_scenarios = self._expanded_scenarios_hash()
         self._fixed_inputs = self._input_state()
         self._scope_validated = ContextVar("group_day_trips_scope_validated", default=False)
 
@@ -210,13 +192,13 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         )
         return identities, assets
 
-    def _expanded_scenario_identity(self):
+    def _expanded_scenarios_hash(self):
         return hash_inputs({"members": tuple(
             (item.scenario_id, item.computational_identity()) for item in self.expanded_scenarios
         )})
 
     def _validate_model_scope(self):
-        """Reject changes that would leave a previously built cohort stale."""
+        """Reject changes that would leave a previously built pooled run stale."""
         if self._scope_validated.get():
             return
         if (hash_inputs({"parameters": self.parameters}) != self._fixed_parameters_hash
@@ -225,7 +207,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                 or self.day_type != self._fixed_day_type
                 or tuple(self.replications) != self._fixed_replications
                 or hash_inputs({"cases": self.sensitivity_cases}) != self._fixed_sensitivities
-                or self._expanded_scenario_identity() != self._fixed_expanded_scenarios
+                or self._expanded_scenarios_hash() != self._fixed_expanded_scenarios
                 or self._input_state() != self._fixed_inputs):
             raise ValueError("The simulation scope has changed. Create a new PopulationGroupDayTrips.")
 
@@ -256,7 +238,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
     def surveys(self, value):
         self._surveys = value
 
-    def _cohort_run(self, day_type, *, scenario=None, replication=0):
+    def _run_for_scenario(self, day_type, *, scenario=None, replication=0):
         """Return one expanded scenario in the configured joint simulation."""
         self._validate_model_scope()
         if scenario is None:
@@ -269,34 +251,49 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         if (DayType(day_type) != self.day_type or scenario is None
                 or not any(item is scenario for item in self.expanded_scenarios)):
             raise ValueError("The requested run is not part of this simulation.")
-        return self._cohort_lane(replication).runs[scenario.scenario_id]
+        return self._pooled_run_for_replication(replication).runs[scenario.scenario_id]
 
-    def _cohort_lane(self, replication):
-        if replication not in self._cohort_coordinators:
-            self._cohort_coordinators[replication] = _build_cohort_lane(
+    def _pooled_run_for_replication(self, replication):
+        if replication not in self._pooled_runs_by_replication:
+            self._pooled_runs_by_replication[replication] = _build_pooled_run(
                 self, self.parameters, DayType(self.day_type),
                 sorted(self.expanded_scenarios, key=lambda item: item.scenario_id), replication,
             )
-        return self._cohort_coordinators[replication]
+        return self._pooled_runs_by_replication[replication]
 
     def _output_requests(self):
-        """Bind declarations to one fixed scenario and sensitivity cohort."""
+        """Bind declarations to the expanded scenarios."""
         self._validate_model_scope()
         builders = {
             "plan_steps": self._table_builder.plan_steps,
             "demand_groups": self._table_builder.demand_groups,
             "costs": self._table_builder.costs,
             "transitions": self._table_builder.transitions,
+            "transition_waterfall": self._metric_builder.transition_waterfall,
+            "modal_share_delta_animation": self._metric_builder.modal_share_delta_animation,
+            "modal_share_evolution": self._metric_builder.modal_share_evolution,
+            "calibration_loss": self._metric_builder.calibration_loss,
+            "trip_pattern_entropy": self._metric_builder.trip_pattern_entropy,
+            "trip_count_distribution": self._metric_builder.trip_count_distribution,
+            "routing": self._metric_builder.routing,
+            "travel_costs": self._metric_builder.travel_cost_comparison,
+            "car_traffic": self._metric_builder.car_traffic,
+            "public_transport_network": self._metric_builder.public_transport_network,
             "step_metrics": self._table_builder.step_metrics,
             "adaptive_search_diagnostics": self._table_builder.adaptive_search_diagnostics,
             "mnl_od_mode_flows": self._table_builder.mnl_od_mode_flows,
             "trip_count": self._metric_builder.trip_count,
+            "mean_utility": self._metric_builder.mean_utility,
             "travel_distance": self._metric_builder.travel_distance,
             "travel_time": self._metric_builder.travel_time,
             "cost": self._metric_builder.cost,
             "ghg_emissions": self._metric_builder.ghg_emissions,
             "immobility": self._metric_builder.immobility,
             "trip_count_by_demand_group": self._metric_builder.trip_count_by_demand_group,
+            "demand_group_metric": self._metric_builder.demand_group_metric,
+            "zone_map": self._metric_builder.zone_map,
+            "od_flows": self._metric_builder.od_flows,
+            "travel_indicators": self._metric_builder.travel_indicators,
             "activity_duration_distribution": self._metric_builder.activity_duration_distribution,
             "activity_time_series": self._metric_builder.activity_time_series,
             "opportunity_occupation": self._metric_builder.opportunity_occupation,
@@ -312,10 +309,15 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         return requests
 
     def get(self):
-        """Compute the configured outputs together for the fixed cohort."""
+        """Compute the configured outputs together for the expanded scenarios."""
         with self._validated_model_scope():
             requests = self._output_requests()
-            values = self._execute_requests(requests)
+            if any(declaration.name == "transition_waterfall" for declaration in self.outputs.values()):
+                if not self.parameters.outputs.cache_step_events:
+                    raise ValueError(
+                        "Transition waterfalls require parameters.outputs.cache_step_events=True."
+                    )
+            values = self._execute_requests(requests, publish=False)
             try:
                 for name, declaration in self.outputs.items():
                     if declaration.name != "parameters":
@@ -329,6 +331,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                         report["replication"] = context.replication
                         reports.append(report)
                     values[name] = pd.concat(reports, ignore_index=True)
+                values = publish_artifacts(values)
             except Exception:
                 for value in values.values():
                     if isinstance(value, ResultTable):
@@ -337,7 +340,7 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             return {name: values[name] for name in self.outputs}
 
     def explain(self):
-        """Describe the configured cohort and output work without running it."""
+        """Describe the expanded scenarios and output work without running it."""
         with self._validated_model_scope():
             requests = self._output_requests()
             plan = self._explain_requests(requests)
@@ -353,10 +356,15 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                 }
                 for case in self.sensitivity_cases
             ]
-            plan["cohort_member_count"] = (
+            plan["run_count"] = (
                 len(self.expanded_scenarios) * len(self.replications)
             )
             for name, declaration in self.outputs.items():
+                if declaration.name == "transition_waterfall":
+                    plan["outputs"][name]["event_capture"] = {
+                        "required": True,
+                        "enabled": self.parameters.outputs.cache_step_events,
+                    }
                 if declaration.name == "parameters":
                     plan["outputs"][name] = {
                         "type": "parameters", "cache": "not cached",
@@ -367,16 +375,26 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             return plan
 
     def remove(self):
-        """Remove restart checkpoints belonging to this joint cohort."""
+        """Remove restart checkpoints belonging to these pooled runs."""
         self._validate_model_scope()
         for replication in self.replications:
-            for run in self._cohort_lane(replication).runs.values():
+            for run in self._pooled_run_for_replication(replication).runs.values():
                 run.remove()
-        self._cohort_coordinators.clear()
+        self._pooled_runs_by_replication.clear()
         self._run_contexts = None
 
-    def _select_surveys(self, population: Population, surveys: list[MobilitySurvey]) -> list[MobilitySurvey]:
-        """Select surveys for the population countries and check their coverage."""
+    def _prepare_surveys(self, population: Population, surveys: list[MobilitySurvey] | None) -> list[MobilitySurvey]:
+        """Validate surveys and select those covering the population countries."""
+        if not surveys:
+            raise ValueError("PopulationGroupDayTrips needs at least one survey in `surveys`.")
+
+        for survey in surveys:
+            if not isinstance(survey, MobilitySurvey):
+                raise TypeError(
+                    "PopulationGroupDayTrips surveys argument should be a list of `MobilitySurvey` "
+                    f"instances, but received one object of class {type(survey)}."
+                )
+
         zones = population.transport_zones
         countries = normalize_country_codes(getattr(zones, "countries", None))
         if not countries and hasattr(zones, "study_area"):
@@ -402,13 +420,13 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             )
         return [survey for survey in surveys if survey.inputs["parameters"].country in population_countries]
 
-    def _collect_sensitivity_cases(self) -> list[SensitivityCase | None]:
+    def _collect_sensitivity_cases(self, modes, activities, parameters) -> list[SensitivityCase | None]:
         """Return the unique, deterministic sensitivity cases available in a setup."""
         sensitivity_values = collect_sensitivity_values(
             {
-                "modes": self.modes,
-                "activities": self.activities,
-                "parameters": self.parameters,
+                "modes": modes,
+                "activities": activities,
+                "parameters": parameters,
             }
         )
         by_name: dict[str, SensitivityValue] = {}
@@ -450,8 +468,11 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             cases.extend(by_name[name].cases())
         return cases
 
-    def _validate_parameters(self, parameters: GroupDayTripsParameters) -> None:
+
+    def _prepare_parameters(self, parameters: GroupDayTripsParameters | None) -> GroupDayTripsParameters:
         """Warn when a behavior phase starts after the simulation ends."""
+        if parameters is None:
+            parameters = GroupDayTripsParameters()
         for phase in parameters.behavior_change.phases or []:
             if phase.start_step > parameters.run.n_steps:
                 warnings.warn(
@@ -460,8 +481,12 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                     stacklevel=3,
                 )
 
-    def _validate_scenarios(self, scenarios: list[Scenario], modes, activities, parameters) -> None:
-        """Check scenario declarations against each other and the model inputs."""
+        return parameters
+
+    def _prepare_scenarios(self, scenarios: list[Scenario] | None, modes, activities, parameters) -> tuple[list[Scenario], tuple[Scenario, ...]]:
+        """Validate declarations and expand enabled scenarios with stable IDs."""
+        if scenarios is None:
+            scenarios = [Scenario(name=DEFAULT_SCENARIO, title="Reference")]
         if not isinstance(scenarios, list):
             raise TypeError("scenarios should be a list of Scenario objects or None.")
         if not all(isinstance(scenario, Scenario) for scenario in scenarios):
@@ -512,7 +537,18 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                         stacklevel=2,
                     )
 
-    def _validate_outputs(self, outputs: dict[str, Output]) -> None:
+        cases = self._collect_sensitivity_cases(modes, activities, parameters)
+        definitions = {scenario.name: scenario for scenario in scenarios if scenario.enabled}
+        ordered_cases = sorted(cases, key=lambda case: (case is not None, "" if case is None else case.case_id))
+        expanded_scenarios = tuple(
+            definitions[name]._for_case(case, index)
+            for index, (case, name) in enumerate(
+                (case, name) for case in ordered_cases for name in sorted(definitions)
+            )
+        )
+        return scenarios, expanded_scenarios
+
+    def _prepare_outputs(self, outputs: dict[str, Output]) -> dict[str, Output]:
         """Check that outputs have names and valid declarations."""
         if not isinstance(outputs, dict):
             raise TypeError("outputs must be a dictionary of named output declarations.")
@@ -524,7 +560,9 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
             if not isinstance(declaration, Output):
                 raise TypeError(f"Output {name!r} must be a group day-trips output declaration.")
 
-    def _validate_activities(self, activities: list[Activity] | None) -> None:
+        return outputs
+
+    def _prepare_activities(self, activities: list[Activity] | None) -> list[Activity]:
         """Check that activity inputs are present and usable."""
         if not activities:
             raise ValueError("PopulationGroupDayTrips needs at least one activity in `activities`.")
@@ -542,7 +580,9 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
         if not any(isinstance(a, HomeActivity) for a in activities):
             raise ValueError("PopulationGroupDayTrips `activities` argument should contain a `HomeActivity`.")
 
-    def _validate_modes(self, modes: list[TransportMode] | None) -> None:
+        return activities
+
+    def _prepare_modes(self, modes: list[TransportMode] | None) -> list[TransportMode]:
         """Check that transport mode inputs are present and usable."""
         if not modes:
             raise ValueError("PopulationGroupDayTrips needs at least one mode in `modes`.")
@@ -554,14 +594,4 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                     f"instances, but received one object of class {type(mode)}."
                 )
 
-    def _validate_surveys(self, surveys: list[MobilitySurvey] | None) -> None:
-        """Check that survey inputs are present and usable."""
-        if not surveys:
-            raise ValueError("PopulationGroupDayTrips needs at least one survey in `surveys`.")
-
-        for survey in surveys:
-            if not isinstance(survey, MobilitySurvey):
-                raise TypeError(
-                    "PopulationGroupDayTrips surveys argument should be a list of `MobilitySurvey` "
-                    f"instances, but received one object of class {type(survey)}."
-                )
+        return modes

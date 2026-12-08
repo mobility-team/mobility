@@ -260,6 +260,9 @@ class RScriptRunner:
         except subprocess.TimeoutExpired:
             timeout_expired = True
             self._handle_timeout(process, start_time)
+        except BaseException:
+            self._stop_process(process, "interruption")
+            raise
         finally:
             monitor_stop.set()
             stdout_thread.join()

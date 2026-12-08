@@ -15,7 +15,7 @@ _temporary_write_lock = threading.RLock()
 _MANAGED_TEMPORARY_PREFIXES = (
     "result-", "mobility-shared-assets-", "mobility-run-assets-",
     "mobility-mode-search-", "mobility-gtfs-", "mobility-gtfs-calendar-",
-    "mobility-map-frames-",
+    "mobility-map-frames-", "mobility-routing-",
 )
 
 

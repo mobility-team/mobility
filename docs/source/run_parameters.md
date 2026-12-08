@@ -76,7 +76,7 @@ This is useful for a quick technical check on a small area. Use a larger configu
 
 ## Project Run
 
-A project run usually needs more steps. The model runs the configured number of simulation steps, even when behavior appears stable; the steps represent the model's progression. Use diagnostics to understand how results change. Replications are useful when you want to estimate how much results depend on sampling and random seeds.
+A project run usually needs more steps. The configured steps represent the model's progression, even when behavior appears stable. A request for an earlier numbered step can stop there; final results still require all configured steps. Use diagnostics to understand how results change. Replications are useful when you want to estimate how much results depend on sampling and random seeds.
 
 `n_steps_per_cost_update` controls how often travel costs are refreshed during the loop. Setting it to `0` disables congestion feedback. If congestion is part of the study question, document this value with the other supply assumptions.
 
@@ -93,9 +93,6 @@ parameters = mobility.GroupDayTripsParameters(
         n_replications=2,
         seeds=[0, 1],
     ),
-    periods=mobility.GroupDayTripsPeriodParameters(
-        simulate_weekend=False,
-    ),
     mode_sequences=mobility.GroupDayTripsModeSequenceParameters(
         k_mode_sequences=6,
         mode_sequence_search_parallel=True,
@@ -104,9 +101,8 @@ parameters = mobility.GroupDayTripsParameters(
 )
 ```
 
-`simulate_weekend=False` means that only weekday runs are enabled. To request
-weekend results, set it to `True` and create `PopulationGroupDayTrips` with
-`day_type="weekend"`. Each model runs one day type.
+Each model runs one day type. Create `PopulationGroupDayTrips` with
+`day_type="weekend"` to request weekend results. The default is `"weekday"`.
 
 During full replanning, Mobility samples one survey schedule per activity profile in each home zone with the default low effort. An activity profile is a set of allowed activities shared by demand groups. Each profile draws with replacement from its compatible schedules, using survey weights. For example, a zone with two profiles makes two draws with `k_activity_sequences=1`. Draws can repeat a schedule, so the number of distinct schedules can be smaller. The default `activity_support_threshold=0.02` includes an activity in a CSP's allowed set when at least 2% of its survey-weighted schedules include it. Set `k_activity_sequences=None` to use every eligible schedule.
 

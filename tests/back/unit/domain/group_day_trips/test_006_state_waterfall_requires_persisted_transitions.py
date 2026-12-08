@@ -1,7 +1,9 @@
 import polars as pl
 import pytest
 
-from mobility.trips.group_day_trips.transitions.transition_metrics import _load_demand_group_keys, state_waterfall
+from mobility.trips.group_day_trips.transitions.transition_metrics import (
+    _build_iteration_totals, _calculate_state_waterfall, _format_outputs, _load_demand_group_keys, _METRIC_SPECS,
+)
 from mobility.trips.group_day_trips.transitions.transition_schema import TRANSITION_EVENT_SCHEMA
 
 
@@ -23,13 +25,18 @@ def test_state_waterfall_requires_persisted_transition_events():
     transitions = pl.DataFrame(schema=TRANSITION_EVENT_SCHEMA).lazy()
 
     with pytest.raises(ValueError, match="requires persisted transition events"):
-        state_waterfall(
-            transitions=transitions,
-            demand_groups=pl.DataFrame().lazy(),
-            transport_zones=object(),
-            quantity="distance",
-            plot=False,
-        )
+        _calculate_state_waterfall(transitions, pl.DataFrame().lazy(), object(), "distance", 5, None)
+
+
+def test_waterfall_totals_include_steps_where_everyone_stays_home():
+    transitions = pl.DataFrame({
+        "step": [1, 2], "mode_seq_id_to": [1, 0],
+        "distance_to": [5.0, 0.0], "n_persons_moved": [2.0, 2.0],
+    }).with_columns(pl.col("step").cast(pl.UInt32))
+    totals = _build_iteration_totals(transitions, _METRIC_SPECS["distance"], total_population=2.0)
+    assert totals["step"].to_list() == [0, 1, 2]
+    assert totals["quantity_total"].to_list() == [0.0, 10.0, 0.0]
+    assert totals["quantity_per_person"].to_list() == [0.0, 5.0, 0.0]
 
 
 class _SimpleTable:
@@ -124,12 +131,9 @@ def test_state_waterfall_state_pair_uses_activity_time_destination_and_mode_sequ
     if isinstance(car_value, str):
         demand_groups = demand_groups.with_columns(pl.col("n_cars").cast(pl.Categorical))
 
-    _, state_pairs = state_waterfall(
-        transitions=transitions.lazy(),
-        demand_groups=demand_groups.lazy(),
-        transport_zones=_SimpleTransportZones(),
-        quantity="distance",
-        plot=False,
+    totals, pairs, _ = _calculate_state_waterfall(
+        transitions.lazy(), demand_groups.lazy(), _SimpleTransportZones(), "distance", 5, None,
     )
+    _, state_pairs = _format_outputs(totals, pairs, _METRIC_SPECS["distance"])
 
     assert state_pairs["state_pair"].to_list() == ["dg1-a11-t21-d31-mo41 -> dg1-a12-t22-d32-mo42"]
