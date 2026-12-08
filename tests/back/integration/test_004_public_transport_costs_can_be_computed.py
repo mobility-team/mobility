@@ -117,7 +117,7 @@ def test_004_public_transport_costs_can_be_computed(test_data, safe_json, gtfs_s
             gtfs_reference_date="2026-01-01",
             gtfs_sources_folder=gtfs_sources_folder,
             # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253"],
+            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
             # Prefer the regional feed, then the other overlapping feeds.
             gtfs_feed_priority=[
                 "transport_data_gouv:82321",
