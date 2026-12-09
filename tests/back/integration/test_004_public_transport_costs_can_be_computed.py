@@ -81,7 +81,7 @@ def _to_df(maybe_df_or_path):
     depends=["tests/back/integration/test_002_population_sample_can_be_created.py::test_002_population_sample_can_be_created"],
     scope="session",
 )
-def test_004_public_transport_costs_can_be_computed(test_data, safe_json, gtfs_sources_folder):
+def test_004_public_transport_costs_can_be_computed(test_data, safe_json, limoges_gtfs_parameters):
     transport_zones = mobility.TransportZones(
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
         radius=test_data["transport_zones_radius"],
@@ -114,19 +114,7 @@ def test_004_public_transport_costs_can_be_computed(test_data, safe_json, gtfs_s
         last_intermodal_transfer=transfer,
         generalized_cost_parameters=gen_cost_parms,
         routing_parameters=mobility.PublicTransportRoutingParameters(
-            gtfs_reference_date="2026-01-01",
-            gtfs_sources_folder=gtfs_sources_folder,
-            # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
-            # Prefer the regional feed, then the other overlapping feeds.
-            gtfs_feed_priority=[
-                "transport_data_gouv:82321",
-                "transport_data_gouv:82340",
-                "transport_data_gouv:82348",
-                "transport_data_gouv:83194",
-                "transport_data_gouv:83582",
-                "transport_data_gouv:83675",
-            ],
+            **limoges_gtfs_parameters,
             max_traveltime=10.0,
             max_perceived_time=10.0,
         ),

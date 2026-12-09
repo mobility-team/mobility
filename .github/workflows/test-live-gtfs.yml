@@ -1,0 +1,13 @@
+name: Test live GTFS
+
+on:
+  schedule:
+    - cron: '31 5 * * 1'
+  workflow_dispatch:
+
+jobs:
+  live-gtfs:
+    uses: ./.github/workflows/test-suite.yml
+    with:
+      requirements_file: requirements-ci.txt
+      suite: live-gtfs
