@@ -87,38 +87,36 @@ def model_comparison(
                 elif group_columns == ["mode"] and modes:
                     selected_modes = [modes] if isinstance(modes, str) else list(modes)
                     group_domain = pl.concat([group_domain, pl.DataFrame({"mode": selected_modes})]).unique()
-                for replication in model.replications:
-                    source = current.filter(
-                        (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
-                        & (pl.col("replication") == replication) & (pl.col("step") == step)
-                    ).select([*group_columns, metric_column])
-                    baseline = other.filter(
-                        (pl.col("scenario") == reference_scenario)
-                        & (pl.col("sensitivity_case") == (case if reference_case is None else reference_case))
-                        & (pl.col("replication") == replication) & (pl.col("step") == step)
-                    ).select([*group_columns, pl.col(metric_column).alias("reference_value")])
-                    join_columns = list(group_columns)
-                    if not join_columns:
-                        source = source.with_columns(pl.lit(0).alias("_group"))
-                        baseline = baseline.with_columns(pl.lit(0).alias("_group"))
-                        join_columns = ["_group"]
-                    joined = source.join(baseline, on=join_columns, how="full", coalesce=True)
-                    if group_columns:
-                        joined = group_domain.join(joined, on=group_columns, how="left")
-                    else:
-                        joined = pl.DataFrame({"_group": [0]}).join(joined, on="_group", how="left")
-                    joined = joined.with_columns(
-                        pl.col(metric_column).fill_null(0.0), pl.col("reference_value").fill_null(0.0),
-                    ).with_columns(
-                        gap=pl.col(metric_column) - pl.col("reference_value"),
-                        relative_gap=pl.when(pl.col("reference_value") != 0)
-                            .then((pl.col(metric_column) - pl.col("reference_value")) / pl.col("reference_value"))
-                            .otherwise(None),
-                        seed=pl.lit(model.parameters.run.seed_for_replication(replication)),
-                        scenario=pl.lit(scenario), sensitivity_case=pl.lit(case), day_type=pl.lit(model.day_type),
-                        step=pl.lit(step), replication=pl.lit(replication),
-                    ).drop("_group", strict=False)
-                    rows.append(joined)
+                replications = pl.DataFrame({"replication": model.replications}).with_columns(
+                    pl.col("replication").cast(current.schema["replication"])
+                )
+                domain = replications.join(group_domain, how="cross") if group_columns else replications
+                join_columns = ["replication", *group_columns]
+                source = current.filter(
+                    (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
+                    & (pl.col("step") == step)
+                ).select([*join_columns, metric_column])
+                baseline = other.filter(
+                    (pl.col("scenario") == reference_scenario)
+                    & (pl.col("sensitivity_case") == (case if reference_case is None else reference_case))
+                    & (pl.col("step") == step)
+                ).select([*join_columns, pl.col(metric_column).alias("reference_value")])
+                joined = domain.join(source, on=join_columns, how="left").join(
+                    baseline, on=join_columns, how="left"
+                ).with_columns(
+                    pl.col(metric_column).fill_null(0.0), pl.col("reference_value").fill_null(0.0),
+                ).with_columns(
+                    gap=pl.col(metric_column) - pl.col("reference_value"),
+                    relative_gap=pl.when(pl.col("reference_value") != 0)
+                        .then((pl.col(metric_column) - pl.col("reference_value")) / pl.col("reference_value"))
+                        .otherwise(None),
+                    seed=pl.col("replication").replace_strict({
+                        item: model.parameters.run.seed_for_replication(item) for item in model.replications
+                    }),
+                    scenario=pl.lit(scenario), sensitivity_case=pl.lit(case), day_type=pl.lit(model.day_type),
+                    step=pl.lit(step),
+                )
+                rows.append(joined)
         paired = pl.concat(rows, how="diagonal_relaxed")
         key_columns = ["scenario", "sensitivity_case", "day_type", "step", *group_columns]
         if per_replication:
@@ -157,6 +155,7 @@ def model_comparison(
         dependencies=[current_metric, model_zones],
         planned_outputs=current_metric.planned_outputs,
         query={"reference_scenario": reference_scenario, "reference_case": reference_case,
+               "scenarios": tuple(selected_scenarios),
                "replications": list(model.replications), "steps": selected_steps, "view": reference_view,
                "per_replication": per_replication,
                "pair_domain_version": 6},

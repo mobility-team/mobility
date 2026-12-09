@@ -118,8 +118,6 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
             )
 
         population_metrics.append(inner_population(builder.results))
-        if reference is not None:
-            population_metrics.append(population_metrics[0])
 
     if global_metric is not None:
         def calculate():
@@ -201,7 +199,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                         .otherwise(0.0).alias(raw_column)
                     )
                     if reference is not None:
-                        reference_population = resolver.get(population_metrics[1]).rename({
+                        reference_population = population.rename({
                             "scenario": "_reference_scenario", "sensitivity_case": "_reference_case",
                             "population": "_reference_population",
                         })
@@ -222,15 +220,20 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                 if reference is None:
                     global_rows = global_rows.rename({raw_column: "_global"})
                 else:
-                    difference = pl.col(raw_column) - pl.col("reference_value")
-                    if relative_delta:
-                        difference = pl.when(pl.col("reference_value") != 0).then(
-                            difference / pl.col("reference_value")
-                        ).otherwise(None)
-                    global_rows = global_rows.with_columns(difference.alias("_global"))
+                    global_rows = global_rows.with_columns(
+                        (pl.col(raw_column) - pl.col("reference_value")).alias("_global"),
+                        pl.when(pl.col("reference_value") != 0)
+                        .then((pl.col(raw_column) - pl.col("reference_value")) / pl.col("reference_value"))
+                        .otherwise(None).alias("_global_relative"),
+                    )
             else:
-                global_rows = global_rows.rename({("relative_gap" if relative_delta else "gap") if reference is not None else metric_column: "_global"})
-            summary = global_rows.group_by(scope).agg(pl.col("_global").mean().alias("global_value"))
+                global_rows = global_rows.rename({"gap" if reference is not None else metric_column: "_global"})
+                if reference is not None:
+                    global_rows = global_rows.rename({"relative_gap": "_global_relative"})
+            expressions = [pl.col("_global").mean().alias("global_value")]
+            if reference is not None and not modal_share:
+                expressions.append(pl.col("_global_relative").mean().alias("global_relative_value"))
+            summary = global_rows.group_by(scope).agg(*expressions)
             return local.join(summary, on=scope, how="left")
 
         table = Metric(
@@ -239,13 +242,15 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
             planned_outputs=(*local_metric.planned_outputs, *global_metric.planned_outputs,
                              *(output for item in population_metrics for output in item.planned_outputs)),
             query={"metric": metric, "mode": mode, "inner_zones_only": inner_zones_only,
-                   "modal_share": modal_share},
+                   "modal_share": modal_share, "global_values_version": 2},
             compute=calculate, selected_iterations=selected_steps,
         )
     else:
         table = local_metric
 
     def render(values):
+        if relative_delta and "global_relative_value" in values.columns:
+            values = values.with_columns(pl.col("global_relative_value").alias("global_value"))
         if not show_sensitivity:
             values = values.filter(pl.col("sensitivity_case") == "base")
         scopes = values.partition_by(["scenario", "sensitivity_case", "day_type", "step"], as_dict=True)

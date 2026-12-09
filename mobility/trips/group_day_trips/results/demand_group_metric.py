@@ -83,12 +83,12 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
 
     def calculate():
         resolver = get_current_asset_resolver()
-        current = resolver.get(current_metric)
-        current = current.filter(pl.col("scenario").is_in(selected_scenarios))
+        source_rows = resolver.get(current_metric)
+        current = source_rows.filter(pl.col("scenario").is_in(selected_scenarios))
         if reference_metric is None:
             paired = current
         else:
-            other = resolver.get(reference_metric)
+            other = source_rows
             rows = []
             scopes = {(item.name, item.sensitivity_case_id) for item in results.expanded_scenarios
                       if item.name in selected_scenarios}

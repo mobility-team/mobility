@@ -64,9 +64,7 @@ def modal_share_evolution(
         model._validate_model_scope()
         resolver = get_current_asset_resolver()
         current = mode_counts(resolver.get(current_metric))
-        other = current if reference_metric is current_metric else (
-            mode_counts(resolver.get(reference_metric)) if reference_metric is not None else None
-        )
+        other = current if reference_metric is not None else None
         if modes is None:
             available_modes = set(current["mode"].to_list())
             if other is not None:

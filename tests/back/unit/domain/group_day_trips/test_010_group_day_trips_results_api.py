@@ -697,6 +697,8 @@ def test_sensitivity_metric_compares_cases_to_base(tmp_path, monkeypatch):
     assert car_result["parameter"].to_list() == ["Car cost"]
     assert car_result["variation"].to_list() == ["+20%"]
     assert car_result["gap"].to_list() == [4.0]
+    walk_result = analysis.travel_distance(by_variable="mode", modes=["walk"]).table
+    assert walk_result["mode"].to_list() == ["walk"]
 
 
 def test_result_tables_add_scope_columns(tmp_path, monkeypatch):
@@ -4481,7 +4483,8 @@ def test_distance_map_includes_unused_zones_and_uses_resident_population(tmp_pat
     assert "global value 9.00" in options["frame_title"]
 
 
-def test_scenario_emissions_map_matches_weighted_absolute_and_relative_deltas(tmp_path, monkeypatch):
+@pytest.mark.parametrize("relative_first", [False, True])
+def test_scenario_emissions_map_matches_weighted_absolute_and_relative_deltas(tmp_path, monkeypatch, relative_first):
     from mobility.trips.group_day_trips.results import zone_map
 
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
@@ -4520,17 +4523,24 @@ def test_scenario_emissions_map_matches_weighted_absolute_and_relative_deltas(tm
     monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
     common = dict(metric="ghg_emissions", normalize_by="person_count", normalize_scope="zone",
                   reference=("scenario", "default"), steps=1)
+    declarations = {"absolute": day_trip_outputs.zone_map(**common),
+                    "relative": day_trip_outputs.zone_map(**common, change="relative")}
+    if relative_first:
+        declarations = dict(reversed(list(declarations.items())))
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"absolute": day_trip_outputs.zone_map(**common),
-                 "relative": day_trip_outputs.zone_map(**common, change="relative")},
+        outputs=declarations,
     )
     model.get()
+    if relative_first:
+        captured.reverse()
     assert captured[0]["ghg_emissions_per_person"].to_list() == pytest.approx([5.0, 0.0])
     assert captured[0]["ghg_emissions_per_person_reference"].to_list() == pytest.approx([2.5, 1.0])
     assert captured[0]["gap"].to_list() == pytest.approx([2.5, -1.0])
     assert captured[1]["relative_gap"].to_list() == pytest.approx([1.0, -1.0])
+    assert captured[0]["global_value"].to_list() == pytest.approx([0.75, 0.75])
+    assert captured[1]["global_value"].to_list() == pytest.approx([3 / 7, 3 / 7])
 
 
 def test_scenario_car_share_map_includes_unused_zones(tmp_path, monkeypatch):
@@ -5130,10 +5140,7 @@ def test_sensitivity_completes_groups_missing_from_either_case():
         "day_type": ["weekday", "weekday"], "step": [1, 1], "replication": [0, 0],
         "mode": ["car", "walk"], "trip_count": [4.0, 3.0],
     })
-    values = per_replication.drop("replication").with_columns(
-        pl.lit(None, dtype=pl.Float64).alias("trip_count_std"), pl.lit(1).alias("n_replications"))
-    table = analysis._with_base_gap(values, per_replication_values=per_replication,
-                                    metric_column="trip_count").sort("mode")
+    table = analysis._with_base_gap(per_replication, metric_column="trip_count").sort("mode")
     assert table["mode"].to_list() == ["car", "walk"]
     assert table["gap"].to_list() == [-4.0, 3.0]
     assert table["relative_gap"].to_list() == [-1.0, None]
@@ -5223,3 +5230,48 @@ def test_comparison_does_not_use_cached_incomplete_replication(tmp_path):
     comparison = results.metrics.trip_count(reference=("scenario", "default"), steps=2)
     with pytest.raises(ValueError, match="did not complete required steps.*2"):
         comparison.get()
+
+
+def test_scenario_comparison_cache_distinguishes_selected_scenarios(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test", "third"])
+    common = {"reference": ("scenario", "default"), "by_variable": "mode"}
+    first = results.metrics.travel_distance(scenarios=["test"], **common).get()
+    second = results.metrics.travel_distance(scenarios=["third"], **common).get()
+    assert first["scenario"].unique().to_list() == ["test"]
+    assert second["scenario"].unique().to_list() == ["third"]
+
+
+def test_sensitivity_completes_groups_missing_from_both_sides_of_a_replication():
+    case = SensitivityCase(case_id="high", parameter_name="p", parameter_label="P",
+                           variation_type="absolute", variation_value=1.0, variation_label="+1")
+    analysis = GroupDayTripsSensitivityAnalysis(setup=SimpleNamespace(sensitivity_cases=[None, case]),
+                                                scenarios=["default"])
+    values = pl.DataFrame({
+        "scenario": ["default"] * 4, "sensitivity_case": ["base", "high", "base", "high"],
+        "day_type": ["weekday"] * 4, "step": [1] * 4, "replication": [0, 0, 1, 1],
+        "mode": ["car", "car", "walk", "walk"], "trip_count": [4.0, 6.0, 2.0, 2.0],
+    })
+    result = analysis._with_base_gap(values, metric_column="trip_count").sort("mode")
+    assert result["n_pairs"].to_list() == [2, 2]
+    assert result["gap"].to_list() == [1.0, 0.0]
+    assert result["relative_gap"].to_list() == [0.5, 0.0]
+
+
+def test_origin_zone_map_reuses_population_for_reference(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    results = _results(tmp_path, scenarios=["default", "test"], n_replications=1)
+    titles = []
+
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            titles.append(kwargs["frame_title"])
+            return "map"
+
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    results.metrics.zone_map(metric="trip_count", by_zone="origin_zone", steps=1,
+                             inner_zones_only=True, normalize_by="person_count",
+                             normalize_scope="zone", reference=("scenario", "default")).get()
+    assert "global change +0.00" in titles[0]
