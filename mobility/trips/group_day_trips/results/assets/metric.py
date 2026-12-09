@@ -37,9 +37,11 @@ class Metric(FileAsset):
         selected_iterations: Sequence[int] = (),
         compute_iteration: Callable[[int], pl.DataFrame | pl.LazyFrame] | None = None,
         requires_simulation: bool = True,
+        require_completed_steps: bool = False,
     ) -> None:
         self.compute = compute
         self.requires_simulation = requires_simulation
+        self.require_completed_steps = require_completed_steps
         self.results = results
         self.owner = getattr(results, "owner", results)
         self.replications = tuple(results.replications)
@@ -60,11 +62,13 @@ class Metric(FileAsset):
         inputs = {
             # Result reductions include empty seeds and normalize each seed
             # before averaging, so older metric files must be recomputed.
-            "version": 7,
+            "version": 8,
             "name": name,
             "dependencies": tuple(dependencies),
             "query": query,
         }
+        if require_completed_steps:
+            inputs["completed_steps_validation"] = 1
         project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
         cache_path = project_folder / "group_day_trips" / "metrics" / f"{name}.parquet"
         super().__init__(inputs, cache_path)

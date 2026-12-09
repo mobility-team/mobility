@@ -15,8 +15,8 @@ from .rendered_request import RenderedRequest
 
 
 def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
-             normalize_by=None, normalize_scope=None, reference=None, relative_delta=False,
-             replication_pairs=None, steps="last", scenarios=None, show_sensitivity=False,
+             normalize_by=None, normalize_scope=None, reference=None, change="absolute",
+             steps="last", scenarios=None, show_sensitivity=False,
              inner_zones_only=False, color_range=None, clamp_outliers=False, mask_outliers=False, outlier_quantile=0.98,
              labels=True, width=1200, height=850, max_labels=30, simplify_tolerance=50.0,
              destination=None, overwrite=False):
@@ -25,6 +25,11 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
 
     if by_zone not in {"home_zone", "origin_zone", "destination_zone"}:
         raise ValueError("by_zone must be home_zone, origin_zone or destination_zone.")
+    if change not in {"absolute", "relative"}:
+        raise ValueError("change must be 'absolute' or 'relative'.")
+    relative_delta = change == "relative"
+    if relative_delta and reference is None:
+        raise ValueError("Relative change requires a scenario reference.")
     modal_share = metric == "modal_share"
     global_from_zones = inner_zones_only and by_zone != "home_zone" and normalize_by in {None, "person_count"}
     if modal_share:
@@ -52,20 +57,15 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
             raise ValueError("color_range must be a positive number or an increasing pair.")
 
     paired_reference = reference
-    if isinstance(reference, tuple) and len(reference) == 2 and reference[0] == "scenario":
-        paired_reference = ("model", builder.results, reference[1], None)
-    elif isinstance(reference, tuple) and len(reference) == 3 and reference[0] == "scenario":
-        paired_reference = ("model", builder.results, reference[1], reference[2])
     local_metric = builder.metric(
         metric, by_zone=by_zone, by_variable="mode" if modal_share else None,
         modes=None if modal_share else ([mode] if mode is not None else None),
         normalize_by=normalize_by, normalize_scope=normalize_scope, reference=paired_reference,
-        relative_delta=relative_delta, replication_pairs=replication_pairs,
         steps=steps, scenarios=scenarios, output="table",
     )
     metric_column = builder._metric_column(METRIC_SPECS[metric].quantity, normalize_by)
     raw_column = builder._metric_column(METRIC_SPECS[metric].quantity, None)
-    value_column = "gap" if reference is not None else metric_column
+    value_column = ("relative_gap" if relative_delta else "gap") if reference is not None else metric_column
     zone_column = builder._zone_columns(by_zone)[0]
     selected_steps = builder.results.selected_iterations(steps)
     # A study-wide global is computed from each replication before averaging.
@@ -74,13 +74,13 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
     if modal_share:
         global_metric = builder.metric(
             "trip_count", by_zone=by_zone, by_variable="mode", steps=steps,
-            reference=paired_reference, replication_pairs=replication_pairs,
+            reference=paired_reference,
             scenarios=scenarios, per_replication=True,
         )
     elif global_from_zones:
         global_metric = builder.metric(
             metric, by_zone=by_zone, modes=[mode] if mode is not None else None,
-            steps=steps, reference=paired_reference, replication_pairs=replication_pairs,
+            steps=steps, reference=paired_reference,
             scenarios=scenarios, per_replication=True,
         )
     elif normalize_by == "metric_total":
@@ -92,8 +92,8 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
             metric, by_zone=None, modes=[mode] if mode is not None else None,
             normalize_by=normalize_by,
             normalize_scope="study_area" if normalize_by is not None else None,
-            reference=paired_reference, relative_delta=relative_delta,
-            replication_pairs=replication_pairs, scenarios=scenarios, steps=steps,
+            reference=paired_reference,
+            scenarios=scenarios, steps=steps,
             inner_zone_residents_only=inner_zones_only, per_replication=True,
         )
 
@@ -119,9 +119,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
 
         population_metrics.append(inner_population(builder.results))
         if reference is not None:
-            reference_model = paired_reference[1]
-            population_metrics.append(population_metrics[0] if reference_model is builder.results
-                                      else inner_population(reference_model))
+            population_metrics.append(population_metrics[0])
 
     if global_metric is not None:
         def calculate():
@@ -139,7 +137,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                 if mode == "public_transport":
                     # Several route-mode labels make up public transport. Combine
                     # their counts within each replication before computing shares.
-                    pair_keys = scope + ["replication"] + (["reference_replication"] if reference is not None else [])
+                    pair_keys = scope + ["replication"]
                     expressions = [pl.col("trip_count").sum().alias("_total"),
                                    pl.when(selected_mode).then(pl.col("trip_count")).otherwise(0.0).sum().alias("_selected")]
                     if reference is not None:
@@ -158,7 +156,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                     aggregations = [pl.col(metric_column).mean()]
                     if reference is not None:
                         aggregations += [pl.col(f"{metric_column}_reference").mean(), pl.col("gap").mean(),
-                                         pl.col("gap").std().fill_null(0.0).alias("gap_std"),
+                                         pl.col("gap").std().alias("gap_std"),
                                          pl.col("replication").n_unique().alias("n_pairs")]
                     else:
                         aggregations.append(pl.col("replication").n_unique().alias("n_replications"))
@@ -169,7 +167,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                     zones = builder.results.transport_zones.get()
                     inner = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
                     global_rows = global_rows.filter(pl.col(zone_column).cast(pl.String).is_in(inner))
-                pair_keys = scope + ["replication"] + (["reference_replication"] if reference is not None else [])
+                pair_keys = scope + ["replication"]
                 sums = [pl.col("trip_count").sum().alias("_total"),
                         pl.when(selected_mode).then(pl.col("trip_count")).otherwise(0.0).sum().alias("_selected")]
                 if reference is not None:
@@ -189,7 +187,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                 zones = builder.results.transport_zones.get()
                 inner = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
                 global_rows = global_rows.filter(pl.col(zone_column).cast(pl.String).is_in(inner))
-                pair_keys = scope + ["replication"] + (["reference_replication"] if reference is not None else [])
+                pair_keys = scope + ["replication"]
                 expressions = [pl.col(raw_column).sum()]
                 if reference is not None:
                     expressions.append(pl.col("reference_value").sum())
@@ -205,16 +203,16 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                     if reference is not None:
                         reference_population = resolver.get(population_metrics[1]).rename({
                             "scenario": "_reference_scenario", "sensitivity_case": "_reference_case",
-                            "replication": "reference_replication", "population": "_reference_population",
+                            "population": "_reference_population",
                         })
-                        reference_case = paired_reference[3]
+                        reference_case = paired_reference[2] if len(paired_reference) == 3 else None
                         global_rows = global_rows.with_columns(
-                            pl.lit(paired_reference[2]).alias("_reference_scenario"),
+                            pl.lit(paired_reference[1]).alias("_reference_scenario"),
                             (pl.lit(reference_case) if reference_case is not None else pl.col("sensitivity_case"))
                             .alias("_reference_case"),
                         ).join(
                             reference_population,
-                            on=["_reference_scenario", "_reference_case", "day_type", "reference_replication"],
+                            on=["_reference_scenario", "_reference_case", "day_type", "replication"],
                             how="left",
                         ).with_columns(
                             pl.when(pl.col("_reference_population") > 0)
@@ -228,10 +226,10 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                     if relative_delta:
                         difference = pl.when(pl.col("reference_value") != 0).then(
                             difference / pl.col("reference_value")
-                        ).otherwise(0.0)
+                        ).otherwise(None)
                     global_rows = global_rows.with_columns(difference.alias("_global"))
             else:
-                global_rows = global_rows.rename({"gap" if reference is not None else metric_column: "_global"})
+                global_rows = global_rows.rename({("relative_gap" if relative_delta else "gap") if reference is not None else metric_column: "_global"})
             summary = global_rows.group_by(scope).agg(pl.col("_global").mean().alias("global_value"))
             return local.join(summary, on=scope, how="left")
 
@@ -277,7 +275,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                 selected = frame.filter(pl.col("mode") == mode)
                 frame = zones.join(selected, on=zone_column, how="left")
                 zero_columns = [column for column in (metric_column, value_column,
-                                f"{metric_column}_reference", "gap_std") if column in frame.columns]
+                                f"{metric_column}_reference") if column in frame.columns]
                 frame = frame.with_columns(pl.col(list(dict.fromkeys(zero_columns))).fill_null(0.0))
                 if counts:
                     frame = frame.with_columns(
@@ -296,8 +294,8 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                 pl.lit(scenario).alias("scenario"), pl.lit(case).alias("sensitivity_case"),
                 pl.lit(day_type).alias("day_type"), pl.lit(step).alias("step"),
                 *(pl.col(column).fill_null(0.0) for column in dict.fromkeys(
-                    name for name in (metric_column, value_column, f"{metric_column}_reference", "gap_std")
-                    if name in frame.columns)),
+                    name for name in (metric_column, value_column, f"{metric_column}_reference")
+                    if name in frame.columns and not (relative_delta and name == value_column))),
                 *(pl.col(column).fill_null(value) for column, value in scope_values.items()),
             )
             data = frame.rename({zone_column: "transport_zone_id"})
@@ -352,19 +350,22 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                 title += f" | {getattr(scope, 'value', str(scope)).replace('_', ' ').capitalize()}"
             if "global_value" in frame.columns and frame["global_value"].drop_nulls().len():
                 global_value = frame["global_value"].drop_nulls()[0]
-                formatted = f"{global_value:+.2%}" if reference is not None and (modal_share or relative_delta) else (
+                formatted = f"{global_value * 100:+.2f} pp" if reference is not None and modal_share else f"{global_value:+.2%}" if reference is not None and relative_delta else (
                     f"{global_value:.2%}" if modal_share else f"{global_value:+.2f}" if reference is not None else f"{global_value:.2f}"
                 )
                 title += f" | global {'change' if reference is not None else 'value'} {formatted}"
+            if modal_share and reference is not None:
+                data = data.with_columns((pl.col(value_column) * 100).alias(value_column))
+                limits = tuple(value * 100 for value in limits) if limits is not None else None
             figure = maps.metric(
                 data, value_column=value_column, save_name=f"{metric}-step-{step}",
                 inner_zones_only=inner_zones_only, labels=labels, width=width, height=height,
-                hover_columns=hover, legend_label=value_column.replace("_", " "),
+                hover_columns=hover, legend_label="Modal share difference (pp)" if modal_share and reference is not None else value_column.replace("_", " "),
                 frame_title=title, classify=False,
                 color_continuous_scale=([[0.0, "#44546A"], [0.5, "#FFFFFF"], [1.0, "#D71A1C"]]
                                         if reference is not None else "YlOrRd"),
                 color_continuous_midpoint=0.0 if reference is not None else None,
-                range_color=limits, colorbar_tickformat=".0%" if modal_share else None,
+                range_color=limits, colorbar_tickformat=".0f" if modal_share and reference is not None else ".0%" if modal_share or relative_delta else None,
             )
             if destination is None:
                 rendered[key] = figure

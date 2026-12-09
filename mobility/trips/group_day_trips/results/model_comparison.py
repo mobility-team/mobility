@@ -1,4 +1,4 @@
-﻿"""Paired metric comparisons against an independent configured model."""
+﻿"""Paired metric comparisons between scenarios of one model."""
 
 import polars as pl
 
@@ -10,23 +10,20 @@ from .selection import comparison_selection
 
 
 def model_comparison(
-    builder, name, *, reference, replication_pairs, relative_delta, by_zone, by_variable, normalize_by,
+    builder, name, *, reference, change, by_zone, by_variable, normalize_by,
     normalize_scope, reference_view, inner_zone_residents_only, steps, home_zone_ids, csp,
     modes, output, show_sensitivity, per_replication, scenarios, width, height, labels,
     n_largest, min_value, min_share, max_line_width, min_line_width,
 ):
-    """Plan matching-step, paired comparisons without merging pooled runs."""
+    """Plan matching-step, paired comparisons within one model."""
     from .metrics import METRIC_SPECS
     from .plots import validate_output
 
     model = builder.results
-    selected_steps, selected_scenarios, reference_model, reference_scenario, reference_case, pairs = comparison_selection(
-        model, reference=reference, steps=steps, scenarios=scenarios, replication_pairs=replication_pairs,
+    selected_steps, selected_scenarios, reference_scenario, reference_case = comparison_selection(
+        model, reference=reference, steps=steps, scenarios=scenarios,
     )
-    reference_source = (
-        f"scenario:{reference_scenario}" if reference_model is model and reference_case is None
-        else f"{'scenario' if reference_model is model else 'model'}:{reference_scenario}:{reference_case}"
-    )
+    reference_source = f"scenario:{reference_scenario}" + (f":{reference_case}" if reference_case is not None else "")
     validate_output(output)
     if reference_view not in {"gap", "values"}:
         raise ValueError("reference_view must be 'gap' or 'values'.")
@@ -34,39 +31,28 @@ def model_comparison(
         raise ValueError("Per-replication comparisons require a gap table.")
     if name not in METRIC_SPECS:
         raise ValueError(f"Unknown metric {name!r}.")
-    comparison_steps = (selected_steps if steps == "last" and model.last_iteration != reference_model.last_iteration
-                        else steps if steps == "last" else selected_steps)
+    comparison_steps = steps if steps == "last" else selected_steps
     common = dict(
         by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
         normalize_scope=normalize_scope, inner_zone_residents_only=inner_zone_residents_only,
         steps=comparison_steps, home_zone_ids=home_zone_ids, csp=csp, modes=modes,
-        output="table", per_replication=True,
+        output="table", per_replication=True, _require_completed_steps=True,
     )
-    current_scope = model._select_replications(left for left, _ in pairs)
-    reference_scope = reference_model._select_replications(right for _, right in pairs)
-    current_metric = current_scope._metric_builder.metric(name, scenarios=selected_scenarios, **common)
-    reference_metric = reference_scope._metric_builder.metric(name, scenarios=[reference_scenario], **common)
+    current_metric = model._metric_builder.metric(name, scenarios=None, **common)
     metric_column = builder._metric_column(METRIC_SPECS[name].quantity, normalize_by)
     group_columns = builder._zone_columns(by_zone)
     if by_variable is not None:
         group_columns.append(builder._variable_column(by_variable))
     model_zones = model.transport_zones
-    reference_zones = reference_model.transport_zones
 
     def compare():
         model._validate_model_scope()
-        reference_model._validate_model_scope()
         resolver = get_current_asset_resolver()
         current = resolver.get(current_metric)
-        other = resolver.get(reference_metric)
         if isinstance(current, pl.LazyFrame):
             current = current.collect(engine="streaming")
-        if isinstance(other, pl.LazyFrame):
-            other = other.collect(engine="streaming")
+        other = current
         current_zone_ids = {str(value) for value in model_zones.get()["transport_zone_id"]}
-        other_zone_ids = {str(value) for value in reference_zones.get()["transport_zone_id"]}
-        if current_zone_ids != other_zone_ids:
-            raise ValueError("Compared models must use the same transport-zone identifiers.")
         rows = []
         scenarios_and_cases = sorted({
             (item.name, item.sensitivity_case_id)
@@ -80,12 +66,12 @@ def model_comparison(
                 if group_columns:
                     source_groups = current.filter(
                         (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
-                        & (pl.col("step") == step) & pl.col("replication").is_in([left for left, _ in pairs])
+                        & (pl.col("step") == step) & pl.col("replication").is_in(model.replications)
                     ).select(group_columns)
                     reference_groups = other.filter(
                         (pl.col("scenario") == reference_scenario)
                         & (pl.col("sensitivity_case") == (case if reference_case is None else reference_case))
-                        & (pl.col("step") == step) & pl.col("replication").is_in([right for _, right in pairs])
+                        & (pl.col("step") == step) & pl.col("replication").is_in(model.replications)
                     ).select(group_columns)
                     group_domain = pl.concat([source_groups, reference_groups]).unique()
                 if len(zone_columns) == 1:
@@ -101,15 +87,15 @@ def model_comparison(
                 elif group_columns == ["mode"] and modes:
                     selected_modes = [modes] if isinstance(modes, str) else list(modes)
                     group_domain = pl.concat([group_domain, pl.DataFrame({"mode": selected_modes})]).unique()
-                for left, right in pairs:
+                for replication in model.replications:
                     source = current.filter(
                         (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
-                        & (pl.col("replication") == left) & (pl.col("step") == step)
+                        & (pl.col("replication") == replication) & (pl.col("step") == step)
                     ).select([*group_columns, metric_column])
                     baseline = other.filter(
                         (pl.col("scenario") == reference_scenario)
                         & (pl.col("sensitivity_case") == (case if reference_case is None else reference_case))
-                        & (pl.col("replication") == right) & (pl.col("step") == step)
+                        & (pl.col("replication") == replication) & (pl.col("step") == step)
                     ).select([*group_columns, pl.col(metric_column).alias("reference_value")])
                     join_columns = list(group_columns)
                     if not join_columns:
@@ -124,21 +110,19 @@ def model_comparison(
                     joined = joined.with_columns(
                         pl.col(metric_column).fill_null(0.0), pl.col("reference_value").fill_null(0.0),
                     ).with_columns(
-                        gap=(pl.when(pl.col("reference_value") != 0)
-                             .then((pl.col(metric_column) - pl.col("reference_value")) / pl.col("reference_value"))
-                             .otherwise(0.0) if relative_delta
-                             else pl.col(metric_column) - pl.col("reference_value")),
+                        gap=pl.col(metric_column) - pl.col("reference_value"),
+                        relative_gap=pl.when(pl.col("reference_value") != 0)
+                            .then((pl.col(metric_column) - pl.col("reference_value")) / pl.col("reference_value"))
+                            .otherwise(None),
+                        seed=pl.lit(model.parameters.run.seed_for_replication(replication)),
                         scenario=pl.lit(scenario), sensitivity_case=pl.lit(case), day_type=pl.lit(model.day_type),
-                        step=pl.lit(step), replication=pl.lit(left), reference_replication=pl.lit(right),
+                        step=pl.lit(step), replication=pl.lit(replication),
                     ).drop("_group", strict=False)
                     rows.append(joined)
         paired = pl.concat(rows, how="diagonal_relaxed")
         key_columns = ["scenario", "sensitivity_case", "day_type", "step", *group_columns]
         if per_replication:
             return paired.with_columns(
-                relative_gap=(pl.col("gap") if relative_delta else
-                              pl.when(pl.col("reference_value") != 0)
-                              .then(pl.col("gap") / pl.col("reference_value")).otherwise(0.0)),
                 reference_source=pl.lit(reference_source),
             ).sort(key_columns + ["replication"])
         summary = paired.group_by(key_columns).agg(
@@ -146,14 +130,12 @@ def model_comparison(
             pl.col(metric_column).std().fill_null(0.0).alias(f"{metric_column}_std"),
             pl.col("reference_value").mean().alias(f"{metric_column}_reference"),
             pl.col("reference_value").std().fill_null(0.0).alias(f"{metric_column}_reference_std"),
-            pl.col("gap").mean(), pl.col("gap").std().fill_null(0.0).alias("gap_std"),
+            pl.col("gap").mean(), pl.col("gap").std().alias("gap_std"),
+            pl.col("relative_gap").mean(), pl.col("relative_gap").std().alias("relative_gap_std"),
+            pl.col("relative_gap").count().cast(pl.UInt32).alias("n_relative_pairs"),
             pl.col("replication").n_unique().cast(pl.UInt32).alias("n_replications"),
         ).with_columns(
             pl.col("n_replications").alias("n_pairs"),
-            (pl.col("gap") if relative_delta else
-             pl.when(pl.col(f"{metric_column}_reference") != 0)
-             .then(pl.col("gap") / pl.col(f"{metric_column}_reference"))
-             .otherwise(0.0)).alias("relative_gap"),
             reference_source=pl.lit(reference_source),
         ).sort(key_columns)
         if reference_view == "values":
@@ -163,7 +145,7 @@ def model_comparison(
                 pl.col(f"{metric_column}_reference_std").alias(f"{metric_column}_std"),
                 pl.lit("reference").alias("series"),
             )
-            if reference_model is model and reference_case is None:
+            if reference_case is None:
                 model_values = model_values.with_columns(pl.lit(None, dtype=pl.String).alias("reference_source"))
                 reference_values = reference_values.with_columns(pl.lit(reference_scenario).alias("scenario"))
                 reference_values = reference_values.unique(subset=key_columns, maintain_order=True)
@@ -172,21 +154,40 @@ def model_comparison(
 
     metric = Metric(
         name=f"{name}_model_comparison", results=model,
-        dependencies=[current_metric, reference_metric, model_zones, reference_zones],
-        planned_outputs=(*current_metric.planned_outputs, *reference_metric.planned_outputs),
+        dependencies=[current_metric, model_zones],
+        planned_outputs=current_metric.planned_outputs,
         query={"reference_scenario": reference_scenario, "reference_case": reference_case,
-               "replication_pairs": pairs, "steps": selected_steps, "view": reference_view,
-               "per_replication": per_replication, "relative_delta": relative_delta,
-               "pair_domain_version": 5},
+               "replications": list(model.replications), "steps": selected_steps, "view": reference_view,
+               "per_replication": per_replication,
+               "pair_domain_version": 6},
         compute=compare, selected_iterations=selected_steps,
     )
+    metric.require_completed_steps = True
     if output == "table":
         return metric
-    return RenderedRequest(metric, lambda values: builder._plot_metric_table(
-        values, name=name, by_zone=by_zone, by_variable=by_variable,
-        normalize_by=normalize_by, normalize_scope=normalize_scope,
-        reference=("scenario", reference_scenario), reference_view=reference_view,
-        scenarios=scenarios, show_sensitivity=show_sensitivity, width=width, height=height,
-        labels=labels, n_largest=n_largest, min_value=min_value, min_share=min_share,
-        max_line_width=max_line_width, min_line_width=min_line_width,
-    ))
+    def render(values):
+        if change == "relative":
+            values = values.with_columns(pl.col("relative_gap").alias("gap"),
+                                         pl.col("relative_gap_std").alias("gap_std"))
+        modal_share = name == "trip_count" and normalize_by == "metric_total" and reference_view == "gap"
+        if modal_share:
+            values = values.with_columns((pl.col("gap") * 100).alias("gap"),
+                                         (pl.col("gap_std") * 100).alias("gap_std"))
+        figure = builder._plot_metric_table(
+            values, name=name, by_zone=by_zone, by_variable=by_variable,
+            normalize_by=normalize_by, normalize_scope=normalize_scope,
+            reference=("scenario", reference_scenario), reference_view=reference_view,
+            scenarios=scenarios, show_sensitivity=show_sensitivity, width=width, height=height,
+            labels=labels, n_largest=n_largest, min_value=min_value, min_share=min_share,
+            max_line_width=max_line_width, min_line_width=min_line_width,
+        )
+        if change == "relative" and callable(getattr(figure, "update_coloraxes", None)):
+            figure.update_coloraxes(colorbar_tickformat=".0%")
+        if callable(getattr(figure, "update_yaxes", None)):
+            if change == "relative" and by_zone is None:
+                figure.update_yaxes(tickformat=".0%")
+            elif modal_share:
+                figure.update_yaxes(tickformat=".1f", ticksuffix=" pp")
+        return figure
+
+    return RenderedRequest(metric, render)

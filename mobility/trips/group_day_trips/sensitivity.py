@@ -160,11 +160,8 @@ class GroupDayTripsSensitivityAnalysis:
             raise ValueError("Sensitivity analysis must use the configured day type and scenarios.")
         if list(self.cases) != list(results.sensitivity_cases):
             raise ValueError("Sensitivity analysis must use the configured sensitivity cases.")
-        values = results._metric_builder.metric(
-            name,
-            output="table",
-            **kwargs,
-        ).get()
+        request = results._metric_builder.metric(name, output="table", _require_completed_steps=True, **kwargs)
+        values = request.get()
         zone_columns = GroupDayTripsResultMetrics._zone_columns(by_zone)
         zone_column = zone_columns[0] if len(zone_columns) == 1 else None
         variable_column = (
@@ -270,34 +267,48 @@ class GroupDayTripsSensitivityAnalysis:
             .filter(pl.col("sensitivity_case") == "base")
             .select(pairing_columns + [pl.col(metric_column).alias(reference_column)])
         )
-        sensitivity_replications = per_replication_values.filter(
-            pl.col("sensitivity_case") != "base"
-        )
-        paired_gaps = (
-            sensitivity_replications
-            .join(base_replications, on=pairing_columns, how="inner")
-            .with_columns(
-                paired_gap=pl.col(metric_column) - pl.col(reference_column),
+        # Complete each case against the base on the full group domain. A
+        # completed run may have no rows for a particular group.
+        paired_frames = []
+        for case in self.cases:
+            if case is None:
+                continue
+            actual = per_replication_values.filter(pl.col("sensitivity_case") == case.case_id)
+            actual = actual.drop("sensitivity_case")
+            paired_frames.append(
+                actual.join(base_replications, on=pairing_columns, how="full", coalesce=True)
+                .with_columns(
+                    pl.lit(case.case_id).alias("sensitivity_case"),
+                    pl.col(metric_column).fill_null(0.0),
+                    pl.col(reference_column).fill_null(0.0),
+                )
+                .with_columns(
+                    paired_gap=pl.col(metric_column) - pl.col(reference_column),
+                    paired_relative_gap=pl.when(pl.col(reference_column) != 0)
+                        .then((pl.col(metric_column) - pl.col(reference_column)) / pl.col(reference_column))
+                        .otherwise(None),
+                )
             )
+        paired_gaps = (
+            pl.concat(paired_frames, how="diagonal_relaxed")
             .group_by(paired_output_columns)
             .agg(
                 pl.col("paired_gap").mean().alias("gap"),
                 pl.col("paired_gap").std().alias("gap_std"),
+                pl.col("paired_relative_gap").mean().alias("relative_gap"),
+                pl.col("paired_relative_gap").std().alias("relative_gap_std"),
+                pl.col("paired_relative_gap").count().cast(pl.UInt32).alias("n_relative_pairs"),
                 pl.col("replication").n_unique().cast(pl.UInt32).alias("n_paired_replications"),
             )
         )
 
         joined = (
             sensitivity_rows
+            .join(paired_gaps, on=paired_output_columns, how="full", coalesce=True)
             .join(base_rows, on=join_columns, how="left")
-            .join(paired_gaps, on=paired_output_columns, how="left")
             .join(self._metadata(), on="sensitivity_case", how="left")
-            .with_columns(
-                relative_gap=(
-                    pl.col("gap")
-                    / pl.col(reference_column).abs().clip(1e-12)
-                ),
-            )
+            .with_columns(pl.col(metric_column).fill_null(0.0), pl.col(reference_column).fill_null(0.0),
+                          pl.col("n_paired_replications").alias("n_pairs"))
         )
         if "n_replications" in joined.columns:
             joined = (
@@ -321,5 +332,5 @@ class GroupDayTripsSensitivityAnalysis:
                 for column in output_columns
                 if column not in {"scenario", "sensitivity_case"}
             ]
-            + [reference_column, "gap", "gap_std", "relative_gap"]
+            + [reference_column, "gap", "gap_std", "relative_gap", "relative_gap_std", "n_pairs", "n_relative_pairs"]
         )

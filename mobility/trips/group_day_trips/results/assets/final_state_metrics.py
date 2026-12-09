@@ -19,7 +19,7 @@ class TripCountByDemandGroup(InMemoryAsset):
         if len(self.plan_steps) != len(self.demand_groups):
             raise ValueError("Trip-count metrics need one demand-group asset per iteration.")
         super().__init__({
-            "version": 3,
+            "version": 4,
             "plan_steps": tuple(self.plan_steps),
             "demand_groups": tuple(self.demand_groups),
             "inner_transport_zones": inner_transport_zones,
@@ -120,7 +120,7 @@ class Immobility(InMemoryAsset):
 
         super().__init__(
             {
-                "version": 3,
+                "version": 4,
                 "plan_steps": tuple(self.plan_steps),
                 "demand_groups": tuple(self.demand_groups),
                 "transport_zones": transport_zones,
@@ -236,8 +236,9 @@ class Immobility(InMemoryAsset):
                 gap=pl.col("p_immobility") - pl.col("p_immobility_reference"),
                 gap_std=pl.col("p_immobility_std"),
                 relative_gap=(
-                    (pl.col("p_immobility") - pl.col("p_immobility_reference"))
-                    / pl.col("p_immobility_reference")
+                    pl.when(pl.col("p_immobility_reference") != 0)
+                    .then((pl.col("p_immobility") - pl.col("p_immobility_reference")) / pl.col("p_immobility_reference"))
+                    .otherwise(None)
                 ),
             )
             .drop("p_immobility_ref")

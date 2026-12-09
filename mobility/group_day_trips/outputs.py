@@ -207,7 +207,6 @@ def modal_share_delta_animation(
     value_type="modal_share_delta", inner_zones_only=False, color_range=None,
     labels=True, width=1200, height=850, max_labels=30, simplify_tolerance=50.0,
     destination=None, overwrite=False, scenarios=None, show_sensitivity=False,
-    replication_pairs=None,
 ):
     """Describe animated maps of per-step mode-share or trip-count changes."""
     return Output("modal_share_delta_animation", {
@@ -216,7 +215,7 @@ def modal_share_delta_animation(
         "color_range": color_range, "labels": labels, "width": width, "height": height,
         "max_labels": max_labels, "simplify_tolerance": simplify_tolerance,
         "destination": destination, "overwrite": overwrite, "scenarios": scenarios,
-        "show_sensitivity": show_sensitivity, "replication_pairs": replication_pairs,
+        "show_sensitivity": show_sensitivity,
     })
 
 
@@ -229,7 +228,6 @@ def modal_share_evolution(
     *, reference=None, steps="all", modes=None, aggregate_public_transport=True,
     inner_zones_only=False, chart_type=None, output="table", destination=None,
     overwrite=False, width=980, height=560, scenarios=None, show_sensitivity=False,
-    replication_pairs=None,
 ):
     """Describe mode shares or paired changes over simulation steps."""
     return Output("modal_share_evolution", {
@@ -237,5 +235,5 @@ def modal_share_evolution(
         "aggregate_public_transport": aggregate_public_transport, "inner_zones_only": inner_zones_only,
         "chart_type": chart_type, "output": output, "destination": destination, "overwrite": overwrite,
         "width": width, "height": height, "scenarios": scenarios,
-        "show_sensitivity": show_sensitivity, "replication_pairs": replication_pairs,
+        "show_sensitivity": show_sensitivity,
     })
