@@ -99,32 +99,34 @@ include modeled and expected values or probabilities, while scalar views return
 a column named for the requested view. `epsilon` defaults to `1e-9` for
 calibration and trip-count loss and `1e-12` for entropy.
 
-## Comparing independent models
+## Comparing scenarios
 
-For metrics such as `trip_count` and `mean_utility`, an independent configured
-model can supply the reference. Name its scenario and sensitivity case:
+Compare scenarios within one configured model using a scenario reference:
 
 ```python
 outputs.trip_count(
     by_zone="home_zone", by_variable="mode", steps=[1, 2],
-    reference=("model", reference_model, "default", "base"),
-    replication_pairs=[(0, 0), (1, 1)],
+    reference=("scenario", "default"),
 )
 ```
 
-The comparison uses the same numbered step on each side and reports paired
-mean gaps, standard deviations and `n_pairs`. By default, replication indices
-are paired with the same indices in the reference model. Explicit pairs map a
-current-model replication to a reference-model replication. Both models must
-use the same day type and transport-zone identifiers. If either side has not
-completed a requested step, the comparison raises an error identifying that
-run and the missing steps. `explain()` includes the reference runs in its plan.
+Each replication is compared with the same replication of the reference
+scenario. The result reports the mean and sample standard deviation of paired
+absolute and relative gaps, plus the number of contributing pairs. Relative
+gaps use the signed reference as the denominator and are undefined when it is
+zero. `n_pairs` counts all pairs, while `n_relative_pairs` counts pairs with a
+defined relative gap. Standard deviations are undefined with fewer than two
+contributing pairs. Use `per_replication=True` to inspect paired values and seeds.
+For comparison plots and zone maps, `change="relative"` displays relative
+changes; the default `change="absolute"` displays signed gaps.
+Comparisons with independent models and explicit replication pairs are not
+supported. Fixed external observations remain available as references.
 
 ## Mode-share evolution
 
 For separate maps of selected steps, use for example
 `outputs.zone_map(metric="modal_share", mode="car", by_zone="home_zone", steps="all")`.
-It also accepts scenario or model references, paired-replication options,
+It also accepts scenario references,
 `inner_zones_only`, `color_range`, `clamp_outliers`, and map label settings.
 It returns a figure for one scope or a dictionary keyed by scenario,
 sensitivity case, day type and step. An explicit `destination` path template
@@ -137,9 +139,10 @@ global value.
 `outputs.modal_share_evolution(steps="all", modes=[...])` returns trip counts
 and mode shares for each selected step. Public-transport modes are grouped by
 default before the share is calculated. Set `aggregate_public_transport=False`
-to keep them separate. Add a scenario or independent-model `reference` to
+to keep them separate. Add a scenario `reference` to
 calculate paired changes, and use `output="plot"` for a stacked-bar or line
-chart. To compare sensitivity cases in the same scenario, use for example
+chart. Modal-share changes are differences in percentage points, shown as `pp`
+in comparisons. To compare sensitivity cases in the same scenario, use for example
 `reference=("scenario", "default", "base")`. The same selector works for
 metric, demand-group, zone-map and animation comparisons; the selected
 reference case is included in the output with a zero change against itself.
@@ -270,7 +273,7 @@ plot hides the variations.
 
 Metrics are averaged across replications by default. Request
 `outputs.trip_count(by_variable="mode", per_replication=True)` to keep one
-value per seed. Per-replication model-reference comparisons return the paired
+value per seed. Per-replication scenario comparisons return the paired
 values and replication indices in a table. A paired uncertainty cannot be
 inferred from separately averaged values alone.
 
@@ -328,8 +331,7 @@ identifies the retained backup so it can be recovered.
 `outputs.demand_group_metric(metric="travel_distance")` returns weighted
 totals and per-person values by home zone, CSP and car ownership. The metric
 can be `trip_count`, `travel_distance`, `travel_time`, `cost` or
-`ghg_emissions`. It accepts scenario or model references, explicit replication
-pairs and `per_replication=True`; comparisons report the number of pairs and
+`ghg_emissions`. It accepts scenario references and `per_replication=True`; comparisons report the number of pairs and
 the standard deviation of their gaps. For a zone-level map, request
 `outputs.zone_map(metric="travel_distance", normalize_by="person_count",
 normalize_scope="zone", mask_outliers=True)` alongside the table.

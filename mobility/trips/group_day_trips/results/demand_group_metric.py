@@ -8,6 +8,7 @@ from .assets.metric import Metric
 from .assets.person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS, add_demand_group_columns, filter_demand_groups_to_inner_zone_residents
 from .assets.scoped_tables import ScopedRunTable
 from .selection import comparison_selection
+from .paired import paired_values
 
 
 _QUANTITIES = {
@@ -21,21 +22,19 @@ _GROUPS = ["home_zone_id", "csp", "n_cars"]
 
 
 def demand_group_metric(results, *, metric="travel_distance", steps="last", reference=None,
-                        scenarios=None, replication_pairs=None, per_replication=False,
+                        scenarios=None, per_replication=False,
                         inner_zone_residents_only=True):
     """Plan one metric per home zone, CSP and car-ownership group."""
     if metric not in _QUANTITIES:
         raise ValueError(f"metric must be one of {sorted(_QUANTITIES)}.")
     if type(per_replication) is not bool or type(inner_zone_residents_only) is not bool:
         raise TypeError("per_replication and inner_zone_residents_only must be booleans.")
-    selected_steps, selected_scenarios, reference_model, reference_scenario, reference_case, pairs = comparison_selection(
-        results, reference=reference, steps=steps, scenarios=scenarios, replication_pairs=replication_pairs,
+    selected_steps, selected_scenarios, reference_scenario, reference_case = comparison_selection(
+        results, reference=reference, steps=steps, scenarios=scenarios,
     )
 
     def source(model):
-        # Comparisons must read the same numbered step, even when the two
-        # models have different configured lengths.
-        source_steps = selected_steps if reference_model is not None else steps
+        source_steps = selected_steps if reference_scenario is not None else steps
         plans = ScopedRunTable(results=model, table_name="plan_steps", iterations=source_steps)
         groups = ScopedRunTable(results=model, table_name="demand_groups", iterations=source_steps)
         costs = None if metric == "trip_count" else ScopedRunTable(results=model, table_name="costs", iterations=source_steps)
@@ -76,29 +75,21 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
                                   for output in item.planned_outputs),
             query={"steps": tuple(selected_steps), "inner_zone_residents_only": inner_zone_residents_only},
             compute=calculate_source, selected_iterations=selected_steps,
+            require_completed_steps=reference is not None,
         )
 
-    current_scope = results._select_replications(left for left, _ in pairs)
-    reference_scope = (reference_model._select_replications(right for _, right in pairs)
-                       if reference_model is not None else None)
-    current_metric = source(current_scope)
-    reference_metric = (current_metric if reference_scope is current_scope else source(reference_scope)
-                        if reference_scope is not None else None)
+    current_metric = source(results)
+    reference_metric = current_metric if reference_scenario is not None else None
     value_column = f"{metric}_per_person"
 
     def calculate():
         resolver = get_current_asset_resolver()
-        current = resolver.get(current_metric)
-        current = current.filter(pl.col("scenario").is_in(selected_scenarios))
+        source_rows = resolver.get(current_metric)
+        current = source_rows.filter(pl.col("scenario").is_in(selected_scenarios))
         if reference_metric is None:
             paired = current
         else:
-            reference_model._validate_model_scope()
-            current_zones = {str(value) for value in results.transport_zones.get()["transport_zone_id"]}
-            other_zones = {str(value) for value in reference_model.transport_zones.get()["transport_zone_id"]}
-            if current_zones != other_zones:
-                raise ValueError("Compared models must use the same transport-zone identifiers.")
-            other = resolver.get(reference_metric)
+            other = source_rows
             rows = []
             scopes = {(item.name, item.sensitivity_case_id) for item in results.expanded_scenarios
                       if item.name in selected_scenarios}
@@ -106,34 +97,40 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
                 for step in selected_steps:
                     source_groups = current.filter(
                         (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
-                        & (pl.col("step") == step) & pl.col("replication").is_in([left for left, _ in pairs])
+                        & (pl.col("step") == step) & pl.col("replication").is_in(results.replications)
                     ).select(_GROUPS)
                     reference_groups = other.filter(
                         (pl.col("scenario") == reference_scenario)
                         & (pl.col("sensitivity_case") == (reference_case or case))
-                        & (pl.col("step") == step) & pl.col("replication").is_in([right for _, right in pairs])
+                        & (pl.col("step") == step) & pl.col("replication").is_in(results.replications)
                     ).select(_GROUPS)
                     group_domain = pl.concat([source_groups, reference_groups]).unique()
-                    for left, right in pairs:
-                        actual = current.filter((pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
-                                                & (pl.col("step") == step) & (pl.col("replication") == left))
-                        baseline = other.filter((pl.col("scenario") == reference_scenario)
-                                                & (pl.col("sensitivity_case") == (reference_case or case))
-                                                & (pl.col("step") == step) & (pl.col("replication") == right))
-                        actual = actual.select(_GROUPS + ["n_persons", metric, value_column])
-                        baseline = baseline.select(_GROUPS + [pl.col("n_persons").alias("n_persons_reference"),
-                                                              pl.col(metric).alias(f"{metric}_reference"),
-                                                              pl.col(value_column).alias("reference_value")])
-                        joined = actual.join(baseline, on=_GROUPS, how="full", coalesce=True)
-                        joined = group_domain.join(joined, on=_GROUPS, how="left").with_columns(
-                            pl.col("n_persons", metric, value_column, "n_persons_reference",
-                                   f"{metric}_reference", "reference_value").fill_null(0.0),
-                        ).with_columns(
-                            scenario=pl.lit(scenario), sensitivity_case=pl.lit(case), day_type=pl.lit(results.day_type),
-                            step=pl.lit(step), replication=pl.lit(left), reference_replication=pl.lit(right),
-                            gap=pl.col(value_column) - pl.col("reference_value"),
-                        )
-                        rows.append(joined)
+                    replications = pl.DataFrame({"replication": results.replications}).with_columns(
+                        pl.col("replication").cast(current.schema["replication"])
+                    )
+                    domain = replications.join(group_domain, how="cross")
+                    keys = ["replication", *_GROUPS]
+                    actual = current.filter(
+                        (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
+                        & (pl.col("step") == step)
+                    ).select(*keys, "n_persons", metric, value_column)
+                    baseline = other.filter(
+                        (pl.col("scenario") == reference_scenario)
+                        & (pl.col("sensitivity_case") == (reference_case or case)) & (pl.col("step") == step)
+                    ).select(*keys, pl.col("n_persons").alias("n_persons_reference"),
+                             pl.col(metric).alias(f"{metric}_reference"),
+                             pl.col(value_column).alias("reference_value"))
+                    joined = paired_values(
+                        domain, actual, baseline, keys=keys, value=value_column,
+                        reference_value="reference_value",
+                        zero_columns=("n_persons", metric, "n_persons_reference", f"{metric}_reference"),
+                    ).with_columns(
+                        scenario=pl.lit(scenario), sensitivity_case=pl.lit(case), day_type=pl.lit(results.day_type),
+                        step=pl.lit(step), seed=pl.col("replication").replace_strict({
+                            item: results.parameters.run.seed_for_replication(item) for item in results.replications
+                        }),
+                    )
+                    rows.append(joined)
             paired = pl.concat(rows, how="diagonal_relaxed")
         zones = results.transport_zones.get().drop(columns="geometry", errors="ignore")
         zone_lookup = pl.from_pandas(zones).select(
@@ -145,24 +142,22 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
         keys = RESULT_COLUMNS + _GROUPS
         columns = ["n_persons", metric, value_column]
         if reference_metric is not None:
-            columns += ["n_persons_reference", f"{metric}_reference", "reference_value", "gap"]
+            columns += ["n_persons_reference", f"{metric}_reference", "reference_value", "gap", "relative_gap"]
         return (paired.group_by(keys).agg(
             *(expression for column in columns for expression in
-              (pl.col(column).mean(), pl.col(column).std().fill_null(0.0).alias(f"{column}_std"))),
+              (pl.col(column).mean(), (pl.col(column).std() if column in {"gap", "relative_gap"} else pl.col(column).std().fill_null(0.0)).alias(f"{column}_std"))),
+            *([pl.col("relative_gap").count().cast(pl.UInt32).alias("n_relative_pairs")] if reference_metric is not None else []),
             pl.col("replication").n_unique().cast(pl.UInt32).alias("n_replications"),
         ).with_columns(pl.col("n_replications").alias("n_pairs") if reference_metric is not None
                        else pl.col("n_replications")).join(zone_lookup, on="home_zone_id", how="left").sort(keys))
 
-    dependencies = [current_metric]
-    if reference_metric is not None and reference_metric is not current_metric:
-        dependencies.extend([reference_metric, results.transport_zones, reference_model.transport_zones])
     combined = Metric(
-        name=f"{metric}_by_demand_group", results=results, dependencies=dependencies,
-        planned_outputs=tuple(output for item in (current_metric, reference_metric) if item is not None
-                              for output in item.planned_outputs),
+        name=f"{metric}_by_demand_group", results=results, dependencies=[current_metric],
+        planned_outputs=current_metric.planned_outputs,
         query={"steps": tuple(selected_steps), "scenarios": selected_scenarios,
                "reference_scenario": reference_scenario, "reference_case": reference_case,
-               "pairs": pairs, "per_replication": per_replication, "comparison_steps_version": 2},
+               "replications": list(results.replications), "per_replication": per_replication, "comparison_steps_version": 2},
         compute=calculate, selected_iterations=selected_steps,
     )
+    combined.require_completed_steps = reference is not None
     return combined

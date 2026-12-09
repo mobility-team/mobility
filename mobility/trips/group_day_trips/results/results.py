@@ -173,8 +173,6 @@ class _GroupDayTripsScope:
                 "configured_steps": int(context.run.parameters.run.n_steps),
             })
             lane_coordinators[lane_key] = coordinator
-            if getattr(owner, "owner", owner) is not self:
-                lane["reference_model"] = True
             for member in members:
                 if member not in lane["cohort"]:
                     lane["cohort"].append(member)
@@ -318,17 +316,6 @@ class _GroupDayTripsScope:
             ]
         return list(self._run_contexts)
 
-    def _select_replications(self, replications):
-        """Plan selected lanes while keeping each lane's complete scenario cohort."""
-        selected = sorted(set(replications))
-        if selected == sorted(self.replications):
-            return self
-        selections = self.__dict__.setdefault("_replication_selections", {})
-        key = tuple(selected)
-        if key not in selections:
-            selections[key] = _ReplicationSelection(self, selected)
-        return selections[key]
-
     @property
     def first_run(self):
         """Return the first concrete run in the result set."""
@@ -446,17 +433,3 @@ class _GroupDayTripsScope:
         """Return a validated iteration selector."""
         last_iteration = 0 if isinstance(iterations, str) else self.last_iteration
         return validate_iterations(iterations, last_iteration)
-
-
-class _ReplicationSelection(_GroupDayTripsScope):
-    """A request's lane selection, owned and validated by its configured model."""
-
-    def __init__(self, owner, replications):
-        self.owner = owner
-        self.replications = list(replications)
-        self._run_contexts = None
-        self._metric_builder = GroupDayTripsResultMetrics(self)
-        self._table_builder = GroupDayTripsResultTables(self)
-
-    def __getattr__(self, name):
-        return getattr(self.owner, name)

@@ -356,6 +356,10 @@ class PopulationGroupDayTrips(_GroupDayTripsScope):
                 }
                 for case in self.sensitivity_cases
             ]
+            plan["replication_seeds"] = [
+                {"replication": replication, "seed": self.parameters.run.seed_for_replication(replication)}
+                for replication in self.replications
+            ]
             plan["run_count"] = (
                 len(self.expanded_scenarios) * len(self.replications)
             )

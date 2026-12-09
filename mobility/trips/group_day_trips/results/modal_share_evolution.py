@@ -19,7 +19,6 @@ def modal_share_evolution(
     builder, *, reference=None, steps="all", modes=None, aggregate_public_transport=True,
     inner_zones_only=False, chart_type=None, output="table", destination=None,
     overwrite=False, width=980, height=560, scenarios=None, show_sensitivity=False,
-    replication_pairs=None,
 ):
     """Plan mobile-trip shares and optional paired changes over steps."""
     if chart_type is None:
@@ -34,25 +33,15 @@ def modal_share_evolution(
                               or not all(isinstance(mode, str) and mode for mode in modes)):
         raise ValueError("modes must be a non-empty list of mode names.")
     model = builder.results
-    selected_steps, chosen_scenarios, reference_model, reference_scenario, reference_case, pairs = comparison_selection(
-        model, reference=reference, steps=steps, scenarios=scenarios, replication_pairs=replication_pairs,
+    selected_steps, chosen_scenarios, reference_scenario, reference_case = comparison_selection(
+        model, reference=reference, steps=steps, scenarios=scenarios,
     )
 
     options = dict(by_variable="mode", steps=selected_steps, per_replication=True,
-                   inner_zone_residents_only=inner_zones_only)
-    current_scope = model._select_replications(left for left, _ in pairs)
-    reference_scope = (reference_model._select_replications(right for _, right in pairs)
-                       if reference_model is not None else None)
-    current_metric = current_scope._metric_builder.metric("trip_count", **options)
-    reference_metric = (current_metric if reference_scope is current_scope else
-                        reference_scope._metric_builder.metric("trip_count", **options)
-                        if reference_scope is not None else None)
-    dependencies = [current_metric]
-    if reference_metric is not None and reference_metric is not current_metric:
-        dependencies.extend([reference_metric, model.transport_zones, reference_model.transport_zones])
-    planned = list(current_metric.planned_outputs)
-    if reference_metric is not None and reference_metric is not current_metric:
-        planned.extend(reference_metric.planned_outputs)
+                   inner_zone_residents_only=inner_zones_only,
+                   _require_completed_steps=reference is not None)
+    current_metric = model._metric_builder.metric("trip_count", **options)
+    reference_metric = current_metric if reference_scenario is not None else None
 
     def mode_counts(frame):
         if isinstance(frame, pl.LazyFrame):
@@ -75,15 +64,7 @@ def modal_share_evolution(
         model._validate_model_scope()
         resolver = get_current_asset_resolver()
         current = mode_counts(resolver.get(current_metric))
-        other = current if reference_metric is current_metric else (
-            mode_counts(resolver.get(reference_metric)) if reference_metric is not None else None
-        )
-        if reference_model is not None and reference_model is not model:
-            reference_model._validate_model_scope()
-            source_zones = {str(item) for item in model.transport_zones.get()["transport_zone_id"]}
-            target_zones = {str(item) for item in reference_model.transport_zones.get()["transport_zone_id"]}
-            if source_zones != target_zones:
-                raise ValueError("Compared models must use the same transport-zone identifiers.")
+        other = current if reference_metric is not None else None
         if modes is None:
             available_modes = set(current["mode"].to_list())
             if other is not None:
@@ -100,22 +81,22 @@ def modal_share_evolution(
         for scenario, case in sorted({(item.name, item.sensitivity_case_id) for item in model.expanded_scenarios
                                       if item.name in chosen_scenarios}):
             for step in selected_steps:
-                for left, right in pairs:
+                for replication in model.replications:
                     selected = current.filter(
                         (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
-                        & (pl.col("step") == step) & (pl.col("replication") == left)
+                        & (pl.col("step") == step) & (pl.col("replication") == replication)
                     )
                     baseline = None if other is None else other.filter(
                         (pl.col("scenario") == reference_scenario)
                         & (pl.col("sensitivity_case") == (case if reference_case is None else reference_case))
-                        & (pl.col("step") == step) & (pl.col("replication") == right)
+                        & (pl.col("step") == step) & (pl.col("replication") == replication)
                     )
                     values = {row["mode"]: row for row in selected.iter_rows(named=True)}
                     references = {} if baseline is None else {row["mode"]: row for row in baseline.iter_rows(named=True)}
                     for mode in requested_modes:
                         value = values.get(mode, {"n_trips": 0.0, "modal_share": 0.0})
                         row = {"scenario": scenario, "sensitivity_case": case, "day_type": model.day_type,
-                               "step": step, "replication": left, "mode": mode,
+                               "step": step, "replication": replication, "mode": mode,
                                "n_trips": value["n_trips"], "modal_share": value["modal_share"]}
                         if baseline is not None:
                             ref = references.get(mode, {"n_trips": 0.0, "modal_share": 0.0})
@@ -129,7 +110,7 @@ def modal_share_evolution(
         if other is not None:
             columns += ["n_trips_reference", "modal_share_reference", "n_trips_delta", "modal_share_delta"]
         expressions = [expression for column in columns for expression in (
-            pl.col(column).mean(), pl.col(column).std().fill_null(0.0).alias(f"{column}_std"),
+            pl.col(column).mean(), pl.col(column).std().alias(f"{column}_std"),
         )]
         return (
             paired.group_by(keys).agg(*expressions, pl.col("replication").n_unique().alias("n_pairs"))
@@ -142,12 +123,13 @@ def modal_share_evolution(
         )
 
     metric = Metric(
-        name="modal_share_evolution", results=model, dependencies=dependencies, planned_outputs=planned,
+        name="modal_share_evolution", results=model, dependencies=[current_metric], planned_outputs=current_metric.planned_outputs,
         query={"steps": tuple(selected_steps), "modes": modes, "aggregate_public_transport": aggregate_public_transport,
                "scenarios": chosen_scenarios, "reference_scenario": reference_scenario,
-               "reference_case": reference_case, "pairs": pairs, "comparison_steps_version": 2},
+               "reference_case": reference_case, "replications": list(model.replications), "comparison_steps_version": 3},
         compute=calculate, selected_iterations=selected_steps,
     )
+    metric.require_completed_steps = reference is not None
     if output == "table":
         return metric
 
@@ -156,6 +138,8 @@ def modal_share_evolution(
             values = values.filter(pl.col("sensitivity_case") == "base")
         value_column = "modal_share_delta" if reference is not None else "modal_share"
         data = values.to_pandas()
+        if reference is not None:
+            data[value_column] = data[value_column] * 100
         mode_labels = values["mode_label"].unique(maintain_order=True).to_list()
         if show_sensitivity and data["sensitivity_case"].nunique() > 1:
             data["panel"] = data["scenario"] + " · " + data["sensitivity_case"]
@@ -168,10 +152,10 @@ def modal_share_evolution(
                       facet_col=facet_col)
         figure = px.bar(**kwargs, barmode="relative" if reference is not None else "stack") if chart_type == "stacked_bar" else px.line(**kwargs, markers=True)
         apply_report_layout(figure)
-        figure.update_layout(xaxis_title="Iteration", yaxis_title="Modal share difference" if reference is not None else "Modal share",
+        figure.update_layout(xaxis_title="Iteration", yaxis_title="Modal share difference (pp)" if reference is not None else "Modal share",
                              legend_title_text=None, margin={"l": 65, "r": 20, "t": 35, "b": 95})
         figure.update_xaxes(dtick=1, showgrid=False, zeroline=False)
-        figure.update_yaxes(tickformat=".1%" if reference is not None else ".0%", showgrid=True,
+        figure.update_yaxes(tickformat=".1f" if reference is not None else ".0%", showgrid=True,
                             gridcolor=MOBILITY_COLORS["grid"], zeroline=reference is not None)
         if reference is None:
             figure.update_yaxes(range=[0.0, 1.0])
