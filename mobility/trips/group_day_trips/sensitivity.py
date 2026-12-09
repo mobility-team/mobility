@@ -14,6 +14,7 @@ from mobility.trips.group_day_trips.results.metrics import (
     MetricName,
 )
 from mobility.trips.group_day_trips.results.assets.person_metrics import SCOPE_COLUMNS
+from mobility.trips.group_day_trips.results.paired import paired_values
 
 
 class SensitivityResult:
@@ -202,22 +203,15 @@ class GroupDayTripsSensitivityAnalysis:
                 groups = all_values.select(scope + dimensions).unique()
                 domain = domain.join(groups, on=scope, how="inner")
             paired.append(
-                domain.join(actual, on=pair_keys, how="left")
-                .join(base, on=pair_keys, how="left")
-                .with_columns(pl.col(metric_column).fill_null(0.0), pl.col(reference_column).fill_null(0.0),
-                              pl.lit(case.case_id).alias("sensitivity_case"))
-                .with_columns(
-                    gap=pl.col(metric_column) - pl.col(reference_column),
-                    relative_gap=pl.when(pl.col(reference_column) != 0)
-                        .then((pl.col(metric_column) - pl.col(reference_column)) / pl.col(reference_column))
-                        .otherwise(None),
-                )
+                paired_values(domain, actual, base, keys=pair_keys,
+                              value=metric_column, reference_value=reference_column)
+                .with_columns(pl.lit(case.case_id).alias("sensitivity_case"))
             )
         return (
             pl.concat(paired, how="diagonal_relaxed").group_by(output_keys)
             .agg(
                 pl.col(metric_column).mean(),
-                pl.col(metric_column).std().fill_null(0.0).alias(f"{metric_column}_std"),
+                pl.col(metric_column).std().alias(f"{metric_column}_std"),
                 pl.col(reference_column).mean(),
                 pl.col("gap").mean(), pl.col("gap").std().alias("gap_std"),
                 pl.col("relative_gap").mean(), pl.col("relative_gap").std().alias("relative_gap_std"),

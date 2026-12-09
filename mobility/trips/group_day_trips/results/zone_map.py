@@ -346,7 +346,9 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                     limits = (upper - margin, upper + margin)
             else:
                 limits = None
-            hover = [column for column in (metric_column, f"{metric_column}_reference", "gap_std", "n_pairs")
+            uncertainty = "relative_gap_std" if relative_delta else "gap_std"
+            pair_count = "n_relative_pairs" if relative_delta else "n_pairs"
+            hover = [column for column in (metric_column, f"{metric_column}_reference", uncertainty, pair_count)
                      if column in data.columns and column != value_column]
             title = f"{scenario} · {case} · step {step}"
             behavior_change = getattr(getattr(builder.results, "parameters", None), "behavior_change", None)

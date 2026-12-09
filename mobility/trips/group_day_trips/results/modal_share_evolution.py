@@ -110,7 +110,7 @@ def modal_share_evolution(
         if other is not None:
             columns += ["n_trips_reference", "modal_share_reference", "n_trips_delta", "modal_share_delta"]
         expressions = [expression for column in columns for expression in (
-            pl.col(column).mean(), pl.col(column).std().fill_null(0.0).alias(f"{column}_std"),
+            pl.col(column).mean(), pl.col(column).std().alias(f"{column}_std"),
         )]
         return (
             paired.group_by(keys).agg(*expressions, pl.col("replication").n_unique().alias("n_pairs"))
@@ -126,7 +126,7 @@ def modal_share_evolution(
         name="modal_share_evolution", results=model, dependencies=[current_metric], planned_outputs=current_metric.planned_outputs,
         query={"steps": tuple(selected_steps), "modes": modes, "aggregate_public_transport": aggregate_public_transport,
                "scenarios": chosen_scenarios, "reference_scenario": reference_scenario,
-               "reference_case": reference_case, "replications": list(model.replications), "comparison_steps_version": 2},
+               "reference_case": reference_case, "replications": list(model.replications), "comparison_steps_version": 3},
         compute=calculate, selected_iterations=selected_steps,
     )
     metric.require_completed_steps = reference is not None

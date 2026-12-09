@@ -697,6 +697,7 @@ def test_sensitivity_metric_compares_cases_to_base(tmp_path, monkeypatch):
     assert car_result["parameter"].to_list() == ["Car cost"]
     assert car_result["variation"].to_list() == ["+20%"]
     assert car_result["gap"].to_list() == [4.0]
+    assert car_result["travel_distance_std"].to_list() == [None]
     walk_result = analysis.travel_distance(by_variable="mode", modes=["walk"]).table
     assert walk_result["mode"].to_list() == ["walk"]
 
@@ -4699,7 +4700,10 @@ def test_public_transport_zone_map_combines_route_modes_before_comparison(tmp_pa
         outputs={"map": day_trip_outputs.zone_map(metric="modal_share", mode="public_transport",
                    reference=("scenario", "default"), steps=1),
                  "animation": day_trip_outputs.modal_share_delta_animation(
-                     modes=["public_transport"], reference=("scenario", "default"), steps=1)},
+                     modes=["public_transport"], reference=("scenario", "default"), steps=1),
+                 "count_animation": day_trip_outputs.modal_share_delta_animation(
+                     modes=["public_transport"], reference=("scenario", "default"), steps=1,
+                     value_type="n_trips_delta")},
     )
     model.get()
     values, options = captured[0]
@@ -4711,6 +4715,9 @@ def test_public_transport_zone_map_combines_route_modes_before_comparison(tmp_pa
     transit_zone = animations[0].filter(pl.col("home_zone_id") == "z1")
     assert transit_zone["gap"].to_list() == pytest.approx([0.5 - 1 / 3])
     assert transit_zone["global_gap"].to_list() == pytest.approx([0.5 - 1 / 3])
+    count_zone = animations[1].filter(pl.col("home_zone_id") == "z1")
+    assert count_zone["gap"].to_list() == pytest.approx([1.0])
+    assert count_zone["global_gap"].to_list() == pytest.approx([1.0])
 
 
 def test_zone_map_renders_actual_inner_zone_geometry(tmp_path):
@@ -4935,6 +4942,8 @@ def test_modal_share_evolution_aggregates_public_transport_before_normalization(
     delta = values["delta"].filter(pl.col("mode") == "public_transport")
     assert delta["modal_share_delta"].to_list() == [0.5]
     assert delta["n_pairs"].to_list() == [1]
+    assert delta["modal_share_delta_std"].to_list() == [None]
+    assert delta["n_trips_delta_std"].to_list() == [None]
     assert values["shares"].filter((pl.col("scenario") == "test") & (pl.col("step") == 1))["mode"].to_list() == ["public_transport", "car"]
     assert values["share_plot"].data[0].marker.color == "#EF4B3E"
     assert values["delta_plot"].data[0].type == "scatter"
@@ -5275,3 +5284,32 @@ def test_origin_zone_map_reuses_population_for_reference(tmp_path, monkeypatch):
                              inner_zones_only=True, normalize_by="person_count",
                              normalize_scope="zone", reference=("scenario", "default")).get()
     assert "global change +0.00" in titles[0]
+
+
+def test_relative_zone_history_plot_formats_axis_as_percentage(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    figure = results.metrics.travel_distance(by_zone="home_zone", steps="all", output="plot",
+                                             change="relative", reference=("scenario", "default")).get()
+    assert figure.layout.yaxis.tickformat == ".0%"
+
+
+def test_relative_zone_map_hover_uses_relative_uncertainty_and_count(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    results = _results(tmp_path, scenarios=["default", "test"])
+    options = []
+
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            options.append(kwargs)
+            return "map"
+
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    results.metrics.zone_map(metric="travel_distance", reference=("scenario", "default"),
+                             change="relative").get()
+    assert "relative_gap_std" in options[0]["hover_columns"]
+    assert "n_relative_pairs" in options[0]["hover_columns"]
+    assert "gap_std" not in options[0]["hover_columns"]
+    assert "n_pairs" not in options[0]["hover_columns"]

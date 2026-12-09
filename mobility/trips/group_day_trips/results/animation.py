@@ -145,37 +145,29 @@ def modal_share_delta_animation(
         by_mode = global_values.group_by(pair_keys + ["mode"]).agg(
             pl.col("trip_count").sum(), pl.col("reference_value").sum()
         )
+        # Totals must be calculated before adding the combined public-transport row.
+        by_mode = by_mode.with_columns(
+            current_total=pl.col("trip_count").sum().over(pair_keys),
+            reference_total=pl.col("reference_value").sum().over(pair_keys),
+        )
+        if "public_transport" in modes:
+            transit = by_mode.group_by(pair_keys).agg(
+                pl.when(pl.col("mode").str.contains("public_transport"))
+                .then(pl.col("trip_count")).otherwise(0.0).sum().alias("trip_count"),
+                pl.when(pl.col("mode").str.contains("public_transport"))
+                .then(pl.col("reference_value")).otherwise(0.0).sum().alias("reference_value"),
+                pl.col("current_total").first(), pl.col("reference_total").first(),
+            ).with_columns(pl.lit("public_transport").alias("mode"))
+            by_mode = pl.concat([by_mode.filter(pl.col("mode") != "public_transport"), transit],
+                                how="diagonal_relaxed")
         if value_type == "modal_share_delta":
-            by_mode = by_mode.with_columns(
-                current_total=pl.col("trip_count").sum().over(pair_keys),
-                reference_total=pl.col("reference_value").sum().over(pair_keys),
-            )
-            if "public_transport" in modes:
-                transit = by_mode.group_by(pair_keys).agg(
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("trip_count")).otherwise(0.0).sum().alias("trip_count"),
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("reference_value")).otherwise(0.0).sum().alias("reference_value"),
-                    pl.col("current_total").first(), pl.col("reference_total").first(),
-                ).with_columns(pl.lit("public_transport").alias("mode"))
-                by_mode = pl.concat([by_mode.filter(pl.col("mode") != "public_transport"), transit],
-                                    how="diagonal_relaxed")
-            by_mode = by_mode.with_columns(
-                (pl.when(pl.col("current_total") > 0)
-                 .then(pl.col("trip_count") / pl.col("current_total")).otherwise(0.0)
-                 - pl.when(pl.col("reference_total") > 0)
-                 .then(pl.col("reference_value") / pl.col("reference_total")).otherwise(0.0))
-                .alias("global_gap")
-            )
+            gap = (pl.when(pl.col("current_total") > 0)
+                   .then(pl.col("trip_count") / pl.col("current_total")).otherwise(0.0)
+                   - pl.when(pl.col("reference_total") > 0)
+                   .then(pl.col("reference_value") / pl.col("reference_total")).otherwise(0.0))
         else:
-            if "public_transport" in modes:
-                transit = by_mode.group_by(pair_keys).agg(
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("trip_count")).otherwise(0.0).sum().alias("trip_count"),
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("reference_value")).otherwise(0.0).sum().alias("reference_value"),
-                ).with_columns(pl.lit("public_transport").alias("mode"))
-                by_mode = pl.concat([by_mode.filter(pl.col("mode") != "public_transport"), transit],
-                                    how="diagonal_relaxed")
-            by_mode = by_mode.with_columns(
-                (pl.col("trip_count") - pl.col("reference_value")).alias("global_gap")
-            )
+            gap = pl.col("trip_count") - pl.col("reference_value")
+        by_mode = by_mode.with_columns(gap.alias("global_gap"))
         keys = ["scenario", "sensitivity_case", "day_type", "step", "mode"]
         global_gaps = by_mode.group_by(keys).agg(pl.col("global_gap").mean())
         return (requested_index.join(zone_values, on=zone_keys + ["mode"], how="left")

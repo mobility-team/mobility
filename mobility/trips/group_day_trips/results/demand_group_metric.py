@@ -8,6 +8,7 @@ from .assets.metric import Metric
 from .assets.person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS, add_demand_group_columns, filter_demand_groups_to_inner_zone_residents
 from .assets.scoped_tables import ScopedRunTable
 from .selection import comparison_selection
+from .paired import paired_values
 
 
 _QUANTITIES = {
@@ -104,30 +105,32 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
                         & (pl.col("step") == step) & pl.col("replication").is_in(results.replications)
                     ).select(_GROUPS)
                     group_domain = pl.concat([source_groups, reference_groups]).unique()
-                    for replication in results.replications:
-                        actual = current.filter((pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
-                                                & (pl.col("step") == step) & (pl.col("replication") == replication))
-                        baseline = other.filter((pl.col("scenario") == reference_scenario)
-                                                & (pl.col("sensitivity_case") == (reference_case or case))
-                                                & (pl.col("step") == step) & (pl.col("replication") == replication))
-                        actual = actual.select(_GROUPS + ["n_persons", metric, value_column])
-                        baseline = baseline.select(_GROUPS + [pl.col("n_persons").alias("n_persons_reference"),
-                                                              pl.col(metric).alias(f"{metric}_reference"),
-                                                              pl.col(value_column).alias("reference_value")])
-                        joined = actual.join(baseline, on=_GROUPS, how="full", coalesce=True)
-                        joined = group_domain.join(joined, on=_GROUPS, how="left").with_columns(
-                            pl.col("n_persons", metric, value_column, "n_persons_reference",
-                                   f"{metric}_reference", "reference_value").fill_null(0.0),
-                        ).with_columns(
-                            scenario=pl.lit(scenario), sensitivity_case=pl.lit(case), day_type=pl.lit(results.day_type),
-                            step=pl.lit(step), replication=pl.lit(replication),
-                            gap=pl.col(value_column) - pl.col("reference_value"),
-                            relative_gap=pl.when(pl.col("reference_value") != 0)
-                                .then((pl.col(value_column) - pl.col("reference_value")) / pl.col("reference_value"))
-                                .otherwise(None),
-                            seed=pl.lit(results.parameters.run.seed_for_replication(replication)),
-                        )
-                        rows.append(joined)
+                    replications = pl.DataFrame({"replication": results.replications}).with_columns(
+                        pl.col("replication").cast(current.schema["replication"])
+                    )
+                    domain = replications.join(group_domain, how="cross")
+                    keys = ["replication", *_GROUPS]
+                    actual = current.filter(
+                        (pl.col("scenario") == scenario) & (pl.col("sensitivity_case") == case)
+                        & (pl.col("step") == step)
+                    ).select(*keys, "n_persons", metric, value_column)
+                    baseline = other.filter(
+                        (pl.col("scenario") == reference_scenario)
+                        & (pl.col("sensitivity_case") == (reference_case or case)) & (pl.col("step") == step)
+                    ).select(*keys, pl.col("n_persons").alias("n_persons_reference"),
+                             pl.col(metric).alias(f"{metric}_reference"),
+                             pl.col(value_column).alias("reference_value"))
+                    joined = paired_values(
+                        domain, actual, baseline, keys=keys, value=value_column,
+                        reference_value="reference_value",
+                        zero_columns=("n_persons", metric, "n_persons_reference", f"{metric}_reference"),
+                    ).with_columns(
+                        scenario=pl.lit(scenario), sensitivity_case=pl.lit(case), day_type=pl.lit(results.day_type),
+                        step=pl.lit(step), seed=pl.col("replication").replace_strict({
+                            item: results.parameters.run.seed_for_replication(item) for item in results.replications
+                        }),
+                    )
+                    rows.append(joined)
             paired = pl.concat(rows, how="diagonal_relaxed")
         zones = results.transport_zones.get().drop(columns="geometry", errors="ignore")
         zone_lookup = pl.from_pandas(zones).select(

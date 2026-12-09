@@ -7,6 +7,7 @@ from mobility.runtime.assets.resolver import get_current_asset_resolver
 from .assets.metric import Metric
 from .rendered_request import RenderedRequest
 from .selection import comparison_selection
+from .paired import paired_values
 
 
 def model_comparison(
@@ -101,15 +102,10 @@ def model_comparison(
                     & (pl.col("sensitivity_case") == (case if reference_case is None else reference_case))
                     & (pl.col("step") == step)
                 ).select([*join_columns, pl.col(metric_column).alias("reference_value")])
-                joined = domain.join(source, on=join_columns, how="left").join(
-                    baseline, on=join_columns, how="left"
+                joined = paired_values(
+                    domain, source, baseline, keys=join_columns,
+                    value=metric_column, reference_value="reference_value",
                 ).with_columns(
-                    pl.col(metric_column).fill_null(0.0), pl.col("reference_value").fill_null(0.0),
-                ).with_columns(
-                    gap=pl.col(metric_column) - pl.col("reference_value"),
-                    relative_gap=pl.when(pl.col("reference_value") != 0)
-                        .then((pl.col(metric_column) - pl.col("reference_value")) / pl.col("reference_value"))
-                        .otherwise(None),
                     seed=pl.col("replication").replace_strict({
                         item: model.parameters.run.seed_for_replication(item) for item in model.replications
                     }),
@@ -183,7 +179,7 @@ def model_comparison(
         if change == "relative" and callable(getattr(figure, "update_coloraxes", None)):
             figure.update_coloraxes(colorbar_tickformat=".0%")
         if callable(getattr(figure, "update_yaxes", None)):
-            if change == "relative" and by_zone is None:
+            if change == "relative":
                 figure.update_yaxes(tickformat=".0%")
             elif modal_share:
                 figure.update_yaxes(tickformat=".1f", ticksuffix=" pp")
