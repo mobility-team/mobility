@@ -10,11 +10,14 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import geopandas as gpd
 
+from mobility.spatial.admin_datasets import AdminExpressDataset
 from mobility.spatial.osm.geofabrik_regions import GeofabrikRegions
 from mobility.spatial.osm.geofabrik_extract import GeofabrikExtract
 
 EXTRACT_DATE = "260101"
 EXTRACT_URL = "https://download.geofabrik.de/europe/france/limousin/limousin-260101.osm.pbf"
+ADMIN_EXPRESS_NAME = f"ign/admin-express/{AdminExpressDataset.archive_name}"
+ADMIN_EXPRESS_SHA256 = "569bdf58f51065e3a22334c8022d7818f1b5d3d02633d99cf3c2f0f02260975e"
 
 
 def digest(data):
@@ -34,7 +37,7 @@ def validate_regions(path):
         raise ValueError("Unexpected Geofabrik extract URLs")
 
 
-def create(output, source_cache=None, osm_extract=None):
+def create(output, source_cache=None, osm_extract=None, admin_express=None):
     # Generate in a fresh directory: do not accidentally package stale local data.
     with tempfile.TemporaryDirectory() as temp:
         asset = asset_in(temp)
@@ -72,6 +75,13 @@ def create(output, source_cache=None, osm_extract=None):
             files[extract_marker] = extract.inputs_hash.encode("utf-8")
             manifest["osm_url"] = EXTRACT_URL
             manifest["files"].update({name: digest(files[name]) for name in (extract_name, extract_marker)})
+        if admin_express is not None:
+            data = Path(admin_express).read_bytes()
+            if digest(data) != ADMIN_EXPRESS_SHA256:
+                raise ValueError("Unexpected ADMIN EXPRESS archive")
+            files[ADMIN_EXPRESS_NAME] = data
+            manifest["files"][ADMIN_EXPRESS_NAME] = ADMIN_EXPRESS_SHA256
+            manifest["admin_express_url"] = AdminExpressDataset.url
         with ZipFile(output, "w", ZIP_DEFLATED) as bundle:
             bundle.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
             for name, content in files.items():
@@ -85,6 +95,10 @@ def restore(bundle_path, destination):
         asset = asset_in(temp)
         manifest = json.loads(bundle.read("manifest.json"))
         expected = {asset.cache_path.name, asset.hash_path.name}
+        if manifest.get("admin_express_url") is not None:
+            if manifest["admin_express_url"] != AdminExpressDataset.url:
+                raise ValueError("Input bundle ADMIN EXPRESS source is incompatible")
+            expected.add(ADMIN_EXPRESS_NAME)
         extract = None
         if manifest.get("osm_url") is not None:
             if manifest["osm_url"] != EXTRACT_URL:
@@ -100,6 +114,8 @@ def restore(bundle_path, destination):
         contents = {name: bundle.read(name) for name in expected}
         if any(digest(data) != manifest["files"][name] for name, data in contents.items()):
             raise ValueError("Input bundle checksum mismatch")
+        if ADMIN_EXPRESS_NAME in contents and digest(contents[ADMIN_EXPRESS_NAME]) != ADMIN_EXPRESS_SHA256:
+            raise ValueError("Input bundle ADMIN EXPRESS archive is incompatible")
         if contents[asset.hash_path.name].decode().strip() != asset.inputs_hash:
             raise ValueError("Input bundle cache marker does not match")
         if extract is not None and contents["osm/" + extract.hash_path.name].decode().strip() != extract.inputs_hash:
@@ -121,12 +137,13 @@ def main():
     create_parser.add_argument("bundle", type=Path)
     create_parser.add_argument("--source-cache", type=Path, help="Use a validated existing Mobility cache")
     create_parser.add_argument("--osm-extract", type=Path, help="Include the Limousin OSM extract")
+    create_parser.add_argument("--admin-express", type=Path, help="Include the pinned ADMIN EXPRESS archive")
     restore_parser = commands.add_parser("restore")
     restore_parser.add_argument("bundle", type=Path)
     restore_parser.add_argument("destination", type=Path)
     args = parser.parse_args()
     if args.command == "create":
-        create(args.bundle, args.source_cache, args.osm_extract)
+        create(args.bundle, args.source_cache, args.osm_extract, args.admin_express)
     else:
         restore(args.bundle, args.destination)
 
