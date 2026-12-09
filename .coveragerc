@@ -1,2 +1,3 @@
 [run]
 source = mobility
+relative_files = True
