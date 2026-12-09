@@ -58,9 +58,9 @@ jobs:
     - name: Restore CI input bundle
       shell: bash
       run: |
-        curl --fail --location --retry 3 --output /tmp/mobility-ci-geofabrik-v4.zip https://github.com/mobility-team/mobility/releases/download/ci-inputs-geofabrik-v4/mobility-ci-geofabrik-v4.zip
-        echo "57edb0899673b7cc07e9b49df4c7670be907fe3bbde732ab976d19e419f44097  /tmp/mobility-ci-geofabrik-v4.zip" | sha256sum --check
-        python .github/scripts/ci_input_bundle.py restore /tmp/mobility-ci-geofabrik-v4.zip "${HOME}/.mobility/data"
+        curl --fail --location --retry 3 --output /tmp/mobility-ci-inputs-v6.zip https://github.com/mobility-team/mobility/releases/download/ci-inputs-v6/mobility-ci-inputs-v6.zip
+        echo "411542b1e09992e920aa92355d7f05225f0c0d96706de634ba9108d1ff59e4fa  /tmp/mobility-ci-inputs-v6.zip" | sha256sum --check
+        python .github/scripts/ci_input_bundle.py restore /tmp/mobility-ci-inputs-v6.zip "${HOME}/.mobility/data"
 
     - name: Lint with flake8
       if: ${{ inputs.suite == 'unit' }}
@@ -70,7 +70,7 @@ jobs:
       shell: bash
 
     - name: Test with pytest and collect coverage
-      if: ${{ inputs.suite != 'minimum' }}
+      if: ${{ inputs.suite == 'unit' || inputs.suite == 'cohort' || inputs.suite == 'integration' }}
       shell: bash
       env:
         SUITE: ${{ inputs.suite }}
@@ -82,16 +82,27 @@ jobs:
           cohort)      tests=("$cohort") ;;
           integration) tests=("$integration" --ignore="$cohort") ;;
         esac
-        python -m pytest "${tests[@]}" --cov=mobility --cov-config=.coveragerc --cov-report= --log-cli-level=INFO
+        python -m pytest "${tests[@]}" --cov=mobility --cov-config=.coveragerc --cov-report= --log-cli-level=INFO --durations=12
         mv .coverage "coverage-data.$SUITE"
 
     - name: Save coverage data
-      if: ${{ inputs.suite != 'minimum' }}
+      if: ${{ inputs.suite == 'unit' || inputs.suite == 'cohort' || inputs.suite == 'integration' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: coverage-${{ inputs.suite }}
         path: coverage-data.${{ inputs.suite }}
         if-no-files-found: error
+
+    - name: Check live GTFS discovery and routing
+      if: ${{ inputs.suite == 'live-gtfs' }}
+      env:
+        MOBILITY_TEST_LIVE_GTFS: '1'
+      run: |
+        python -m pytest --log-cli-level=INFO \
+          tests/back/integration/test_001_transport_zones_can_be_created.py \
+          tests/back/integration/test_002_population_sample_can_be_created.py \
+          tests/back/integration/test_004_public_transport_costs_can_be_computed.py
+      shell: bash
 
     - name: Test with pytest without coverage
       if: ${{ inputs.suite == 'minimum' }}

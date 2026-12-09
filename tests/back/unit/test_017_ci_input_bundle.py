@@ -34,7 +34,10 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     admin_express = tmp_path / "admin-express.7z"
     admin_express.write_bytes(b"fixture administrative boundaries")
     monkeypatch.setattr(bundle_script, "ADMIN_EXPRESS_SHA256", bundle_script.digest(admin_express.read_bytes()))
-    bundle_script.create(archive, source, extract_file, admin_express=admin_express)
+    limoges_gtfs = tmp_path / "limoges.zip"
+    limoges_gtfs.write_bytes(b"fixture timetable")
+    monkeypatch.setattr(bundle_script, "LIMOGES_GTFS_SHA256", bundle_script.digest(limoges_gtfs.read_bytes()))
+    bundle_script.create(archive, source, extract_file, admin_express=admin_express, limoges_gtfs=limoges_gtfs)
     destination = tmp_path / "destination"
     bundle_script.restore(archive, destination)
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(destination))
@@ -47,6 +50,7 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     assert not extract.is_update_needed()
     assert extract.get().read_bytes() == b"fixture extract"
     assert AdminExpressDataset().archive_path.read_bytes() == admin_express.read_bytes()
+    assert (destination / bundle_script.LIMOGES_GTFS_NAME).read_bytes() == limoges_gtfs.read_bytes()
 
 
 def test_bundle_rejects_incompatible_identity(tmp_path, monkeypatch):
