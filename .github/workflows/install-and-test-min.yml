@@ -10,6 +10,7 @@ on:
       - "requirements-min.txt"
       - ".github/workflows/install-and-test-min.yml"
       - ".github/workflows/test-reusable.yml"
+      - ".github/workflows/test-suite.yml"
 
 jobs:
   tests-min:
