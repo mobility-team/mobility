@@ -1,3 +1,4 @@
+from mobility.runtime.scenarios import _collect_sensitivity_cases
 import pytest
 from types import SimpleNamespace
 
@@ -158,7 +159,7 @@ def test_unnamed_sensitivity_reused_in_two_owners_requires_a_name():
     second = bind_sensitivity_names(value, "walk.generalized_cost.cost_constant")
     setup = SimpleNamespace(modes=[first, second], activities=[], parameters={})
     with pytest.raises(ValueError, match="same unnamed sensitivity"):
-        PopulationGroupDayTrips._collect_sensitivity_cases(setup, setup.modes, setup.activities, setup.parameters)
+        _collect_sensitivity_cases({"modes": setup.modes, "activities": setup.activities, "parameters": setup.parameters})
 
 
 def test_automatic_sensitivity_identity_does_not_depend_on_python_object_identity():
@@ -383,7 +384,7 @@ def test_conflicting_enabled_settings_for_same_sensitivity_name_are_rejected():
               SensitivityValue.relative(1.0, [0.2], name="cost", enabled=False)]
     setup = SimpleNamespace(modes=values, activities=[], parameters={})
     with pytest.raises(ValueError, match="Conflicting name"):
-        PopulationGroupDayTrips._collect_sensitivity_cases(setup, setup.modes, setup.activities, setup.parameters)
+        _collect_sensitivity_cases({"modes": setup.modes, "activities": setup.activities, "parameters": setup.parameters})
 
 
 def test_disabled_unnamed_sensitivity_can_be_reused_across_fields():

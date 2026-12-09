@@ -15,7 +15,7 @@ from mobility.trips.group_day_trips.results.selection import (
 )
 
 if TYPE_CHECKING:
-    from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
+    from mobility.trips.group_day_trips.results.results import GroupDayTripsResultPlanner
 
 IterationSelector = str | int | list[int] | range
 
@@ -64,7 +64,7 @@ class ScopedRunTable(InMemoryAsset):
         self,
         *,
         table_name: str,
-        results: "_GroupDayTripsScope" | None = None,
+        results: "GroupDayTripsResultPlanner" | None = None,
         run_contexts: Sequence | None = None,
         iterations: IterationSelector = "last",
         columns: list[str] | tuple[str, ...] | None = None,

@@ -47,12 +47,12 @@ from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringContext
 from mobility.trips.group_day_trips.plans.scoring_contexts import ScoringLookup
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.result_table import ResultTable
-from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
+from mobility.trips.group_day_trips.results.results import GroupDayTripsResultPlanner
 from mobility.trips.group_day_trips.transitions.transition_schema import TRANSITION_EVENT_SCHEMA
 from mobility.transport.graphs.modified.modifiers.speed_modifier import NewRoadModifier
 
 
-class _TestResultScope(_GroupDayTripsScope):
+class _TestResultScope(GroupDayTripsResultPlanner):
     """Test adapter for exercising the internal result planner directly."""
 
     def __init__(self, *, model, **kwargs):
@@ -1922,7 +1922,7 @@ def test_other_member_checkpoint_identity_tracks_sensitivity_variation(test_data
 
     def identities(change):
         case = mobility.SensitivityValue.relative(3.0, [change], name="cost").cases()[0]
-        monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
+        monkeypatch.setattr("mobility.runtime.scenarios._collect_sensitivity_cases", lambda *args: [None, case])
         model = PopulationGroupDayTrips(
             population=setup.population, modes=setup.modes, activities=setup.activities,
             surveys=setup.surveys, parameters=setup.parameters,

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
+import pandas as pd
+
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
 from mobility.runtime.assets.resolver import (
     asset_resolution_context,
@@ -42,7 +44,7 @@ class ResultRun:
         return self.scenario_context.sensitivity_case_id
 
 
-class _GroupDayTripsScope:
+class GroupDayTripsResultPlanner:
     """Internal planning scope for a fixed set of simulation members."""
 
     def __init__(
@@ -59,6 +61,7 @@ class _GroupDayTripsScope:
         if replication is not None and replications is not None:
             raise ValueError("Use either `replication` or `replications`, not both.")
 
+        self._coordinator = None
         self._run = run
         self.day_type = str(day_type)
         self.expanded_scenarios = tuple(expanded_scenarios)
@@ -301,6 +304,8 @@ class _GroupDayTripsScope:
     @property
     def run_contexts(self) -> list[ResultRun]:
         """Return the concrete runs included in this result set."""
+        if self._coordinator is not None:
+            return self._coordinator.run_contexts
         if self._run_contexts is None:
             self._run_contexts = [
                 ResultRun(
@@ -433,3 +438,127 @@ class _GroupDayTripsScope:
         """Return a validated iteration selector."""
         last_iteration = 0 if isinstance(iterations, str) else self.last_iteration
         return validate_iterations(iterations, last_iteration)
+
+    def _output_requests(self):
+        """Bind declarations to the expanded scenarios."""
+        self._validate_model_scope()
+        builders = {
+            "plan_steps": self._table_builder.plan_steps,
+            "demand_groups": self._table_builder.demand_groups,
+            "costs": self._table_builder.costs,
+            "transitions": self._table_builder.transitions,
+            "transition_waterfall": self._metric_builder.transition_waterfall,
+            "modal_share_delta_animation": self._metric_builder.modal_share_delta_animation,
+            "modal_share_evolution": self._metric_builder.modal_share_evolution,
+            "calibration_loss": self._metric_builder.calibration_loss,
+            "trip_pattern_entropy": self._metric_builder.trip_pattern_entropy,
+            "trip_count_distribution": self._metric_builder.trip_count_distribution,
+            "routing": self._metric_builder.routing,
+            "travel_costs": self._metric_builder.travel_cost_comparison,
+            "car_traffic": self._metric_builder.car_traffic,
+            "public_transport_network": self._metric_builder.public_transport_network,
+            "step_metrics": self._table_builder.step_metrics,
+            "adaptive_search_diagnostics": self._table_builder.adaptive_search_diagnostics,
+            "mnl_od_mode_flows": self._table_builder.mnl_od_mode_flows,
+            "trip_count": self._metric_builder.trip_count,
+            "mean_utility": self._metric_builder.mean_utility,
+            "travel_distance": self._metric_builder.travel_distance,
+            "travel_time": self._metric_builder.travel_time,
+            "cost": self._metric_builder.cost,
+            "ghg_emissions": self._metric_builder.ghg_emissions,
+            "immobility": self._metric_builder.immobility,
+            "trip_count_by_demand_group": self._metric_builder.trip_count_by_demand_group,
+            "demand_group_metric": self._metric_builder.demand_group_metric,
+            "zone_map": self._metric_builder.zone_map,
+            "od_flows": self._metric_builder.od_flows,
+            "travel_indicators": self._metric_builder.travel_indicators,
+            "activity_duration_distribution": self._metric_builder.activity_duration_distribution,
+            "activity_time_series": self._metric_builder.activity_time_series,
+            "opportunity_occupation": self._metric_builder.opportunity_occupation,
+            "parameters": None,
+        }
+        requests = {}
+        for name, declaration in self.model.outputs.items():
+            if declaration.name not in builders:
+                raise ValueError(f"Unknown group day-trips output {declaration.name!r}.")
+            builder = builders[declaration.name]
+            if builder is not None:
+                requests[name] = builder(**declaration.options)
+        return requests
+
+    def get_outputs(self):
+        """Compute the configured outputs together for the expanded scenarios."""
+        with self._validated_model_scope():
+            requests = self._output_requests()
+            if any(declaration.name == "transition_waterfall" for declaration in self.model.outputs.values()):
+                if not self.parameters.outputs.cache_step_events:
+                    raise ValueError(
+                        "Transition waterfalls require parameters.outputs.cache_step_events=True."
+                    )
+            values = self._execute_requests(requests, publish=False)
+            try:
+                for name, declaration in self.model.outputs.items():
+                    if declaration.name != "parameters":
+                        continue
+                    reports = []
+                    for context in self.run_contexts:
+                        report = context.run.parameters_dataframe(**declaration.options).copy()
+                        report["scenario"] = context.scenario
+                        report["sensitivity_case"] = context.sensitivity_case_id
+                        report["day_type"] = context.day_type
+                        report["replication"] = context.replication
+                        reports.append(report)
+                    values[name] = pd.concat(reports, ignore_index=True)
+                values = publish_artifacts(values)
+            except Exception:
+                for value in values.values():
+                    if isinstance(value, ResultTable):
+                        value.close()
+                raise
+            return {name: values[name] for name in self.model.outputs}
+
+    def explain_outputs(self):
+        """Describe the expanded scenarios and output work without running it."""
+        with self._validated_model_scope():
+            requests = self._output_requests()
+            plan = self._explain_requests(requests)
+            plan["sensitivity_cases"] = [
+                {"id": "base", "parameter": None, "variation": None}
+                if case is None else {
+                    "id": case.case_id,
+                    "parameter": case.parameter_name,
+                    "label": case.parameter_label,
+                    "variation": case.variation_value,
+                    "variation_type": case.variation_type,
+                    "variation_label": case.variation_label,
+                }
+                for case in self.sensitivity_cases
+            ]
+            plan["replication_seeds"] = [
+                {"replication": replication, "seed": self.parameters.run.seed_for_replication(replication)}
+                for replication in self.replications
+            ]
+            plan["run_count"] = (
+                len(self.expanded_scenarios) * len(self.replications)
+            )
+            for name, declaration in self.model.outputs.items():
+                if declaration.name == "transition_waterfall":
+                    plan["outputs"][name]["event_capture"] = {
+                        "required": True,
+                        "enabled": self.parameters.outputs.cache_step_events,
+                    }
+                if declaration.name == "parameters":
+                    plan["outputs"][name] = {
+                        "type": "parameters", "cache": "not cached",
+                        "storage": "in memory", "recursive": declaration.options["recursive"],
+                    }
+            if not requests:
+                plan["simulation"] = "No simulation is required for these outputs."
+            return plan
+
+    def _validate_model_scope(self):
+        if self._coordinator is not None:
+            self._coordinator.validate()
+
+    def _validated_model_scope(self):
+        return self._coordinator.validated()

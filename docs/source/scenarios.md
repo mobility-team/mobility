@@ -34,6 +34,32 @@ scenario must be enabled. Parameter values for undeclared scenario names raise
 an error; the `default` parameter value is always allowed as a fallback. If
 you omit `scenarios`, Mobility runs the `default` scenario.
 
+## Grouped day-trip model helpers
+
+`PopulationGroupDayTrips` no longer exposes result-planning helpers such as
+`first_run`, `last_iteration`, `selected_iterations`, `transport_zones`, or
+`is_weekday`. Declare the outputs you need on the model and use `get()` or
+`explain()`. Keep the original population and transport zones when you need
+to inspect those inputs.
+
+## Compare free-flow transport costs
+
+You can compare free-flow origin?destination costs without running grouped day trips.
+Create `TransportCosts` from the transport modes, then choose the iteration used
+to resolve their scenario-dependent values:
+
+```python
+from mobility.transport.costs.transport_costs import TransportCosts
+
+costs = TransportCosts([car, walk])
+od_costs = costs.scenario_costs(scenarios, iteration=1)
+```
+
+The table includes `scenario` and `sensitivity_case` columns. The base case is
+labelled `base`. Disabled scenarios remain valid declarations but do not produce
+rows. This calculation uses free-flow costs; it does not simulate traffic or
+estimate congestion.
+
 ## Change A Parameter By Scenario
 
 Use `ParameterValue.by_scenario_and_step` when a value changes by scenario:

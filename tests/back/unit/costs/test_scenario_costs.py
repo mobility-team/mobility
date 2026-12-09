@@ -1,0 +1,56 @@
+﻿import pandas as pd
+
+from mobility.runtime.parameter_values import ParameterValue
+from mobility.runtime.scenarios import Scenario
+from mobility.transport.costs.generalized_cost import GeneralizedCost
+from mobility.transport.costs.parameters.generalized_cost_parameters import GeneralizedCostParameters
+from mobility.transport.costs.transport_costs import TransportCosts
+from mobility.transport.modes.core.transport_mode import TransportMode
+
+
+class SimpleGeneralizedCost(GeneralizedCost):
+    """One fixed OD pair whose cost depends on the configured coefficient."""
+
+    def _from_resolved_inputs(self, inputs):
+        return SimpleGeneralizedCost(inputs)
+
+    def get(self, metrics, **kwargs):
+        parameters = self.inputs["parameters"]
+        return pd.DataFrame({
+            "from": [1], "to": [2], "mode": ["walk"],
+            "cost": [parameters.cost_constant], "distance": [10.0], "time": [1.0],
+            "walk_distance": [10.0],
+        })
+
+
+def test_free_flow_cost_comparison_uses_scenarios_without_a_simulation():
+    parameters = GeneralizedCostParameters(
+        cost_constant=ParameterValue.by_scenario(default=1.0, project=3.0),
+    )
+    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
+    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
+
+    result = TransportCosts([mode]).scenario_costs(
+        [Scenario(name="default"), Scenario(name="project")], iteration=1,
+    ).sort("scenario")
+
+    assert result.select("scenario", "sensitivity_case", "from", "to", "cost").rows() == [
+        ("default", "base", 1, 2, 1.0),
+        ("project", "base", 1, 2, 3.0),
+    ]
+
+
+def test_free_flow_cost_comparison_includes_sensitivity_cases():
+    from mobility.runtime.parameter_values import SensitivityValue
+
+    parameters = GeneralizedCostParameters(
+        cost_constant=SensitivityValue.values(1.0, [4.0], name="walk_cost"),
+    )
+    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
+    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
+
+    result = TransportCosts([mode]).scenario_costs([Scenario(name="default")], iteration=1)
+    assert result.select("scenario", "sensitivity_case", "cost").rows() == [
+        ("default", "base", 1.0),
+        ("default", "walk_cost_1", 4.0),
+    ]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from mobility.runtime.scenarios import Scenario
+from mobility.runtime.scenarios import Scenario, prepare_scenarios
 
 import logging
 
@@ -78,6 +78,25 @@ class TransportCosts(InMemoryAsset):
             congestion=self.inputs["congestion"],
             road_flow_asset=self.inputs["road_flow_asset"],
         )
+
+    def scenario_costs(self, scenarios: list[Scenario] | None, *, iteration: int) -> pl.DataFrame:
+        """Compute free-flow OD costs for each scenario and sensitivity case.
+
+        The iteration selects time-varying input values. This calculation does
+        not create a population simulation or estimate traffic congestion.
+        """
+        if iteration < 1:
+            raise ValueError("iteration should be at least 1.")
+        if self.inputs["congestion"] or self.inputs["road_flow_asset"] is not None:
+            raise ValueError("Scenario cost comparison requires free-flow transport costs.")
+        _, variants = prepare_scenarios(scenarios, {"modes": self.modes})
+        return pl.concat([
+            self.for_iteration(iteration, scenario=variant).get().with_columns(
+                pl.lit(variant.name).alias("scenario"),
+                pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
+            )
+            for variant in variants
+        ], how="diagonal")
 
     def asset_for_congestion(self, congestion: bool) -> "TransportCosts":
         """Return the transport-cost variant for a congestion flag.

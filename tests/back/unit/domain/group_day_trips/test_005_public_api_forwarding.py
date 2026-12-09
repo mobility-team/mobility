@@ -491,7 +491,7 @@ def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
         raising=False,
     )
     case = SensitivityCase(case_id="car_cost_1", parameter_name="car_cost", variation_value=2.0)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
+    monkeypatch.setattr("mobility.runtime.scenarios._collect_sensitivity_cases", lambda *args: [None, case])
     setup = PopulationGroupDayTrips(
         outputs={"parameters": _test_output_declaration()},
         population=_make_population("fr"),
@@ -505,14 +505,14 @@ def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
     contexts.pop()
     assert len(setup.run_contexts) == 8
 
-    input_state = PopulationGroupDayTrips._input_state
+    input_state = type(setup._coordinator)._input_state
     checks = []
 
     def count_input_check(model):
         checks.append(True)
         return input_state(model)
 
-    monkeypatch.setattr(PopulationGroupDayTrips, "_input_state", count_input_check)
+    monkeypatch.setattr(type(setup._coordinator), "_input_state", count_input_check)
     assert setup.explain()["run_count"] == 8
     assert len(checks) == 1
     assert len(setup.get()["parameters"]) == 8
@@ -530,7 +530,7 @@ def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
     def failed_request(requests, **kwargs):
         raise RuntimeError("request failed")
 
-    monkeypatch.setattr(setup, "_execute_requests", failed_request)
+    monkeypatch.setattr(setup._planner, "_execute_requests", failed_request)
     with pytest.raises(RuntimeError, match="request failed"):
         setup.get()
     setup.parameters.run.n_steps += 1

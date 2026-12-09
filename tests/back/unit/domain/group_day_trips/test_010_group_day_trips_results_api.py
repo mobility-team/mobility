@@ -25,7 +25,7 @@ from mobility.surveys.mobility_survey import MobilitySurveyParameters
 from mobility.trips.group_day_trips.core.group_day_trips import PopulationGroupDayTrips
 from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters
 import mobility.trips.group_day_trips.core.group_day_trips as group_day_trips
-from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
+from mobility.trips.group_day_trips.results.results import GroupDayTripsResultPlanner
 from mobility.trips.group_day_trips.results.metrics import GroupDayTripsResultMetrics
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.survey_time_diagnostics import ActivityTimeSeries, ActivityDurationDistribution
@@ -52,7 +52,7 @@ def plotly_svg_writer(monkeypatch):
     return calls
 
 
-class _Results(_GroupDayTripsScope):
+class _Results(GroupDayTripsResultPlanner):
     """Test adapter for exercising the internal result planner directly."""
 
     def __init__(self, **kwargs):
@@ -90,9 +90,10 @@ def _TestResultScope(**kwargs):
     cases = [None] if cases is None else cases
     if not cases:
         raise ValueError("_TestResultScope needs at least one sensitivity case")
-    setup = object.__new__(PopulationGroupDayTrips)
-    setup._collect_sensitivity_cases = lambda *args: cases
-    _, members = setup._prepare_scenarios(declarations, [], [], {})
+    members = [scenario._for_case(case, index)
+               for index, (case, scenario) in enumerate(
+                   (case, scenario) for case in cases for scenario in declarations if scenario.enabled
+               )]
     scenario_order = {name: index for index, name in enumerate(name_values)}
     case_order = {"base" if case is None else case.case_id: index for index, case in enumerate(cases)}
     members = sorted(members, key=lambda item: (scenario_order[item.name], case_order[item.sensitivity_case_id]))
@@ -5019,7 +5020,7 @@ def test_configured_model_compares_a_selected_sensitivity_case(tmp_path, monkeyp
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
-    monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
+    monkeypatch.setattr("mobility.runtime.scenarios._collect_sensitivity_cases", lambda *args: [None, case])
     factory = _run_factory(tmp_path)
 
     def build(setup, parameters, day_type, scenarios, replication):
