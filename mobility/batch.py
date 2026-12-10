@@ -11,7 +11,6 @@ from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.file_asset import asset_planning_context
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph_from_roots
 from mobility.runtime.assets.resolver import asset_resolution_context
-from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.results.artifacts import publish_artifacts
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.result_table import ResultTable
@@ -63,35 +62,12 @@ def build_execution_plan(roots):
     output_requests = {}
     graph_roots = []
     for node in nodes:
-        if node.kind == "derived":
-            continue
-        model = node.model
-        model._validate_model_scope()
-        scenario = node.options["scenario"]
-        if scenario is not None and scenario not in model.scenarios:
-            raise ValueError(f"Unknown configured scenario {scenario!r}.")
-        if node.kind == "transport_costs":
-            step = node.options["steps"]
-            if not isinstance(step, int) or isinstance(step, bool) or step < 1:
-                raise ValueError("Transport costs need a positive integer step.")
-            variants = [item for item in model.expanded_scenarios
-                        if scenario is None or item.name == scenario]
-            costs = TransportCosts(model.modes)
-            assets = [(variant, costs.for_iteration(step, scenario=variant)) for variant in variants]
+        planner, request, assets = node.bind()
+        if assets:
             transport_assets[node] = assets
             graph_roots.extend(asset for _, asset in assets)
-        else:
-            options = dict(node.options)
-            options.pop("scenario")
-            if node.kind == "plan_steps":
-                columns = options.get("columns")
-                if scenario is not None and columns is not None and "scenario" not in columns:
-                    options["columns"] = [*columns, "scenario"]
-                request = model._planner._table_builder.plan_steps(**options)
-            else:
-                options["scenarios"] = scenario
-                request = getattr(model._planner._metric_builder, node.kind)(**options)
-            simulation_requests.setdefault(model._planner, {})[str(id(node))] = request
+        elif request is not None:
+            simulation_requests.setdefault(planner, {})[str(id(node))] = request
             output_requests[node] = request
             graph_roots.append(getattr(request, "metric", request))
     labels = {str(id(node)): name for name, node in reversed(list(roots.items()))}
@@ -241,11 +217,7 @@ def execute_plan(plan):
                                 value = request.render(value)
                             if isinstance(value, ResultTable):
                                 node = next(item for item in plan.nodes if str(id(item)) == name)
-                                scenario = node.options.get("scenario")
-                                if scenario is not None:
-                                    value = value.filter(pl.col("scenario") == scenario)
-                                    if node.options.get("columns") is not None:
-                                        value = value.select(node.options["columns"])
+                                value = node.project(value)
                             values[int(name)] = value
                     for key in keys:
                         if key not in remaining:
