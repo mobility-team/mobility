@@ -5379,51 +5379,13 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
     source = mobility.outputs.trip_count(model, scenario="default", steps=1, by_variable="mode")
     raw = mobility.outputs.plan_steps(model, scenario="default", steps=1, columns=["mode"])
-    batch = mobility.batch(trips=source, raw=raw, derived=mobility.outputs.derived(source, lambda frame: frame.height))
+    batch = mobility.batch(trips=source, raw=raw)
     before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
     assert batch.explain()["outputs"]["trips"]["type"] == "metric"
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
-    assert result["trips"].height == result["derived"]
     assert result["raw"].collect().columns == ["mode"]
     result["raw"].close()
-    nested = mobility.batch(view=mobility.outputs.derived(raw, lambda table: {"rows": table.select("mode")})).compute()
-    assert nested["view"]["rows"].collect().columns == ["mode"]
-    nested["view"]["rows"].close()
-
-
-def test_batch_failure_closes_unreturned_tables(tmp_path, monkeypatch):
-    import mobility
-
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
-    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
-    factory = _run_factory(tmp_path)
-
-    def build_lane(setup, parameters, day_type, scenarios, replication):
-        return SimpleNamespace(runs={
-            item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
-            for item in scenarios
-        })
-
-    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
-    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
-    raw = mobility.outputs.plan_steps(model, steps=1)
-    closed = []
-    close = ResultTable.close
-
-    def record_close(table):
-        closed.append(table)
-        close(table)
-
-    def fail(_):
-        raise ValueError("derived output failed")
-
-    monkeypatch.setattr(ResultTable, "close", record_close)
-    with pytest.raises(ValueError, match="derived output failed"):
-        mobility.batch(raw=raw, failure=mobility.outputs.derived(raw, fail)).compute()
-    assert closed and all(table._storage._closed for table in closed)
-
 
 def test_batch_preview_explains_unknown_simulation_requirements(tmp_path, monkeypatch):
     import mobility

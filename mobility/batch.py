@@ -65,8 +65,6 @@ def build_execution_plan(roots):
             raise TypeError("Batch values must be Mobility output declarations.")
         if id(node) in visited:
             return
-        if node.source is not None:
-            visit(node.source)
         visited.add(id(node))
         nodes.append(node)
 
@@ -189,9 +187,7 @@ def build_execution_plan(roots):
     graph.add_edges_from(graph_edges)
     for node in nodes:
         graph.add_node(node)
-        if node.source is not None:
-            graph.add_edge(node.source, node)
-        elif node in standalone_assets:
+        if node in standalone_assets:
             for _, asset in standalone_assets[node]:
                 graph.add_edge(asset, node)
         else:
@@ -242,49 +238,6 @@ def execute_plan(plan):
     """Execute a planned batch using one asset-resolution context."""
     values = {}
     opened_tables = []
-    root_ids = {id(node) for node in plan.roots.values()}
-    remaining_consumers = {id(node): 0 for node in plan.nodes}
-    for node in plan.nodes:
-        if node.source is not None:
-            remaining_consumers[id(node.source)] += 1
-    completed = set()
-
-    def references_storage(value, storage):
-        if isinstance(value, ResultTable):
-            return value._storage is storage
-        if isinstance(value, dict):
-            return any(references_storage(item, storage) for item in value.values())
-        if isinstance(value, (tuple, list)):
-            return any(references_storage(item, storage) for item in value)
-        return False
-
-    def consume_ready_outputs():
-        # Nodes are in dependency order. Reduce a derived result as soon as its
-        # source is ready instead of retaining it behind unrelated tasks.
-        for node in plan.nodes:
-            key = id(node)
-            if node.source is None or key in completed or id(node.source) not in values:
-                continue
-            source_key = id(node.source)
-            source_value = values[source_key]
-            values[key] = node.transform(source_value)
-            completed.add(key)
-            remaining_consumers[source_key] -= 1
-            if remaining_consumers[source_key] == 0 and source_key not in root_ids:
-                if isinstance(source_value, ResultTable):
-                    # A returned view shares its owner's files. Keep those files
-                    # until that view's last consumer or its caller closes it.
-                    result_value = values[key]
-                    shares_storage = references_storage(result_value, source_value._storage)
-                    other_views = any(
-                        other_key != source_key and references_storage(value, source_value._storage)
-                        and (other_key in root_ids or remaining_consumers.get(other_key, 0))
-                        for other_key, value in values.items()
-                    )
-                    if not shares_storage and not other_views and not isinstance(result_value, pl.LazyFrame):
-                        source_value.close()
-                values.pop(source_key)
-
     try:
         with asset_resolution_context() as resolver:
             shared_assets = plan.shared_assets
@@ -298,7 +251,6 @@ def execute_plan(plan):
                         if isinstance(value, ResultTable):
                             opened_tables.append(value)
                         values[id(node)] = value
-                        consume_ready_outputs()
                     if planner is not None:
                         planner._validate_requests(requests)
                         planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
@@ -306,7 +258,7 @@ def execute_plan(plan):
                             requests=list(planned.values()), resolver=resolver,
                             pooled_plans=plan.pooled_runs,
                         ).execute()
-                        # Track every owned table before rendering or transforming:
+                        # Track every owned table before rendering:
                         # either operation may fail before its sibling is visited.
                         opened_tables.extend(value for value in computed.values()
                                              if isinstance(value, ResultTable))
@@ -323,7 +275,6 @@ def execute_plan(plan):
                                 if node is not None:
                                     value = node.project(value)
                             values[int(name)] = value
-                        consume_ready_outputs()
                     for key in task.asset_keys:
                         if key not in remaining:
                             continue
@@ -388,8 +339,6 @@ def _conservative_preview(outputs, reason):
             return
         if not isinstance(node, Output):
             raise TypeError("Batch values must be Mobility output declarations.")
-        if node.source is not None:
-            collect(node.source)
         seen.add(id(node))
         nodes.append(node)
 
@@ -462,8 +411,6 @@ class Batch:
             if id(node) in seen:
                 continue
             seen.add(id(node))
-            if node.source is not None:
-                pending.append(node.source)
             for model in _simulation_models(node):
                 coordinator = getattr(model, "_coordinator", None)
                 if coordinator is not None and id(coordinator) not in coordinators:
@@ -483,10 +430,7 @@ class Batch:
         outputs = {}
         for name, node in plan.roots.items():
             detail = {"type": node.kind}
-            if node.kind == "derived":
-                detail["source"] = labels.get(id(node.source), "unreturned dependency")
-                detail["when"] = "after the source becomes available"
-            elif node.kind == "parameters":
+            if node.kind == "parameters":
                 detail.update({"cache": "execution-scoped", "simulation_steps": 0})
             elif node.kind == "asset":
                 asset = node.options["asset"]

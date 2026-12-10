@@ -2057,14 +2057,7 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     source = mobility.outputs.trip_count(setup, scenario="project", steps=1, by_variable="mode")
     other = mobility.outputs.travel_time(setup, scenario="project", steps=2, by_variable="mode")
     costs = mobility.outputs.transport_costs(setup, scenario="project", steps=1)
-    reductions = []
-
-    def count_rows(frame):
-        reductions.append(True)
-        return frame.height
-
-    batch = mobility.batch(trips=source, time=other, costs=costs,
-                           derived=mobility.outputs.derived(source, count_rows))
+    batch = mobility.batch(trips=source, time=other, costs=costs)
     standalone_costs = mobility.batch(costs=costs).compute()["costs"]
     assert step_advances == []
     assert standalone_costs["scenario"].unique().to_list() == ["project"]
@@ -2078,8 +2071,6 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
         {"scenario": "project", "sensitivity_case": "base"},
     ]
     result = batch.compute()
-    assert result["trips"].height == result["derived"]
-    assert reductions == [True]
     assert step_advances == [(1, 2), (2, 2)]
     assert cost_builds.count(cost_key) == 1
     assert result["costs"]["scenario"].unique().to_list() == ["project"]

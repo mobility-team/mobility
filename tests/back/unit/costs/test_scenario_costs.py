@@ -56,7 +56,7 @@ def test_free_flow_cost_comparison_includes_sensitivity_cases():
     ]
 
 
-def test_batch_previews_and_computes_derived_free_flow_costs():
+def test_batch_previews_and_computes_free_flow_costs():
     from types import SimpleNamespace
     import mobility
 
@@ -72,13 +72,11 @@ def test_batch_previews_and_computes_derived_free_flow_costs():
         _validate_model_scope=lambda: None,
     )
     source = mobility.outputs.transport_costs(model, scenario="project", steps=1)
-    batch = mobility.batch(costs=source, doubled=mobility.outputs.derived(source, lambda frame: frame["cost"] * 2))
+    batch = mobility.batch(costs=source)
     preview = batch.explain()
     assert preview["outputs"]["costs"]["type"] == "transport_costs"
-    assert preview["outputs"]["doubled"]["source"] == "costs"
     result = batch.compute()
     assert result["costs"]["cost"].to_list() == [3.0]
-    assert result["doubled"].to_list() == [6.0]
 
 
 def test_pinned_transport_cost_survives_simulation_consumer_cleanup():
@@ -98,41 +96,7 @@ def test_pinned_transport_cost_survives_simulation_consumer_cleanup():
     resolver.close()
 
 
-def test_batch_reduces_derived_output_before_unrelated_costs(monkeypatch):
-    from types import SimpleNamespace
-    import mobility
-
-    parameters = GeneralizedCostParameters(
-        cost_constant=ParameterValue.by_scenario(default=1.0, project=3.0),
-    )
-    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
-    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
-    model = SimpleNamespace(
-        modes=[mode], scenarios=["default", "project"],
-        expanded_scenarios=(Scenario(name="default")._for_case(None, 0),
-                            Scenario(name="project")._for_case(None, 1)),
-        _validate_model_scope=lambda: None,
-    )
-    order = []
-    original_get = SimpleGeneralizedCost.get
-
-    def record_get(asset, *args, **kwargs):
-        order.append(asset.inputs["parameters"].cost_constant)
-        return original_get(asset, *args, **kwargs)
-
-    def reduce(frame):
-        order.append("reduce")
-        return frame["cost"].sum()
-
-    monkeypatch.setattr(SimpleGeneralizedCost, "get", record_get)
-    source = mobility.outputs.transport_costs(model, scenario="default")
-    other = mobility.outputs.transport_costs(model, scenario="project")
-    result = mobility.batch(total=mobility.outputs.derived(source, reduce), other=other).compute()
-    assert result["total"] == 1.0
-    assert order == [1.0, "reduce", 3.0]
-
-
-def test_batch_reuses_equivalent_costs_across_models_and_hidden_dependencies(monkeypatch):
+def test_batch_reuses_equivalent_costs_across_models(monkeypatch):
     from types import SimpleNamespace
     import mobility
 
@@ -155,14 +119,13 @@ def test_batch_reuses_equivalent_costs_across_models_and_hidden_dependencies(mon
     monkeypatch.setattr(TransportCosts, "create_and_get_asset", build)
     first = mobility.outputs.transport_costs(model(), scenario="default")
     second = mobility.outputs.transport_costs(model(), scenario="default")
-    result = mobility.batch(total=mobility.outputs.derived(first, lambda frame: frame["cost"].sum()),
-                            costs=second).compute()
-    assert result["total"] == 1.0
+    result = mobility.batch(first=first, costs=second).compute()
+    assert result["first"]["cost"].sum() == 1.0
     assert result["costs"]["cost"].to_list() == [1.0]
     assert len(builds) == 1
 
 
-def test_batch_combines_independent_asset_with_derived_output():
+def test_batch_reuses_independent_asset():
     import mobility
     from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 
@@ -174,12 +137,10 @@ def test_batch_combines_independent_asset_with_derived_output():
             return 7
 
     value = CountedAsset({"name": "independent"})
-    source = mobility.outputs.asset(value)
-    batch = mobility.batch(answer=mobility.outputs.derived(source, lambda number: number * 6),
-                           original=mobility.outputs.asset(value))
+    batch = mobility.batch(first=mobility.outputs.asset(value), original=mobility.outputs.asset(value))
     assert batch.explain()["outputs"]["original"]["cache"] == "execution-scoped"
     assert builds == []
-    assert batch.compute() == {"answer": 42, "original": 7}
+    assert batch.compute() == {"first": 7, "original": 7}
     assert len(builds) == 1
 
 

@@ -32,11 +32,10 @@ work = mobility.batch(
     trips=trips,
     travel_time=mobility.outputs.travel_time(model, scenario="project", steps=2, by_variable="mode"),
     costs=mobility.outputs.transport_costs(model, scenario="project", steps=1),
-    count_rows=mobility.outputs.derived(trips, lambda frame: frame.height),
 )
 print(work.explain())
 results = work.compute()
 print(results["trips"])
 print(results["travel_time"])
 print(results["costs"])
-print("Trip-count rows:", results["count_rows"])
+print("Trip-count rows:", results["trips"].height)

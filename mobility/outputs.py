@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 import inspect
-from typing import Any, Callable
+from typing import Any
 
 import pandas as pd
 import polars as pl
@@ -21,8 +21,6 @@ class Output:
     kind: str
     model: Any = None
     options: dict | None = None
-    source: "Output | None" = None
-    transform: Callable | None = None
 
     def bind(self):
         """Return this output's planner request and direct transport assets."""
@@ -219,13 +217,6 @@ def asset(value):
     if not isinstance(value, Asset):
         raise TypeError("asset needs a Mobility Asset.")
     return AssetOutput("asset", options={"asset": value})
-
-
-def derived(source, transform):
-    """Apply a calculation to another declared output."""
-    if not isinstance(source, Output) or not callable(transform):
-        raise TypeError("derived needs an output and a callable transform.")
-    return Output("derived", source=source, transform=transform)
 
 
 def parameters(model, *, recursive=True):
