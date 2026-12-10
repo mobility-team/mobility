@@ -2024,3 +2024,22 @@ def test_activity_parameters_resolved_once_per_run_step(test_data, monkeypatch):
     _test_run(model)
     # Initial state needs step one, followed by one resolution per modeled step.
     assert observed == [1, 1, 2]
+
+
+def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypatch):
+    from mobility.transport.costs.transport_costs import TransportCosts
+
+    setup = make_setup(test_data, n_steps=2)
+    source = mobility.outputs.trip_count(setup, scenario="project", steps=1, by_variable="mode")
+    other = mobility.outputs.travel_time(setup, scenario="project", steps=2, by_variable="mode")
+    costs = mobility.outputs.transport_costs(setup, scenario="project", steps=1)
+    batch = mobility.batch(trips=source, time=other, costs=costs,
+                           derived=mobility.outputs.derived(source, lambda frame: frame.height))
+    before = batch.explain()
+    assert before["simulation_plans"][0]["lanes"][0]["cohort"] == [
+        {"scenario": "default", "sensitivity_case": "base"},
+        {"scenario": "project", "sensitivity_case": "base"},
+    ]
+    result = batch.compute()
+    assert result["trips"].height == result["derived"]
+    assert result["costs"]["scenario"].unique().to_list() == ["project"]

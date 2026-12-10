@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+import networkx as nx
+
 import polars as pl
 
 from mobility.outputs import Output
@@ -24,6 +26,15 @@ class ExecutionPlan:
     transport_assets: dict
     graph: object
     descriptions: dict
+    pooled_runs: tuple
+
+
+@dataclass(frozen=True)
+class PooledStep:
+    """One logical step of a cohort, identified within this execution plan."""
+
+    coordinator: object
+    step: int
 
 
 def build_execution_plan(roots):
@@ -47,6 +58,7 @@ def build_execution_plan(roots):
     simulation_requests = {}
     transport_assets = {}
     descriptions = {}
+    output_requests = {}
     graph_roots = []
     for node in nodes:
         if node.kind == "derived":
@@ -71,11 +83,60 @@ def build_execution_plan(roots):
             options["scenarios"] = options.pop("scenario")
             request = getattr(model._planner._metric_builder, node.kind)(**options)
             simulation_requests.setdefault(model._planner, {})[str(id(node))] = request
+            output_requests[node] = request
             graph_roots.append(getattr(request, "metric", request))
     for planner, requests in simulation_requests.items():
         descriptions[planner] = planner._explain_requests(requests)
     graph = build_asset_graph_from_roots(graph_roots, include_node_data=False)
-    return ExecutionPlan(dict(roots), nodes, simulation_requests, transport_assets, graph, descriptions)
+    pooled_runs = []
+    for planner, requests in simulation_requests.items():
+        planned_requests = [getattr(request, "metric", request) for request in requests.values()]
+        runner = SimulationRunner(requests=planned_requests, resolver=None)
+        simulation_inputs = runner._simulation_inputs(planned_requests)
+        coordinators = []
+        for request in simulation_inputs:
+            contexts = getattr(request, "run_contexts", None)
+            if contexts is None:
+                contexts = request.results.run_contexts
+            for context in contexts:
+                coordinator = getattr(context.run, "pooled_run", None)
+                if coordinator is not None and not any(coordinator is item for item in coordinators):
+                    coordinators.append(coordinator)
+        for coordinator in coordinators:
+            if not hasattr(coordinator, "_advance_pooled_run_step"):
+                continue
+            members = runner._requests_for_coordinator(simulation_inputs, coordinator)
+            pool_plan = runner.plan_pooled_run(coordinator, members)
+            pooled_runs.append(pool_plan)
+            previous = None
+            for step in range(1, pool_plan.stop_step + 1):
+                current = PooledStep(coordinator, step)
+                graph.add_node(current)
+                if previous is not None:
+                    graph.add_edge(previous, current)
+                else:
+                    initial_assets = [run.initial_iteration_state for run in coordinator.runs.values()]
+                    graph = nx.compose(graph, build_asset_graph_from_roots(initial_assets, include_node_data=False))
+                    for asset in initial_assets:
+                        graph.add_edge(asset, current)
+                for request in pool_plan.consumers_by_step.get(step, ()):
+                    graph.add_edge(current, request)
+                previous = current
+
+    for node in nodes:
+        graph.add_node(node)
+        if node.source is not None:
+            graph.add_edge(node.source, node)
+        elif node in transport_assets:
+            for _, asset in transport_assets[node]:
+                graph.add_edge(asset, node)
+        else:
+            request = output_requests[node]
+            graph.add_edge(getattr(request, "metric", request), node)
+    if not nx.is_directed_acyclic_graph(graph):
+        raise ValueError("The requested outputs contain a dependency cycle.")
+    return ExecutionPlan(dict(roots), nodes, simulation_requests, transport_assets, graph, descriptions,
+                         tuple(pooled_runs))
 
 
 def execute_plan(plan):
