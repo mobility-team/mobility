@@ -1,4 +1,4 @@
-﻿# Shared batch prototype measurements
+# Shared batch prototype measurements
 
 The prototype was compared on 10 December 2026 using the Limoges local test
 fixture: two scenarios, one replication, seed 108, six zones and 156 demand
@@ -10,9 +10,9 @@ same Python process.
 
 | Measurement | Existing runner and separate costs | Shared batch |
 | --- | ---: | ---: |
-| Elapsed time | 8.672 s | 7.239 s |
-| Peak sampled Python process RSS | 726,601,728 bytes | 810,037,248 bytes |
-| Peak sampled managed temporary usage | 196,699 bytes | 193,221 bytes |
+| Elapsed time | 10.212 s | 8.254 s |
+| Peak sampled Python process RSS | 713,109,504 bytes | 783,060,992 bytes |
+| Peak sampled managed temporary usage | 196,661 bytes | 193,261 bytes |
 | Transport-cost table builds | 3 | 2 |
 | Pooled step advances | 1, 2 | 1, 2 |
 
