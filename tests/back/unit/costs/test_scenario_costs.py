@@ -96,3 +96,37 @@ def test_pinned_transport_cost_survives_simulation_consumer_cleanup():
         resolver._discard_execution_cost_asset(asset_graph_key(equivalent))
         assert equivalent.get() is value
     resolver.close()
+
+
+def test_batch_reduces_derived_output_before_unrelated_costs(monkeypatch):
+    from types import SimpleNamespace
+    import mobility
+
+    parameters = GeneralizedCostParameters(
+        cost_constant=ParameterValue.by_scenario(default=1.0, project=3.0),
+    )
+    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
+    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
+    model = SimpleNamespace(
+        modes=[mode], scenarios=["default", "project"],
+        expanded_scenarios=(Scenario(name="default")._for_case(None, 0),
+                            Scenario(name="project")._for_case(None, 1)),
+        _validate_model_scope=lambda: None,
+    )
+    order = []
+    original_get = SimpleGeneralizedCost.get
+
+    def record_get(asset, *args, **kwargs):
+        order.append(asset.inputs["parameters"].cost_constant)
+        return original_get(asset, *args, **kwargs)
+
+    def reduce(frame):
+        order.append("reduce")
+        return frame["cost"].sum()
+
+    monkeypatch.setattr(SimpleGeneralizedCost, "get", record_get)
+    source = mobility.outputs.transport_costs(model, scenario="default")
+    other = mobility.outputs.transport_costs(model, scenario="project")
+    result = mobility.batch(total=mobility.outputs.derived(source, reduce), other=other).compute()
+    assert result["total"] == 1.0
+    assert order == [1.0, "reduce", 3.0]

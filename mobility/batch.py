@@ -84,7 +84,8 @@ def build_execution_plan(roots):
                 for step, names in lane["step_outputs"].items()
             }
         descriptions[planner] = description
-    graph = build_asset_graph_from_roots(graph_roots, include_node_data=False)
+    graph_edges = []
+    pooled_steps = []
     pooled_runs = []
     for planner, requests in simulation_requests.items():
         planned_requests = [getattr(request, "metric", request) for request in requests.values()]
@@ -125,14 +126,13 @@ def build_execution_plan(roots):
             previous = None
             for step in range(1, pool_plan.stop_step + 1):
                 current = PooledStep(coordinator, step)
-                graph.add_node(current)
+                pooled_steps.append(current)
                 if previous is not None:
-                    graph.add_edge(previous, current)
+                    graph_edges.append((previous, current))
                 else:
                     initial_assets = [run.initial_iteration_state for run in coordinator.runs.values()]
-                    graph = nx.compose(graph, build_asset_graph_from_roots(initial_assets, include_node_data=False))
-                    for asset in initial_assets:
-                        graph.add_edge(asset, current)
+                    graph_roots.extend(initial_assets)
+                    graph_edges.extend((asset, current) for asset in initial_assets)
                 # The pooled step uses every member's step-specific inputs,
                 # including costs, search inputs and random seeds.
                 step_inputs = []
@@ -140,13 +140,16 @@ def build_execution_plan(roots):
                     state = run.iteration_state_assets[step - 1]
                     for value in state.inputs.values():
                         step_inputs.extend(iter_asset_dependencies(value))
-                graph = nx.compose(graph, build_asset_graph_from_roots(step_inputs, include_node_data=False))
-                for asset in step_inputs:
-                    graph.add_edge(asset, current)
-                for request in pool_plan.consumers_by_step.get(step, ()):
-                    graph.add_edge(current, request)
+                graph_roots.extend(step_inputs)
+                graph_edges.extend((asset, current) for asset in step_inputs)
+                graph_edges.extend((current, request)
+                                   for request in pool_plan.consumers_by_step.get(step, ()))
                 previous = current
 
+    unique_roots = {asset_graph_key(asset): asset for asset in graph_roots}
+    graph = build_asset_graph_from_roots(list(unique_roots.values()), include_node_data=False)
+    graph.add_nodes_from(pooled_steps)
+    graph.add_edges_from(graph_edges)
     for node in nodes:
         graph.add_node(node)
         if node.source is not None:
@@ -175,6 +178,42 @@ def execute_plan(plan):
     """Execute a planned batch using one asset-resolution context."""
     values = {}
     opened_tables = []
+    root_ids = {id(node) for node in plan.roots.values()}
+    remaining_consumers = {id(node): 0 for node in plan.nodes}
+    for node in plan.nodes:
+        if node.source is not None:
+            remaining_consumers[id(node.source)] += 1
+    completed = set()
+
+    def consume_ready_outputs():
+        # Nodes are in dependency order. Reduce a derived result as soon as its
+        # source is ready instead of retaining it behind unrelated tasks.
+        for node in plan.nodes:
+            key = id(node)
+            if node.source is None or key in completed or id(node.source) not in values:
+                continue
+            source_key = id(node.source)
+            source_value = values[source_key]
+            values[key] = node.transform(source_value)
+            completed.add(key)
+            remaining_consumers[source_key] -= 1
+            if remaining_consumers[source_key] == 0 and source_key not in root_ids:
+                if isinstance(source_value, ResultTable):
+                    # A returned view shares its owner's files. Keep those files
+                    # until that view's last consumer or its caller closes it.
+                    result_value = values[key]
+                    shares_storage = (isinstance(result_value, ResultTable)
+                                      and result_value._storage is source_value._storage)
+                    other_views = any(
+                        other_key != source_key and isinstance(value, ResultTable)
+                        and value._storage is source_value._storage
+                        and (other_key in root_ids or remaining_consumers.get(other_key, 0))
+                        for other_key, value in values.items()
+                    )
+                    if not shares_storage and not other_views and not isinstance(result_value, pl.LazyFrame):
+                        source_value.close()
+                values.pop(source_key)
+
     try:
         with asset_resolution_context() as resolver:
             shared_costs = [asset for assets in plan.transport_assets.values() for _, asset in assets]
@@ -212,6 +251,7 @@ def execute_plan(plan):
                                 pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
                             ) for variant, asset in assets
                         ], how="diagonal")
+                        consume_ready_outputs()
                     if planner is not None:
                         planner._validate_requests(requests)
                         planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
@@ -231,6 +271,7 @@ def execute_plan(plan):
                                 node = next(item for item in plan.nodes if str(id(item)) == name)
                                 value = node.project(value)
                             values[int(name)] = value
+                        consume_ready_outputs()
                     for key in keys:
                         if key not in remaining:
                             continue
@@ -238,9 +279,6 @@ def execute_plan(plan):
                         if remaining[key] == 0:
                             resolver.pinned_asset_keys.discard(key)
                             resolver._discard_execution_cost_asset(key)
-            for node in plan.nodes:
-                if node.kind == "derived":
-                    values[id(node)] = node.transform(values[id(node.source)])
             result = publish_artifacts({name: values[id(node)] for name, node in plan.roots.items()})
             returned_ids = {id(value._storage) for value in result.values() if isinstance(value, ResultTable)}
             for value in opened_tables:
