@@ -530,3 +530,26 @@ def test_invalid_zip_does_not_publish_a_snapshot(tmp_path, source_run):
         sources.get()
     assert not sources.cache_path.exists()
     assert not sources.cache_path.with_name(sources.cache_path.name + ".part").exists()
+
+
+def test_gtfs_router_preview_does_not_resolve_sources(tmp_path):
+    from mobility.runtime.assets.file_asset import FileAsset
+    from mobility.runtime.assets.planning import PreviewRequiresExecution, asset_planning_context
+    from mobility.transport.modes.public_transport.gtfs.gtfs_router import GTFSRouter
+
+    builds = []
+
+    class Sources(FileAsset):
+        def get_cached_asset(self):
+            return self.cache_path
+
+        def create_and_get_asset(self):
+            builds.append(True)
+            raise AssertionError("Preview must not build the sources asset.")
+
+    source = Sources({"name": "sources"}, tmp_path / "sources.parquet")
+    before = set(tmp_path.rglob("*"))
+    with asset_planning_context(), pytest.raises(PreviewRequiresExecution, match="Sources"):
+        GTFSRouter(transport_zones=object(), gtfs_sources=source)
+    assert builds == []
+    assert set(tmp_path.rglob("*")) == before
