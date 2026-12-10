@@ -2074,3 +2074,40 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     alone = mobility.batch(trips=source).compute()["trips"]
     assert_frame_equal(alone, result["trips"])
     assert step_advances == [(1, 2)]
+
+
+def test_batch_restores_early_step_from_complete_cohort_checkpoint(test_data, monkeypatch):
+    setup = make_setup(test_data, n_steps=2)
+    parameters = setup.parameters.model_copy(deep=True)
+    parameters.outputs.checkpoint_each_step = True
+    parameters.outputs.cache_step_events = True
+    model = PopulationGroupDayTrips(
+        population=setup.population, modes=setup.modes, activities=setup.activities,
+        surveys=setup.surveys, scenarios=list(setup.scenario_definitions.values()), parameters=parameters,
+    )
+    first = mobility.outputs.plan_steps(model, scenario="project", steps=1)
+    last = mobility.outputs.plan_steps(model, scenario="project", steps=2)
+    advances = []
+    original_advance = PooledRunAsset._advance_pooled_run_step
+
+    def record_advance(pool, step, *args, **kwargs):
+        advances.append(step)
+        return original_advance(pool, step, *args, **kwargs)
+
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_advance)
+    model.remove()
+    initial = mobility.batch(first=first, last=last).compute()
+    first_rows = initial["first"].collect()
+    last_rows = initial["last"].collect()
+    initial["first"].close()
+    initial["last"].close()
+    assert advances == [1, 2]
+    advances.clear()
+    batch = mobility.batch(first=first, last=last)
+    assert batch.explain()["pooled_runs"][0]["resume_step"] == 2
+    resumed = batch.compute()
+    assert advances == []
+    assert_frame_equal(resumed["first"].collect(), first_rows)
+    assert_frame_equal(resumed["last"].collect(), last_rows)
+    resumed["first"].close()
+    resumed["last"].close()
