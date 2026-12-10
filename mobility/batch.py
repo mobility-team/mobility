@@ -169,6 +169,14 @@ def build_execution_plan(roots):
         else:
             request = output_requests[node]
             graph.add_edge(getattr(request, "metric", request), node)
+    # Several requests can construct distinct Python objects for the same
+    # computational asset. Keep only one graph node for each asset identity.
+    canonical = {}
+    aliases = {}
+    for item in graph:
+        if isinstance(item, Asset):
+            aliases[item] = canonical.setdefault(asset_graph_key(item), item)
+    graph = nx.relabel_nodes(graph, aliases, copy=True)
     if not nx.is_directed_acyclic_graph(graph):
         raise ValueError("The requested outputs contain a dependency cycle.")
     return ExecutionPlan(dict(roots), nodes, simulation_requests, transport_assets, graph, descriptions,
@@ -198,9 +206,12 @@ def execute_plan(plan):
                 keys = {asset_graph_key(asset) for _, assets in cost_outputs for _, asset in assets}
                 for request in requests.values():
                     root = getattr(request, "metric", request)
-                    if root not in plan.graph:
+                    root_key = asset_graph_key(root)
+                    canonical_root = next((item for item in plan.graph
+                                           if isinstance(item, Asset) and asset_graph_key(item) == root_key), None)
+                    if canonical_root is None:
                         continue
-                    keys.update(asset_graph_key(item) for item in nx.ancestors(plan.graph, root)
+                    keys.update(asset_graph_key(item) for item in nx.ancestors(plan.graph, canonical_root)
                                 if isinstance(item, Asset) and asset_graph_key(item) in shared_by_key)
                 task_keys.append(keys)
             remaining = {key: sum(key in keys for keys in task_keys) for key in shared_by_key}
