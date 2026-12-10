@@ -77,3 +77,20 @@ def test_batch_previews_and_computes_derived_free_flow_costs():
     result = batch.compute()
     assert result["costs"]["cost"].to_list() == [3.0]
     assert result["doubled"].to_list() == [6.0]
+
+
+def test_pinned_transport_cost_survives_simulation_consumer_cleanup():
+    from mobility.runtime.assets.graph import asset_graph_key
+    from mobility.runtime.assets.resolver import AssetResolver, asset_resolution_context
+
+    parameters = GeneralizedCostParameters(cost_constant=1.0)
+    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
+    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
+    first = TransportCosts([mode]).for_iteration(1)
+    equivalent = TransportCosts([mode]).for_iteration(1)
+    resolver = AssetResolver()
+    with asset_resolution_context(resolver), resolver.pin_in_memory_assets([first]):
+        value = first.get()
+        resolver._discard_execution_cost_asset(asset_graph_key(equivalent))
+        assert equivalent.get() is value
+    resolver.close()

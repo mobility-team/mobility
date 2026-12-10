@@ -471,6 +471,8 @@ class AssetResolver:
                 self.execution_cost_consumers.pop(asset_key, None)
 
     def _discard_execution_cost_asset(self, asset_key: tuple) -> None:
+        if asset_key in self.pinned_asset_keys:
+            return
         self.execution_cost_assets.pop(asset_key, None)
         self.in_memory_values.pop(asset_key, None)
         self.in_memory_assets.pop(asset_key, None)

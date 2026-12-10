@@ -84,24 +84,27 @@ def execute_plan(plan):
     opened_tables = []
     try:
         with asset_resolution_context() as resolver:
-            for planner, requests in plan.simulation_requests.items():
-                planner._validate_requests(requests)
-                planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
-                computed = SimulationRunner(requests=list(planned.values()), resolver=resolver).execute()
-                for name, request in requests.items():
-                    value = computed[asset_graph_key(planned[name])]
-                    if hasattr(request, "render"):
-                        value = request.render(value)
-                    values[int(name)] = value
-                    if isinstance(value, ResultTable):
-                        opened_tables.append(value)
-            for node, assets in plan.transport_assets.items():
-                values[id(node)] = pl.concat([
-                    asset.get().with_columns(
-                        pl.lit(variant.name).alias("scenario"),
-                        pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
-                    ) for variant, asset in assets
-                ], how="diagonal")
+            shared_costs = [asset for assets in plan.transport_assets.values() for _, asset in assets]
+            # Keep requested costs until the simulation has used the same assets.
+            with resolver.pin_in_memory_assets(shared_costs):
+                for node, assets in plan.transport_assets.items():
+                    values[id(node)] = pl.concat([
+                        asset.get().with_columns(
+                            pl.lit(variant.name).alias("scenario"),
+                            pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
+                        ) for variant, asset in assets
+                    ], how="diagonal")
+                for planner, requests in plan.simulation_requests.items():
+                    planner._validate_requests(requests)
+                    planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
+                    computed = SimulationRunner(requests=list(planned.values()), resolver=resolver).execute()
+                    for name, request in requests.items():
+                        value = computed[asset_graph_key(planned[name])]
+                        if hasattr(request, "render"):
+                            value = request.render(value)
+                        values[int(name)] = value
+                        if isinstance(value, ResultTable):
+                            opened_tables.append(value)
             for node in plan.nodes:
                 if node.kind == "derived":
                     values[id(node)] = node.transform(values[id(node.source)])
