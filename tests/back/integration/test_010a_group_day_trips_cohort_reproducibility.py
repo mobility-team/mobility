@@ -2255,8 +2255,17 @@ def test_batch_preview_leaves_empty_project_untouched(test_data, tmp_path, monke
     setup = make_setup(test_data, n_steps=2)
     project = tmp_path / "not-yet-created"
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(project))
-    request = mobility.batch(trips=mobility.outputs.trip_count(setup, scenario="project", steps=1))
+    trips = mobility.outputs.trip_count(setup, scenario="project", steps=1)
+    request = mobility.batch(trips=trips)
     request.explain()
+    pool = setup._coordinator.pool_for_replication(0)
+    identity = (pool.inputs_hash, pool._pooled_run_checkpoint_hash,
+                tuple(run.parameters.run.seed for run in pool.runs.values()))
+    richer = mobility.batch(renamed=trips,
+                            time=mobility.outputs.travel_time(setup, scenario="project", steps=2))
+    richer.explain()
+    assert identity == (pool.inputs_hash, pool._pooled_run_checkpoint_hash,
+                        tuple(run.parameters.run.seed for run in pool.runs.values()))
     assert not project.exists()
 
 
