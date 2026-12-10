@@ -202,12 +202,15 @@ def execute_plan(plan):
                             requests=list(planned.values()), resolver=resolver,
                             pooled_plans=plan.pooled_runs,
                         ).execute()
+                        # Track every owned table before rendering or transforming:
+                        # either operation may fail before its sibling is visited.
+                        opened_tables.extend(value for value in computed.values()
+                                             if isinstance(value, ResultTable))
                         for name, request in requests.items():
                             value = computed[asset_graph_key(planned[name])]
                             if hasattr(request, "render"):
                                 value = request.render(value)
                             if isinstance(value, ResultTable):
-                                opened_tables.append(value)
                                 node = next(item for item in plan.nodes if str(id(item)) == name)
                                 scenario = node.options.get("scenario")
                                 if scenario is not None:
