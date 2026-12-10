@@ -2111,3 +2111,88 @@ def test_batch_restores_early_step_from_complete_cohort_checkpoint(test_data, mo
     assert_frame_equal(resumed["last"].collect(), last_rows)
     resumed["first"].close()
     resumed["last"].close()
+
+
+def test_shared_batch_benchmark(test_data, monkeypatch):
+    """Record a small repeatable comparison when explicitly requested."""
+    import os
+    import threading
+    import time
+    import psutil
+    import mobility.trips.group_day_trips.results.simulation_runner as runner_module
+    from mobility.runtime.temporary import managed_temporary_disk_usage
+    from mobility.transport.costs.transport_costs import TransportCosts
+
+    if os.environ.get("MOBILITY_RUN_BATCH_BENCHMARK") != "1":
+        pytest.skip("Set MOBILITY_RUN_BATCH_BENCHMARK=1 to measure the batch.")
+    setup = make_setup(test_data, n_steps=3)
+    project = next(item for item in setup.expanded_scenarios if item.name == "project")
+    advances = []
+    builds = []
+    events = []
+    original_release = runner_module.release_scoped_run_tables
+    original_advance = PooledRunAsset._advance_pooled_run_step
+    original_build = TransportCosts.create_and_get_asset
+
+    def record_advance(pool, step, *args, **kwargs):
+        advances.append(step)
+        events.append(("advance", step))
+        return original_advance(pool, step, *args, **kwargs)
+
+    def record_build(asset):
+        builds.append(asset_graph_key(asset))
+        return original_build(asset)
+
+    def record_release(step, *args, **kwargs):
+        events.append(("release", step))
+        return original_release(step, *args, **kwargs)
+
+    monkeypatch.setattr(runner_module, "release_scoped_run_tables", record_release)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_advance)
+    monkeypatch.setattr(TransportCosts, "create_and_get_asset", record_build)
+    monkeypatch.setattr(Metric, "is_update_needed", lambda self: True)
+    source = mobility.outputs.trip_count(setup, scenario="project", steps=1, by_variable="mode")
+    time_output = mobility.outputs.travel_time(setup, scenario="project", steps=2, by_variable="mode")
+    cost_output = mobility.outputs.transport_costs(setup, scenario="project", steps=1)
+    batch = mobility.batch(trips=source, time=time_output, costs=cost_output)
+
+    def measure(label, function):
+        process = psutil.Process()
+        stop = threading.Event()
+        peak = {"rss": process.memory_info().rss, "temporary": managed_temporary_disk_usage()}
+
+        def sample():
+            while not stop.wait(0.02):
+                peak["rss"] = max(peak["rss"], process.memory_info().rss)
+                peak["temporary"] = max(peak["temporary"], managed_temporary_disk_usage())
+
+        advances.clear()
+        builds.clear()
+        events.clear()
+        thread = threading.Thread(target=sample, daemon=True)
+        thread.start()
+        start = time.perf_counter()
+        try:
+            result = function()
+        finally:
+            elapsed = time.perf_counter() - start
+            stop.set()
+            thread.join()
+        assert events.index(("advance", 1)) < events.index(("release", 1)) < events.index(("advance", 2))
+        print(f"BATCH_BENCHMARK {label} elapsed_s={elapsed:.3f} peak_rss_bytes={peak['rss']} "
+              f"peak_temporary_bytes={peak['temporary']} cost_builds={len(builds)} steps={list(advances)}")
+        return result
+
+    def existing():
+        setup.outputs = {
+            "trips": day_trip_outputs.trip_count(steps=1, by_variable="mode", scenarios="project"),
+            "time": day_trip_outputs.travel_time(steps=2, by_variable="mode", scenarios="project"),
+        }
+        values = setup.get()
+        values["costs"] = TransportCosts(setup.modes).for_iteration(1, scenario=project).get()
+        return values
+
+    baseline = measure("existing", existing)
+    result = measure("batch", batch.compute)
+    assert_frame_equal(baseline["trips"], result["trips"])
+    assert_frame_equal(baseline["time"], result["time"])
