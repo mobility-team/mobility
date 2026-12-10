@@ -2211,3 +2211,12 @@ def test_batch_rejects_changed_external_input_from_unselected_scenario(test_data
     feed.write_bytes(b"different timetable")
     with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
         batch.compute()
+
+
+def test_batch_preview_leaves_empty_project_untouched(test_data, tmp_path, monkeypatch):
+    setup = make_setup(test_data, n_steps=2)
+    project = tmp_path / "not-yet-created"
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(project))
+    request = mobility.batch(trips=mobility.outputs.trip_count(setup, scenario="project", steps=1))
+    request.explain()
+    assert not project.exists()
