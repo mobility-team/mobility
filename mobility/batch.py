@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import polars as pl
 
 from mobility.outputs import Output
+from mobility.runtime.assets.file_asset import asset_planning_context
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph_from_roots
 from mobility.runtime.assets.resolver import asset_resolution_context
 from mobility.transport.costs.transport_costs import TransportCosts
@@ -125,7 +126,8 @@ class Batch:
         self.outputs = dict(outputs)
 
     def explain(self):
-        plan = build_execution_plan(self.outputs)
+        with asset_planning_context():
+            plan = build_execution_plan(self.outputs)
         return {
             "outputs": {name: node.kind for name, node in plan.roots.items()},
             "simulation_plans": list(plan.descriptions.values()),

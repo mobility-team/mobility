@@ -5322,7 +5322,9 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
-    factory = _run_factory(tmp_path)
+    project = tmp_path / "unused_project"
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(project))
+    factory = _run_factory(tmp_path / "runs")
 
     def build_lane(setup, parameters, day_type, scenarios, replication):
         return SimpleNamespace(runs={
@@ -5334,6 +5336,8 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
     source = mobility.outputs.trip_count(model, scenario="default", steps=1, by_variable="mode")
     batch = mobility.batch(trips=source, derived=mobility.outputs.derived(source, lambda frame: frame.height))
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
     assert batch.explain()["outputs"]["trips"] == "trip_count"
+    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
     assert result["trips"].height == result["derived"]
