@@ -25,6 +25,9 @@ class PooledRunPlan:
     stop_step: int
     resume_step: int | None
     consumers_by_step: dict
+    artifacts_by_step: dict
+    restore_steps: tuple
+    advance_steps: tuple
 
 
 
@@ -290,10 +293,20 @@ class SimulationRunner:
                 record_diagnostics=(requirements.record_diagnostics
                                     or coordinator.parameters.outputs.record_step_metrics),
             ))
+        artifacts = {}
+        for step, items in consumers.items():
+            artifacts[step] = tuple(sorted({
+                getattr(output, "table_name", output.__class__.__name__)
+                for request in items for output in (request, *request.planned_outputs)
+            }))
+        checkpoint = resume_step or 0
         return PooledRunPlan(
             coordinator=coordinator, requests=requests, requirements=requirements,
             stop_step=last_step, resume_step=resume_step,
             consumers_by_step={step: tuple(items) for step, items in consumers.items()},
+            artifacts_by_step=artifacts,
+            restore_steps=tuple(step for step in sorted(consumers) if step <= checkpoint),
+            advance_steps=tuple(range(checkpoint + 1, last_step + 1)),
         )
 
     def execute_final_state(self, run):

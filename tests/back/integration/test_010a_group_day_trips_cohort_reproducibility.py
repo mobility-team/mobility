@@ -2104,7 +2104,10 @@ def test_batch_restores_early_step_from_complete_cohort_checkpoint(test_data, mo
     assert advances == [1, 2]
     advances.clear()
     batch = mobility.batch(first=first, last=last)
-    assert batch.explain()["pooled_runs"][0]["resume_step"] == 2
+    pool_plan = batch.explain()["pooled_runs"][0]
+    assert pool_plan["resume_step"] == 2
+    assert pool_plan["restore_steps"] == [1, 2]
+    assert pool_plan["advance_steps"] == []
     resumed = batch.compute()
     assert advances == []
     assert_frame_equal(resumed["first"].collect(), first_rows)

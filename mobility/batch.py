@@ -305,8 +305,9 @@ class Batch:
                 "required_steps": sorted(pool.consumers_by_step),
                 "stop_step": pool.stop_step,
                 "resume_step": pool.resume_step,
-                "restore_or_replay_steps": [step for step in sorted(pool.consumers_by_step)
-                                            if pool.resume_step is not None and step <= pool.resume_step],
+                "restore_steps": list(pool.restore_steps),
+                "advance_steps": list(pool.advance_steps),
+                "artifacts_by_step": pool.artifacts_by_step,
                 "final_outputs": pool.requirements.final_outputs,
                 "inner_flows": pool.requirements.mnl_flows,
                 "diagnostics": pool.requirements.record_diagnostics,
