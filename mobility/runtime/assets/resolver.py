@@ -11,6 +11,7 @@ import networkx as nx
 import polars as pl
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.graph import (
     asset_graph_key,
     build_asset_graph,
@@ -79,6 +80,10 @@ class AssetResolver:
 
     def get(self, requested_asset: Asset, *args, **kwargs) -> Any:
         """Return one cached asset after preparing the files it depends on."""
+        if is_planning():
+            raise PreviewRequiresExecution(
+                f"{requested_asset.__class__.__name__} must be resolved to complete the plan."
+            )
         rebuilt_value = self.prepare_requested_asset(
             requested_asset,
             requested_asset_args=args,
@@ -152,6 +157,10 @@ class AssetResolver:
         load_from_disk: Callable[[pathlib.Path], Any] | None = None,
     ) -> Any:
         """Compute or restore a transient asset needed by this execution."""
+        if is_planning():
+            raise PreviewRequiresExecution(
+                f"{asset.__class__.__name__} must be resolved to complete the plan."
+            )
         asset_key = asset_graph_key(asset)
         if asset_key in self.in_memory_values:
             return self.in_memory_values[asset_key]

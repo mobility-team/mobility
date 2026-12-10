@@ -8,7 +8,7 @@ import polars as pl
 
 from mobility.outputs import Output
 from mobility.runtime.assets.asset import Asset
-from mobility.runtime.assets.file_asset import asset_planning_context
+from mobility.runtime.assets.planning import PreviewRequiresExecution, asset_planning_context
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.graph import (
     asset_graph_key, build_asset_graph, build_asset_graph_from_roots, is_file_asset, iter_asset_dependencies,
@@ -354,6 +354,85 @@ def execute_plan(plan):
         raise
 
 
+def _simulation_models(node):
+    """Find models referenced directly or through an existing result asset."""
+    if node.model is not None and node.kind != "transport_costs":
+        return [node.model]
+    if node.kind != "asset":
+        return []
+    asset = node.options["asset"]
+    graph = build_asset_graph(asset, include_node_data=False)
+    models = []
+    for dependency in graph:
+        if not isinstance(dependency, (Metric, ScopedRunTable)):
+            continue
+        model = getattr(getattr(dependency, "results", None), "model", None)
+        if model is not None and not any(model is item for item in models):
+            models.append(model)
+    return models
+
+
+def _conservative_preview(outputs, reason):
+    """Describe a safe full cohort when inputs cannot be resolved read-only."""
+    nodes = []
+    seen = set()
+
+    def collect(node):
+        if id(node) in seen:
+            return
+        if not isinstance(node, Output):
+            raise TypeError("Batch values must be Mobility output declarations.")
+        if node.source is not None:
+            collect(node.source)
+        seen.add(id(node))
+        nodes.append(node)
+
+    for node in outputs.values():
+        collect(node)
+    models = []
+    for node in nodes:
+        if node.model is not None:
+            node._validate_model()
+        for model in _simulation_models(node):
+            if not any(model is item for item in models):
+                models.append(model)
+    lanes = []
+    for model in models:
+        last_step = model.parameters.run.n_steps
+        required_steps = set()
+        for node in nodes:
+            if not any(model is item for item in _simulation_models(node)):
+                continue
+            selection = node.options.get("steps", "all")
+            if selection == "all":
+                required_steps.update(range(1, last_step + 1))
+            elif selection == "last":
+                required_steps.add(last_step)
+            elif isinstance(selection, int):
+                required_steps.add(selection)
+            else:
+                required_steps.update(selection)
+        for replication in model.replications:
+            lanes.append({
+                "replication": replication,
+                "seed": model.parameters.run.seed_for_replication(replication),
+                "cohort": [{"scenario": item.name, "sensitivity_case": item.sensitivity_case_id}
+                           for item in model.expanded_scenarios],
+                "configured_steps": last_step,
+                "required_steps": sorted(required_steps),
+                "simulation_steps": last_step,
+                "resume_step": None,
+                "computations": ["Use complete cohort execution until the required input is resolved"],
+            })
+    return {
+        "outputs": {name: {"type": node.kind, "cache": "unknown until input is resolved"}
+                    for name, node in outputs.items()},
+        "simulation_plans": [{"lanes": lanes, "fallback_reason": reason}] if lanes else [],
+        "pooled_runs": [], "asset_count": None, "shared_work": [],
+        "schedule": [], "fallback_reason": reason,
+    }
+
+
 class Batch:
     """Named outputs to inspect and compute together."""
 
@@ -365,8 +444,35 @@ class Batch:
         self.outputs = dict(outputs)
 
     def explain(self):
-        with asset_planning_context():
-            plan = build_execution_plan(self.outputs)
+        # A failed preview must not leave a partially constructed cohort to
+        # be reused later when its inputs can actually be resolved.
+        coordinators = {}
+        pending = list(self.outputs.values())
+        seen = set()
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, Output):
+                raise TypeError("Batch values must be Mobility output declarations.")
+            if id(node) in seen:
+                continue
+            seen.add(id(node))
+            if node.source is not None:
+                pending.append(node.source)
+            for model in _simulation_models(node):
+                coordinator = getattr(model, "_coordinator", None)
+                if coordinator is not None and id(coordinator) not in coordinators:
+                    coordinators[id(coordinator)] = (
+                        coordinator, dict(coordinator.pools), coordinator._run_contexts,
+                    )
+        try:
+            with asset_planning_context():
+                plan = build_execution_plan(self.outputs)
+        except PreviewRequiresExecution as exc:
+            for coordinator, pools, contexts in coordinators.values():
+                coordinator.pools.clear()
+                coordinator.pools.update(pools)
+                coordinator._run_contexts = contexts
+            return _conservative_preview(self.outputs, str(exc))
         labels = {id(node): name for name, node in plan.roots.items()}
         outputs = {}
         for name, node in plan.roots.items():

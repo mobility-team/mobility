@@ -5434,3 +5434,38 @@ def test_batch_plans_hidden_simulation_dependency_of_an_asset(tmp_path, monkeypa
     assert preview["simulation_plans"]
     assert "unreturned asset dependency" in preview["simulation_plans"][0]["outputs"]
     assert batch.compute()["count"] > 0
+
+
+def test_batch_preview_defers_assets_needed_to_construct_a_cohort(tmp_path, monkeypatch):
+    import mobility
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    source = _FakeLazyFrameAsset(base_folder=tmp_path, name="deferred_source", frame=pl.DataFrame({"x": [1]}))
+    builds = []
+    original_build = source.create_and_get_asset
+
+    def record_build():
+        builds.append(True)
+        return original_build()
+
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        source.get()
+        return SimpleNamespace(runs={
+            item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
+            for item in scenarios
+        })
+
+    monkeypatch.setattr(source, "create_and_get_asset", record_build)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    batch = mobility.batch(trips=mobility.outputs.trip_count(model, steps=1))
+    preview = batch.explain()
+    assert "must be resolved" in preview["fallback_reason"]
+    assert preview["simulation_plans"][0]["lanes"][0]["cohort"][0]["scenario"] == "default"
+    assert builds == []
+    assert model._coordinator.pools == {}
+    assert batch.compute()["trips"].height > 0
+    assert builds == [True]

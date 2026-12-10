@@ -2,7 +2,9 @@
 
 You can configure grouped day trips first, then declare results in a batch.
 The batch plans its outputs together. `explain()` inspects the work without
-advancing the simulation; `compute()` returns a dictionary with the same names.
+building assets or advancing the simulation; `compute()` returns a dictionary
+with the same names. If a detailed plan requires unresolved inputs, the preview
+explains the reason and shows a conservative full-cohort estimate.
 
 ```python
 import mobility

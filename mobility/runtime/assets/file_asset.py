@@ -1,8 +1,7 @@
 import pathlib
-from contextlib import contextmanager
-from contextvars import ContextVar
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.resolver import (
     asset_resolution_context,
     get_current_asset_resolver,
@@ -10,19 +9,6 @@ from mobility.runtime.assets.resolver import (
 from mobility.runtime.project_cache import forget_file_asset_use
 from typing import Any
 from abc import abstractmethod
-
-
-_planning_assets = ContextVar("mobility_planning_assets", default=False)
-
-
-@contextmanager
-def asset_planning_context():
-    """Construct file asset descriptions without creating cache directories."""
-    token = _planning_assets.set(True)
-    try:
-        yield
-    finally:
-        _planning_assets.reset(token)
 
 
 class FileAsset(Asset):
@@ -62,7 +48,7 @@ class FileAsset(Asset):
             self.cache_path = {k: cp.parent / (self.inputs_hash + "-" + cp.name) for k, cp in cache_path.items()}
             self.hash_path = self.cache_path[list(self.cache_path.keys())[0]].with_suffix(".inputs-hash")
             for path in self.cache_path.values():
-                if not _planning_assets.get():
+                if not is_planning():
                     path.parent.mkdir(parents=True, exist_ok=True)
             
         else:
@@ -74,7 +60,7 @@ class FileAsset(Asset):
             self.cache_path = cache_path.parent / filename
             self.hash_path = cache_path.with_suffix(".inputs-hash")
             # Asset builders can write directly to their cache path.
-            if not _planning_assets.get():
+            if not is_planning():
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
             
     
@@ -98,6 +84,10 @@ class FileAsset(Asset):
             Any: The cached or newly created asset.
         """
         
+        if is_planning():
+            raise PreviewRequiresExecution(
+                f"{self.__class__.__name__} must be resolved to complete the plan."
+            )
         resolver = get_current_asset_resolver()
         if resolver is not None:
             if getattr(self, "is_execution_scoped_cost_asset", False):
