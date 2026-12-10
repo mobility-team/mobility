@@ -89,7 +89,7 @@ class PopulationGroupDayTrips:
         parameters: GroupDayTripsParameters | None = None,
         scenarios: list[Scenario] | None = None,
         *,
-        outputs: dict[str, Output],
+        outputs: dict[str, Output] | None = None,
         day_type: str = "weekday",
     ):
         """Create a grouped day-trips simulation setup.
@@ -113,7 +113,7 @@ class PopulationGroupDayTrips:
             scenarios: For configured outputs, the exact list of scenarios to
                 simulate together. Omitting it selects the default scenario.
             day_type: The type of day to simulate; defaults to weekdays.
-            outputs: Non-empty dictionary of output declarations to resolve together with `get()`.
+            outputs: Optional non-empty dictionary of output declarations to resolve together with `get()`.
 
         Raises:
             ValueError: If modes, activities, or surveys are empty, or if required
@@ -125,7 +125,7 @@ class PopulationGroupDayTrips:
         self.surveys = self._prepare_surveys(population, surveys)
         self.modes = self._prepare_modes(modes)
         self.activities = self._prepare_activities(activities)
-        self.outputs = self._prepare_outputs(outputs)
+        self.outputs = {} if outputs is None else self._prepare_outputs(outputs)
         self.parameters = self._prepare_parameters(parameters)
         scenarios, expanded_scenarios = self._prepare_scenarios(
             scenarios, self.modes, self.activities, self.parameters

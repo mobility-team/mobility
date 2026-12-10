@@ -110,7 +110,7 @@ def _make_population(*countries: str):
     return SimpleNamespace(transport_zones=transport_zones)
 
 
-def test_group_day_trips_requires_at_least_one_output(monkeypatch):
+def test_group_day_trips_allows_outputs_to_be_declared_later(monkeypatch):
     _patch_group_day_trips_wrapper(monkeypatch)
     inputs = {
         "population": _make_population("fr"),
@@ -118,8 +118,9 @@ def test_group_day_trips_requires_at_least_one_output(monkeypatch):
         "activities": [object()],
         "surveys": [_FakeSurvey("fr")],
     }
-    with pytest.raises(TypeError, match="outputs"):
-        PopulationGroupDayTrips(**inputs)
+    model = PopulationGroupDayTrips(**inputs)
+    assert model.outputs == {}
+    assert model._coordinator.pools == {}
     with pytest.raises(ValueError, match="at least one output"):
         PopulationGroupDayTrips(**inputs, outputs={})
 
