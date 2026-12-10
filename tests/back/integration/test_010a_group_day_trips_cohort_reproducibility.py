@@ -2087,6 +2087,7 @@ def test_batch_restores_early_step_from_complete_cohort_checkpoint(test_data, mo
     )
     first = mobility.outputs.plan_steps(model, scenario="project", steps=1)
     last = mobility.outputs.plan_steps(model, scenario="project", steps=2)
+    events = mobility.outputs.transitions(model, scenario="project", steps=1)
     advances = []
     original_advance = PooledRunAsset._advance_pooled_run_step
 
@@ -2096,14 +2097,16 @@ def test_batch_restores_early_step_from_complete_cohort_checkpoint(test_data, mo
 
     monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_advance)
     model.remove()
-    initial = mobility.batch(first=first, last=last).compute()
+    initial = mobility.batch(first=first, last=last, events=events).compute()
     first_rows = initial["first"].collect()
     last_rows = initial["last"].collect()
+    event_rows = initial["events"].collect()
+    initial["events"].close()
     initial["first"].close()
     initial["last"].close()
     assert advances == [1, 2]
     advances.clear()
-    batch = mobility.batch(first=first, last=last)
+    batch = mobility.batch(first=first, last=last, events=events)
     pool_plan = batch.explain()["pooled_runs"][0]
     assert pool_plan["resume_step"] == 2
     assert pool_plan["restore_steps"] == [1, 2]
@@ -2112,8 +2115,20 @@ def test_batch_restores_early_step_from_complete_cohort_checkpoint(test_data, mo
     assert advances == []
     assert_frame_equal(resumed["first"].collect(), first_rows)
     assert_frame_equal(resumed["last"].collect(), last_rows)
+    assert_frame_equal(resumed["events"].collect(), event_rows)
+    resumed["events"].close()
     resumed["first"].close()
     resumed["last"].close()
+
+    # A missing early event artifact invalidates the whole-cohort checkpoint.
+    pool = model._coordinator.pool_for_replication(0)
+    next(iter(pool.runs.values())).iteration_state_assets[0].transition_events_asset.cache_path.unlink()
+    assert batch.explain()["pooled_runs"][0]["resume_step"] == 0
+    replayed = batch.compute()
+    assert advances == [1, 2]
+    assert_frame_equal(replayed["events"].collect(), event_rows, check_row_order=False)
+    for value in replayed.values():
+        value.close()
 
 
 def test_shared_batch_benchmark(test_data, monkeypatch):

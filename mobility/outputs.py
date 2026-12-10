@@ -1,4 +1,4 @@
-﻿"""Output declarations for a shared Mobility execution batch."""
+"""Output declarations for a shared Mobility execution batch."""
 
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -45,7 +45,7 @@ class MetricOutput(Output):
         return self.model._planner, request, ()
 
 
-class PlanStepsOutput(Output):
+class TableOutput(Output):
     """A transient table over selected members of a simulation cohort."""
 
     def bind(self):
@@ -55,7 +55,7 @@ class PlanStepsOutput(Output):
         columns = options.get("columns")
         if scenario is not None and columns is not None and "scenario" not in columns:
             options["columns"] = [*columns, "scenario"]
-        return self.model._planner, self.model._planner._table_builder.plan_steps(**options), ()
+        return self.model._planner, getattr(self.model._planner._table_builder, self.kind)(**options), ()
 
     def project(self, value):
         scenario = self.options["scenario"]
@@ -93,7 +93,12 @@ def travel_time(model, *, scenario=None, steps="last", **options):
 
 def plan_steps(model, *, scenario=None, steps="last", columns=None):
     """Return a disk-backed table of plan steps."""
-    return PlanStepsOutput("plan_steps", model, {"scenario": scenario, "steps": steps, "columns": columns})
+    return TableOutput("plan_steps", model, {"scenario": scenario, "steps": steps, "columns": columns})
+
+
+def transitions(model, *, scenario=None, steps="last", columns=None):
+    """Return a disk-backed table of recorded step transitions."""
+    return TableOutput("transitions", model, {"scenario": scenario, "steps": steps, "columns": columns})
 
 
 def transport_costs(model, *, scenario=None, steps=1):

@@ -34,7 +34,9 @@ selects rows to return; it does not remove other scenarios from the pooled
 simulation. A batch containing only free-flow transport costs does not advance
 the simulation. Use `mobility.outputs.derived(source, function)` to calculate
 a result from another declared output, even when the source is not returned.
-Raw `plan_steps` tables own temporary files until closed.
+Raw `plan_steps` and `transitions` tables own temporary files until closed.
+Use `mobility.outputs.transitions(day_trips, steps=1)` to select recorded
+transition events for a step; recording requires `cache_step_events=True`.
 
 ## Outputs configured on the model
 

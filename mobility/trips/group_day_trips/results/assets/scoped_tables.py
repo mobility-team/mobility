@@ -147,7 +147,7 @@ class ScopedRunTable(InMemoryAsset):
                 output_assets = [run_context.run._table_asset("demand_groups")]
             elif self.uses_last_iteration:
                 output_assets = [run_context.run._table_asset(self.table_name)]
-            elif self.table_name in {"plan_steps", "costs"}:
+            elif self.table_name in {"plan_steps", "costs", "transitions"}:
                 output_assets = [
                     run_context.run._table_asset(
                         self.table_name,
@@ -291,9 +291,12 @@ class ScopedRunTable(InMemoryAsset):
             ):
                 # Transition events are already saved per step when enabled.
                 # Scan them directly instead of collecting their full history.
-                run_context.run._execute()
+                if self.uses_last_iteration:
+                    run_context.run._execute()
                 transitions = run_context.run._build_transitions()
                 table = transitions.lazy() if isinstance(transitions, pl.DataFrame) else transitions
+                if not self.uses_last_iteration:
+                    table = table.filter(pl.col("step") == iteration)
             else:
                 table = output_asset.get().lazy()
             if empty_iteration:
