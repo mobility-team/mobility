@@ -5469,3 +5469,34 @@ def test_batch_preview_defers_assets_needed_to_construct_a_cohort(tmp_path, monk
     assert model._coordinator.pools == {}
     assert batch.compute()["trips"].height > 0
     assert builds == [True]
+
+
+def test_batch_binds_additional_model_outputs(tmp_path, monkeypatch):
+    import mobility
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={
+            item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
+            for item in scenarios
+        })
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    monkeypatch.setattr(_FakeRun, "parameters_dataframe",
+                        lambda self, recursive=True: pd.DataFrame({"parameter": ["test"], "value": [1]}),
+                        raising=False)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    batch = mobility.batch(
+        distance=mobility.outputs.travel_distance(model, by_variable="mode", steps=1),
+        parameters=mobility.outputs.parameters(model),
+        groups=mobility.outputs.demand_groups(model),
+    )
+    result = batch.compute()
+    assert result["distance"].height > 0
+    assert list(result["parameters"]["scenario"]) == ["default"]
+    assert result["groups"].collect().height > 0
+    result["groups"].close()

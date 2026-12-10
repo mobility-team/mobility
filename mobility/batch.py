@@ -357,7 +357,7 @@ def execute_plan(plan):
 
 def _simulation_models(node):
     """Find models referenced directly or through an existing result asset."""
-    if node.model is not None and node.kind != "transport_costs":
+    if node.model is not None and node.kind not in {"transport_costs", "parameters"}:
         return [node.model]
     if node.kind != "asset":
         return []
@@ -481,6 +481,8 @@ class Batch:
             if node.kind == "derived":
                 detail["source"] = labels.get(id(node.source), "unreturned dependency")
                 detail["when"] = "after the source becomes available"
+            elif node.kind == "parameters":
+                detail.update({"cache": "execution-scoped", "simulation_steps": 0})
             elif node.kind == "asset":
                 asset = node.options["asset"]
                 if is_file_asset(asset):
