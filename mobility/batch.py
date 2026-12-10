@@ -85,8 +85,18 @@ def build_execution_plan(roots):
             simulation_requests.setdefault(model._planner, {})[str(id(node))] = request
             output_requests[node] = request
             graph_roots.append(getattr(request, "metric", request))
+    labels = {str(id(node)): name for name, node in reversed(list(roots.items()))}
+    for index, node in enumerate(nodes):
+        labels.setdefault(str(id(node)), f"dependency_{index + 1}")
     for planner, requests in simulation_requests.items():
-        descriptions[planner] = planner._explain_requests(requests)
+        description = planner._explain_requests(requests)
+        description["outputs"] = {labels[name]: info for name, info in description["outputs"].items()}
+        for lane in description["lanes"]:
+            lane["step_outputs"] = {
+                step: [labels[name] for name in names]
+                for step, names in lane["step_outputs"].items()
+            }
+        descriptions[planner] = description
     graph = build_asset_graph_from_roots(graph_roots, include_node_data=False)
     pooled_runs = []
     for planner, requests in simulation_requests.items():
@@ -158,7 +168,10 @@ def execute_plan(plan):
                 for planner, requests in plan.simulation_requests.items():
                     planner._validate_requests(requests)
                     planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
-                    computed = SimulationRunner(requests=list(planned.values()), resolver=resolver).execute()
+                    computed = SimulationRunner(
+                        requests=list(planned.values()), resolver=resolver,
+                        pooled_plans=plan.pooled_runs,
+                    ).execute()
                     for name, request in requests.items():
                         value = computed[asset_graph_key(planned[name])]
                         if hasattr(request, "render"):

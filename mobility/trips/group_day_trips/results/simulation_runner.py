@@ -36,9 +36,11 @@ class SimulationRunner:
         *,
         requests: Sequence[Metric | ScopedRunTable],
         resolver,
+        pooled_plans=(),
     ) -> None:
         self.requests = self._unique_requests(requests)
         self.resolver = resolver
+        self.pooled_plans = tuple(pooled_plans)
 
     @staticmethod
     def validate_external_inputs(runs) -> None:
@@ -536,7 +538,13 @@ class SimulationRunner:
                         coordinator_requests = self._requests_for_coordinator(
                             simulation_inputs, coordinator,
                         )
-                        pool_plan = self.plan_pooled_run(coordinator, coordinator_requests)
+                        request_keys = {asset_graph_key(request) for request in coordinator_requests}
+                        pool_plan = next((item for item in self.pooled_plans
+                                          if item.coordinator is coordinator
+                                          and {asset_graph_key(request) for request in item.requests} == request_keys), None)
+                        if pool_plan is None:
+                            # Cache state may have changed since the batch was planned.
+                            pool_plan = self.plan_pooled_run(coordinator, coordinator_requests)
                         coordinator.get(step_consumer=consume_lane_step, requirements=pool_plan.requirements)
                         strict_steps = {
                             iteration for request in coordinator_requests

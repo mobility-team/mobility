@@ -2030,16 +2030,39 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     from mobility.transport.costs.transport_costs import TransportCosts
 
     setup = make_setup(test_data, n_steps=2)
+    project = next(item for item in setup.expanded_scenarios if item.name == "project")
+    cost_key = asset_graph_key(TransportCosts(setup.modes).for_iteration(1, scenario=project))
+    cost_builds = []
+    step_advances = []
+    original_cost_build = TransportCosts.create_and_get_asset
+    original_advance = PooledRunAsset._advance_pooled_run_step
+
+    def record_cost_build(asset):
+        cost_builds.append(asset_graph_key(asset))
+        return original_cost_build(asset)
+
+    def record_advance(pool, step, *args, **kwargs):
+        step_advances.append((step, len(pool.runs)))
+        return original_advance(pool, step, *args, **kwargs)
+
+    monkeypatch.setattr(TransportCosts, "create_and_get_asset", record_cost_build)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_advance)
+    monkeypatch.setattr(Metric, "is_update_needed", lambda self: True)
     source = mobility.outputs.trip_count(setup, scenario="project", steps=1, by_variable="mode")
     other = mobility.outputs.travel_time(setup, scenario="project", steps=2, by_variable="mode")
     costs = mobility.outputs.transport_costs(setup, scenario="project", steps=1)
     batch = mobility.batch(trips=source, time=other, costs=costs,
                            derived=mobility.outputs.derived(source, lambda frame: frame.height))
     before = batch.explain()
+    assert cost_builds == []
+    assert step_advances == []
+    assert set(before["simulation_plans"][0]["outputs"]) == {"trips", "time"}
     assert before["simulation_plans"][0]["lanes"][0]["cohort"] == [
         {"scenario": "default", "sensitivity_case": "base"},
         {"scenario": "project", "sensitivity_case": "base"},
     ]
     result = batch.compute()
     assert result["trips"].height == result["derived"]
+    assert step_advances == [(1, 2), (2, 2)]
+    assert cost_builds.count(cost_key) == 1
     assert result["costs"]["scenario"].unique().to_list() == ["project"]
