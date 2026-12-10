@@ -1,4 +1,4 @@
-﻿"""Output declarations for a shared Mobility execution batch."""
+"""Output declarations for a shared Mobility execution batch."""
 
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -23,6 +23,11 @@ def trip_count(model, *, scenario=None, steps="last", **options):
 def travel_time(model, *, scenario=None, steps="last", **options):
     """Calculate travel time for a selected scenario and simulation step."""
     return Output("travel_time", model, {"scenario": scenario, "steps": steps, **options})
+
+
+def plan_steps(model, *, scenario=None, steps="last", columns=None):
+    """Return a disk-backed table of plan steps."""
+    return Output("plan_steps", model, {"scenario": scenario, "steps": steps, "columns": columns})
 
 
 def transport_costs(model, *, scenario=None, steps=1):

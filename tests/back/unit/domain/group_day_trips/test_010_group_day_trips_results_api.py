@@ -5335,9 +5335,12 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
     model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
     source = mobility.outputs.trip_count(model, scenario="default", steps=1, by_variable="mode")
-    batch = mobility.batch(trips=source, derived=mobility.outputs.derived(source, lambda frame: frame.height))
+    raw = mobility.outputs.plan_steps(model, scenario="default", steps=1, columns=["mode"])
+    batch = mobility.batch(trips=source, raw=raw, derived=mobility.outputs.derived(source, lambda frame: frame.height))
     before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
     assert batch.explain()["outputs"]["trips"]["type"] == "trip_count"
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
     assert result["trips"].height == result["derived"]
+    assert result["raw"].collect().columns == ["mode"]
+    result["raw"].close()

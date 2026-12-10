@@ -80,8 +80,15 @@ def build_execution_plan(roots):
             graph_roots.extend(asset for _, asset in assets)
         else:
             options = dict(node.options)
-            options["scenarios"] = options.pop("scenario")
-            request = getattr(model._planner._metric_builder, node.kind)(**options)
+            options.pop("scenario")
+            if node.kind == "plan_steps":
+                columns = options.get("columns")
+                if scenario is not None and columns is not None and "scenario" not in columns:
+                    options["columns"] = [*columns, "scenario"]
+                request = model._planner._table_builder.plan_steps(**options)
+            else:
+                options["scenarios"] = scenario
+                request = getattr(model._planner._metric_builder, node.kind)(**options)
             simulation_requests.setdefault(model._planner, {})[str(id(node))] = request
             output_requests[node] = request
             graph_roots.append(getattr(request, "metric", request))
@@ -176,16 +183,22 @@ def execute_plan(plan):
                         value = computed[asset_graph_key(planned[name])]
                         if hasattr(request, "render"):
                             value = request.render(value)
-                        values[int(name)] = value
                         if isinstance(value, ResultTable):
                             opened_tables.append(value)
+                            node = next(item for item in plan.nodes if str(id(item)) == name)
+                            scenario = node.options.get("scenario")
+                            if scenario is not None:
+                                value = value.filter(pl.col("scenario") == scenario)
+                                if node.options.get("columns") is not None:
+                                    value = value.select(node.options["columns"])
+                        values[int(name)] = value
             for node in plan.nodes:
                 if node.kind == "derived":
                     values[id(node)] = node.transform(values[id(node.source)])
             result = publish_artifacts({name: values[id(node)] for name, node in plan.roots.items()})
-            returned_ids = {id(value) for value in result.values()}
+            returned_ids = {id(value._storage) for value in result.values() if isinstance(value, ResultTable)}
             for value in opened_tables:
-                if id(value) not in returned_ids:
+                if id(value._storage) not in returned_ids:
                     value.close()
             return result
     except Exception:
