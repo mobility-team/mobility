@@ -58,7 +58,7 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
         replication, parameters.run.seed_for_replication(replication), parameters.run.n_steps,
     )
     survey_assets = SurveyPlanAssets(surveys=setup.surveys, activities=setup.activities, modes=setup.modes)
-    costs = TransportCosts(setup.modes)
+    costs = setup._transport_costs
     runs = {}
     for scenario, timetable_hashes, road_hashes in scenario_inputs:
         run = Run(
@@ -124,6 +124,7 @@ class PopulationGroupDayTrips:
         self.population = population
         self.surveys = self._prepare_surveys(population, surveys)
         self.modes = self._prepare_modes(modes)
+        self._transport_costs_asset = None
         self.activities = self._prepare_activities(activities)
         self.outputs = {} if outputs is None else self._prepare_outputs(outputs)
         self.parameters = self._prepare_parameters(parameters)
@@ -176,6 +177,13 @@ class PopulationGroupDayTrips:
     @property
     def _table_builder(self):
         return self._planner._table_builder
+
+    @property
+    def _transport_costs(self):
+        """Share the configured free-flow inputs with standalone outputs."""
+        if self._transport_costs_asset is None:
+            self._transport_costs_asset = TransportCosts(self.modes)
+        return self._transport_costs_asset
 
     def _validate_model_scope(self):
         self._coordinator.validate()
