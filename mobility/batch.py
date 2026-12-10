@@ -13,6 +13,7 @@ from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph_fro
 from mobility.runtime.assets.resolver import asset_resolution_context
 from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.results.artifacts import publish_artifacts
+from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.result_table import ResultTable
 from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
 
@@ -111,6 +112,23 @@ def build_execution_plan(roots):
         planned_requests = [getattr(request, "metric", request) for request in requests.values()]
         runner = SimulationRunner(requests=planned_requests, resolver=None)
         simulation_inputs = runner._simulation_inputs(planned_requests)
+        # An unknown dependency cannot be pruned safely. Keep the existing
+        # complete-execution fallback and make that decision visible in preview.
+        fallback = [request for request in runner._unique_requests(planned_requests)
+                    if isinstance(request, Metric) and request.requires_simulation
+                    and request.compute_iteration is None
+                    and runner._declared_result_inputs(request) is None
+                    and not runner._metric_is_cached(request)]
+        simulation_inputs = runner._unique_requests([*simulation_inputs, *fallback])
+        if fallback:
+            description = descriptions[planner]
+            description["fallback_reason"] = (
+                "Some dependencies do not declare step requirements; "
+                "the affected cohort uses complete execution."
+            )
+            for lane in description["lanes"]:
+                lane["simulation_steps"] = lane["configured_steps"]
+                lane["computations"] = ["Use complete cohort execution because requirements are unknown"]
         coordinators = []
         for request in simulation_inputs:
             contexts = getattr(request, "run_contexts", None)
