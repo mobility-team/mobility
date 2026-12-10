@@ -2051,8 +2051,14 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     source = mobility.outputs.trip_count(setup, scenario="project", steps=1, by_variable="mode")
     other = mobility.outputs.travel_time(setup, scenario="project", steps=2, by_variable="mode")
     costs = mobility.outputs.transport_costs(setup, scenario="project", steps=1)
+    reductions = []
+
+    def count_rows(frame):
+        reductions.append(True)
+        return frame.height
+
     batch = mobility.batch(trips=source, time=other, costs=costs,
-                           derived=mobility.outputs.derived(source, lambda frame: frame.height))
+                           derived=mobility.outputs.derived(source, count_rows))
     standalone_costs = mobility.batch(costs=costs).compute()["costs"]
     assert step_advances == []
     assert standalone_costs["scenario"].unique().to_list() == ["project"]
@@ -2067,6 +2073,7 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     ]
     result = batch.compute()
     assert result["trips"].height == result["derived"]
+    assert reductions == [True]
     assert step_advances == [(1, 2), (2, 2)]
     assert cost_builds.count(cost_key) == 1
     assert result["costs"]["scenario"].unique().to_list() == ["project"]
@@ -2143,7 +2150,9 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
 
     if os.environ.get("MOBILITY_RUN_BATCH_BENCHMARK") != "1":
         pytest.skip("Set MOBILITY_RUN_BATCH_BENCHMARK=1 to measure the batch.")
-    setup = make_setup(test_data, n_steps=3)
+    sample_size = int(os.environ.get("MOBILITY_BATCH_BENCHMARK_SAMPLE", "10"))
+    setup = make_setup({**test_data, "population_sample_size": sample_size}, n_steps=3)
+    setup.population.get()  # Prepare population files before measuring either path.
     project = next(item for item in setup.expanded_scenarios if item.name == "project")
     advances = []
     builds = []
@@ -2178,6 +2187,7 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
         process = psutil.Process()
         stop = threading.Event()
         peak = {"rss": process.memory_info().rss, "temporary": managed_temporary_disk_usage()}
+        starting_temporary = peak["temporary"]
 
         def sample():
             while not stop.wait(0.02):
@@ -2198,7 +2208,9 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
             thread.join()
         assert events.index(("advance", 1)) < events.index(("release", 1)) < events.index(("advance", 2))
         print(f"BATCH_BENCHMARK {label} elapsed_s={elapsed:.3f} peak_rss_bytes={peak['rss']} "
-              f"peak_temporary_bytes={peak['temporary']} cost_builds={len(builds)} steps={list(advances)}")
+              f"peak_temporary_bytes={peak['temporary']} "
+              f"temporary_growth_bytes={max(0, peak['temporary'] - starting_temporary)} "
+              f"cost_builds={len(builds)} steps={list(advances)} sample={sample_size}")
         return result
 
     def existing():
@@ -2210,10 +2222,18 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
         values["costs"] = TransportCosts(setup.modes).for_iteration(1, scenario=project).get()
         return values
 
-    baseline = measure("existing", existing)
-    result = measure("batch", batch.compute)
-    assert_frame_equal(baseline["trips"], result["trips"])
-    assert_frame_equal(baseline["time"], result["time"])
+    path = os.environ.get("MOBILITY_BATCH_BENCHMARK_PATH", "both")
+    if path == "existing":
+        measure("existing", existing)
+    elif path == "batch":
+        measure("batch", batch.compute)
+    elif path == "both":
+        baseline = measure("existing", existing)
+        result = measure("batch", batch.compute)
+        assert_frame_equal(baseline["trips"], result["trips"])
+        assert_frame_equal(baseline["time"], result["time"])
+    else:
+        raise ValueError("MOBILITY_BATCH_BENCHMARK_PATH must be existing, batch or both.")
 
 
 def test_batch_rejects_changed_external_input_from_unselected_scenario(test_data, tmp_path):
