@@ -5314,3 +5314,26 @@ def test_relative_zone_map_hover_uses_relative_uncertainty_and_count(tmp_path, m
     assert "n_relative_pairs" in options[0]["hover_columns"]
     assert "gap_std" not in options[0]["hover_columns"]
     assert "n_pairs" not in options[0]["hover_columns"]
+
+
+def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch):
+    import mobility
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={
+            scenario.scenario_id: factory(day_type.value, scenario=scenario.name, replication=replication)
+            for scenario in scenarios
+        })
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    source = mobility.outputs.trip_count(model, scenario="default", steps=1, by_variable="mode")
+    batch = mobility.batch(trips=source, derived=mobility.outputs.derived(source, lambda frame: frame.height))
+    assert batch.explain()["outputs"]["trips"] == "trip_count"
+    result = batch.compute()
+    assert result["trips"].height == result["derived"]

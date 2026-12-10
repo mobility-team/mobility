@@ -54,3 +54,26 @@ def test_free_flow_cost_comparison_includes_sensitivity_cases():
         ("default", "base", 1.0),
         ("default", "walk_cost_1", 4.0),
     ]
+
+
+def test_batch_previews_and_computes_derived_free_flow_costs():
+    from types import SimpleNamespace
+    import mobility
+
+    parameters = GeneralizedCostParameters(
+        cost_constant=ParameterValue.by_scenario(default=1.0, project=3.0),
+    )
+    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
+    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
+    model = SimpleNamespace(
+        modes=[mode], scenarios=["default", "project"],
+        expanded_scenarios=(Scenario(name="default")._for_case(None, 0),
+                            Scenario(name="project")._for_case(None, 1)),
+        _validate_model_scope=lambda: None,
+    )
+    source = mobility.outputs.transport_costs(model, scenario="project", steps=1)
+    batch = mobility.batch(costs=source, doubled=mobility.outputs.derived(source, lambda frame: frame["cost"] * 2))
+    assert batch.explain()["outputs"] == {"costs": "transport_costs", "doubled": "derived"}
+    result = batch.compute()
+    assert result["costs"]["cost"].to_list() == [3.0]
+    assert result["doubled"].to_list() == [6.0]

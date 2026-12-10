@@ -1,0 +1,141 @@
+"""Plan and compute named outputs together."""
+
+from dataclasses import dataclass
+
+import polars as pl
+
+from mobility.outputs import Output
+from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph_from_roots
+from mobility.runtime.assets.resolver import asset_resolution_context
+from mobility.transport.costs.transport_costs import TransportCosts
+from mobility.trips.group_day_trips.results.artifacts import publish_artifacts
+from mobility.trips.group_day_trips.results.result_table import ResultTable
+from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
+
+
+@dataclass
+class ExecutionPlan:
+    """Requests and dependencies resolved for one execution of a batch."""
+
+    roots: dict
+    nodes: list
+    simulation_requests: dict
+    transport_assets: dict
+    graph: object
+    descriptions: dict
+
+
+def build_execution_plan(roots):
+    """Bind outputs and inspect the shared graph without computing assets."""
+    nodes = []
+    visited = set()
+
+    def visit(node):
+        if not isinstance(node, Output):
+            raise TypeError("Batch values must be Mobility output declarations.")
+        if id(node) in visited:
+            return
+        if node.source is not None:
+            visit(node.source)
+        visited.add(id(node))
+        nodes.append(node)
+
+    for node in roots.values():
+        visit(node)
+
+    simulation_requests = {}
+    transport_assets = {}
+    descriptions = {}
+    graph_roots = []
+    for node in nodes:
+        if node.kind == "derived":
+            continue
+        model = node.model
+        model._validate_model_scope()
+        scenario = node.options["scenario"]
+        if scenario is not None and scenario not in model.scenarios:
+            raise ValueError(f"Unknown configured scenario {scenario!r}.")
+        if node.kind == "transport_costs":
+            step = node.options["steps"]
+            if not isinstance(step, int) or isinstance(step, bool) or step < 1:
+                raise ValueError("Transport costs need a positive integer step.")
+            variants = [item for item in model.expanded_scenarios
+                        if scenario is None or item.name == scenario]
+            costs = TransportCosts(model.modes)
+            assets = [(variant, costs.for_iteration(step, scenario=variant)) for variant in variants]
+            transport_assets[node] = assets
+            graph_roots.extend(asset for _, asset in assets)
+        else:
+            options = dict(node.options)
+            options["scenarios"] = options.pop("scenario")
+            request = getattr(model._planner._metric_builder, node.kind)(**options)
+            simulation_requests.setdefault(model._planner, {})[str(id(node))] = request
+            graph_roots.append(getattr(request, "metric", request))
+    for planner, requests in simulation_requests.items():
+        descriptions[planner] = planner._explain_requests(requests)
+    graph = build_asset_graph_from_roots(graph_roots, include_node_data=False)
+    return ExecutionPlan(dict(roots), nodes, simulation_requests, transport_assets, graph, descriptions)
+
+
+def execute_plan(plan):
+    """Execute a planned batch using one asset-resolution context."""
+    values = {}
+    opened_tables = []
+    try:
+        with asset_resolution_context() as resolver:
+            for planner, requests in plan.simulation_requests.items():
+                planner._validate_requests(requests)
+                planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
+                computed = SimulationRunner(requests=list(planned.values()), resolver=resolver).execute()
+                for name, request in requests.items():
+                    value = computed[asset_graph_key(planned[name])]
+                    if hasattr(request, "render"):
+                        value = request.render(value)
+                    values[int(name)] = value
+                    if isinstance(value, ResultTable):
+                        opened_tables.append(value)
+            for node, assets in plan.transport_assets.items():
+                values[id(node)] = pl.concat([
+                    asset.get().with_columns(
+                        pl.lit(variant.name).alias("scenario"),
+                        pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
+                    ) for variant, asset in assets
+                ], how="diagonal")
+            for node in plan.nodes:
+                if node.kind == "derived":
+                    values[id(node)] = node.transform(values[id(node.source)])
+            result = publish_artifacts({name: values[id(node)] for name, node in plan.roots.items()})
+            returned_ids = {id(value) for value in result.values()}
+            for value in opened_tables:
+                if id(value) not in returned_ids:
+                    value.close()
+            return result
+    except Exception:
+        for value in opened_tables:
+            value.close()
+        raise
+
+
+class Batch:
+    """Named outputs to inspect and compute together."""
+
+    def __init__(self, **outputs):
+        if not outputs:
+            raise ValueError("A batch needs at least one output.")
+        self.outputs = dict(outputs)
+
+    def explain(self):
+        plan = build_execution_plan(self.outputs)
+        return {
+            "outputs": {name: node.kind for name, node in plan.roots.items()},
+            "simulation_plans": list(plan.descriptions.values()),
+            "asset_count": len(plan.graph),
+        }
+
+    def compute(self):
+        return execute_plan(build_execution_plan(self.outputs))
+
+
+def batch(**outputs):
+    """Declare named outputs for one shared execution."""
+    return Batch(**outputs)
