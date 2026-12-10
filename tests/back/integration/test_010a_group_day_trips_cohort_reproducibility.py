@@ -2223,3 +2223,25 @@ def test_batch_preview_leaves_empty_project_untouched(test_data, tmp_path, monke
     request = mobility.batch(trips=mobility.outputs.trip_count(setup, scenario="project", steps=1))
     request.explain()
     assert not project.exists()
+
+
+def test_batch_runs_replications_in_order_with_their_seeds(test_data, monkeypatch):
+    setup = make_setup(test_data, n_steps=1, n_replications=2)
+    observed = []
+    original_advance = PooledRunAsset._advance_pooled_run_step
+
+    def record_advance(pool, step, *args, **kwargs):
+        members = list(pool.runs.values())
+        observed.append((members[0].replication, members[0].parameters.run.seed, len(members), step))
+        return original_advance(pool, step, *args, **kwargs)
+
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_advance)
+    monkeypatch.setattr(Metric, "is_update_needed", lambda self: True)
+    request = mobility.batch(trips=mobility.outputs.trip_count(
+        setup, scenario="project", steps=1, per_replication=True,
+    ))
+    preview = request.explain()
+    assert [lane["seed"] for lane in preview["pooled_runs"]] == [108, 109]
+    result = request.compute()["trips"]
+    assert result["replication"].unique().sort().to_list() == [0, 1]
+    assert observed == [(0, 108, 2, 1), (1, 109, 2, 1)]
