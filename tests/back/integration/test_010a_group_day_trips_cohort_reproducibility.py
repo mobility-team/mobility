@@ -2029,7 +2029,7 @@ def test_activity_parameters_resolved_once_per_run_step(test_data, monkeypatch):
 def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypatch):
     from mobility.transport.costs.transport_costs import TransportCosts
 
-    setup = make_setup(test_data, n_steps=2)
+    setup = make_setup(test_data, n_steps=3)
     project = next(item for item in setup.expanded_scenarios if item.name == "project")
     cost_key = asset_graph_key(TransportCosts(setup.modes).for_iteration(1, scenario=project))
     cost_builds = []
@@ -2053,6 +2053,10 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     costs = mobility.outputs.transport_costs(setup, scenario="project", steps=1)
     batch = mobility.batch(trips=source, time=other, costs=costs,
                            derived=mobility.outputs.derived(source, lambda frame: frame.height))
+    standalone_costs = mobility.batch(costs=costs).compute()["costs"]
+    assert step_advances == []
+    assert standalone_costs["scenario"].unique().to_list() == ["project"]
+    cost_builds.clear()
     before = batch.explain()
     assert cost_builds == []
     assert step_advances == []
@@ -2066,3 +2070,7 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     assert step_advances == [(1, 2), (2, 2)]
     assert cost_builds.count(cost_key) == 1
     assert result["costs"]["scenario"].unique().to_list() == ["project"]
+    step_advances.clear()
+    alone = mobility.batch(trips=source).compute()["trips"]
+    assert_frame_equal(alone, result["trips"])
+    assert step_advances == [(1, 2)]
