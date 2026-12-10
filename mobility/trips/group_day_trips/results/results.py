@@ -241,10 +241,18 @@ class GroupDayTripsResultPlanner:
                 [request for inputs in lane_outputs.values() for request in inputs]
             )
             lane_needs_simulation = bool(lane_requests)
-            final_costs, inner_flows = (
-                SimulationRunner._final_requirements(lane_requests, lane["configured_steps"])
-                if lane_needs_simulation else (False, False)
-            )
+            pool_plan = None
+            if lane_needs_simulation and hasattr(coordinator, "_advance_pooled_run_step"):
+                pool_plan = SimulationRunner(requests=lane_requests, resolver=None).plan_pooled_run(
+                    coordinator, lane_requests,
+                )
+                final_costs = pool_plan.requirements.final_outputs
+                inner_flows = pool_plan.requirements.mnl_flows
+            else:
+                final_costs, inner_flows = (
+                    SimulationRunner._final_requirements(lane_requests, lane["configured_steps"])
+                    if lane_needs_simulation else (False, False)
+                )
             lane["final_costs"] = "planned" if final_costs else "not needed"
             lane["inner_flow_diagnostics"] = "planned" if inner_flows else "not needed"
             lane["computations"] = (
@@ -270,10 +278,7 @@ class GroupDayTripsResultPlanner:
             stop_step = (max(requested_steps) if requested_steps and not final_costs and not inner_flows
                          and not full_events else lane["configured_steps"])
             lane["simulation_steps"] = stop_step if lane_needs_simulation else 0
-            if lane_needs_simulation and hasattr(coordinator, "_advance_pooled_run_step"):
-                pool_plan = SimulationRunner(requests=lane_requests, resolver=None).plan_pooled_run(
-                    coordinator, lane_requests,
-                )
+            if pool_plan is not None:
                 lane["simulation_steps"] = pool_plan.stop_step
                 lane["resume_step"] = pool_plan.resume_step
                 lane["required_steps"] = sorted(pool_plan.consumers_by_step)
