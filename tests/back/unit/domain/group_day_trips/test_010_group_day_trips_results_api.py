@@ -5377,3 +5377,29 @@ def test_batch_failure_closes_unreturned_tables(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="derived output failed"):
         mobility.batch(raw=raw, failure=mobility.outputs.derived(raw, fail)).compute()
     assert closed and all(table._storage._closed for table in closed)
+
+
+def test_batch_preview_explains_unknown_simulation_requirements(tmp_path, monkeypatch):
+    import mobility
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={
+            item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
+            for item in scenarios
+        })
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    unknown = InMemoryAsset({"name": "unknown dependency"})
+    request = Metric(name="unknown_requirement", results=model._planner, dependencies=[unknown],
+                     query={}, compute=lambda: pl.DataFrame(), requires_simulation=True)
+    monkeypatch.setattr(model._metric_builder, "trip_count", lambda **kwargs: request)
+    preview = mobility.batch(value=mobility.outputs.trip_count(model)).explain()
+    plan = preview["simulation_plans"][0]
+    assert "requirements are unknown" in plan["lanes"][0]["computations"][0]
+    assert plan["lanes"][0]["simulation_steps"] == plan["lanes"][0]["configured_steps"]
