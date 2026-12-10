@@ -1,5 +1,43 @@
 # Results and indicators
 
+You can configure grouped day trips first, then declare results in a batch.
+The batch plans its outputs together. `explain()` inspects the work without
+advancing the simulation; `compute()` returns a dictionary with the same names.
+
+```python
+import mobility
+
+day_trips = mobility.PopulationGroupDayTrips(
+    population=population,
+    modes=[car, walk, bicycle],
+    activities=activities,
+    surveys=[survey],
+    scenarios=scenarios,
+)
+
+trips = mobility.outputs.trip_count(
+    day_trips, scenario="project", steps=1, by_variable="mode",
+)
+batch = mobility.batch(
+    trips=trips,
+    time=mobility.outputs.travel_time(day_trips, scenario="project", steps=2),
+    costs=mobility.outputs.transport_costs(day_trips, scenario="project", steps=1),
+    rows=mobility.outputs.plan_steps(day_trips, scenario="project", steps=1),
+)
+plan = batch.explain()
+results = batch.compute()
+results["rows"].close()  # Close a raw table after its last use.
+```
+
+The model's scenarios define the simulation cohort. An output's `scenario`
+selects rows to return; it does not remove other scenarios from the pooled
+simulation. A batch containing only free-flow transport costs does not advance
+the simulation. Use `mobility.outputs.derived(source, function)` to calculate
+a result from another declared output, even when the source is not returned.
+Raw `plan_steps` tables own temporary files until closed.
+
+## Outputs configured on the model
+
 Declare the outputs you need when creating `PopulationGroupDayTrips`, then
 call `get()` once. Mobility plans the requests together so they can share the
 simulation. The [quickstart](quickstart.md) shows a complete setup.
@@ -27,7 +65,7 @@ plot = results["trips_plot"]
 plan_steps = results["plan_steps"]
 ```
 
-The required `outputs` dictionary must contain at least one declaration. Its
+When provided, the `outputs` dictionary must contain at least one declaration. Its
 keys name the returned results. Output declarations do not run
 the simulation. `get()` reduces supported metrics and writes requested tables
 as simulation steps become available; some dependencies can require separate
