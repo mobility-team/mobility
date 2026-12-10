@@ -126,7 +126,7 @@ def build_execution_plan(roots):
         # complete-execution fallback and make that decision visible in preview.
         fallback = [request for request in runner._unique_requests(planned_requests)
                     if isinstance(request, Metric) and request.requires_simulation
-                    and request.compute_iteration is None
+                    and request.compute_iteration is None and request.compute_lane is None
                     and runner._declared_result_inputs(request) is None
                     and not runner._metric_is_cached(request)]
         simulation_inputs = runner._unique_requests([*simulation_inputs, *fallback])
