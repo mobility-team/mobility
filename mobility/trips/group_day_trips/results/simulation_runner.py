@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import polars as pl
 
@@ -12,6 +13,19 @@ from mobility.trips.group_day_trips.core.pooled_run_result import SimulationRequ
 from .assets.metric import Metric, MetricLaneResult
 from .assets.scoped_tables import ScopedRunTable, release_scoped_run_tables
 from .result_table import ResultTable
+
+
+@dataclass(frozen=True)
+class PooledRunPlan:
+    """The step work and consumers for one pooled replication."""
+
+    coordinator: object
+    requests: tuple
+    requirements: SimulationRequirements
+    stop_step: int
+    resume_step: int | None
+    consumers_by_step: dict
+
 
 
 class SimulationRunner:
@@ -250,6 +264,34 @@ class SimulationRunner:
             traffic_steps=frozenset(
                 step for request in requests for step in getattr(request, "traffic_graph_steps", ())
             ),
+        )
+
+    def plan_pooled_run(self, coordinator, requests):
+        """Combine consumer requirements for one cohort without advancing it."""
+        requests = tuple(requests)
+        consumers = {}
+        for request in requests:
+            for step in request.selected_iterations:
+                consumers.setdefault(step, []).append(request)
+        requirements = self._simulation_requirements(
+            coordinator, required_iterations=set(consumers), requests=requests,
+        )
+        last_step = coordinator.parameters.run.n_steps
+        if (consumers and not requirements.final_outputs and not requirements.mnl_flows
+                and not coordinator.parameters.outputs.cache_step_events):
+            last_step = min(last_step, max(consumers))
+        find_checkpoint = getattr(coordinator, "_find_checkpoint_resume", None)
+        resume_step = None
+        if callable(find_checkpoint):
+            resume_step = min(last_step, find_checkpoint(
+                needs_mnl_flows=requirements.mnl_flows,
+                record_diagnostics=(requirements.record_diagnostics
+                                    or coordinator.parameters.outputs.record_step_metrics),
+            ))
+        return PooledRunPlan(
+            coordinator=coordinator, requests=requests, requirements=requirements,
+            stop_step=last_step, resume_step=resume_step,
+            consumers_by_step={step: tuple(items) for step, items in consumers.items()},
         )
 
     def execute_final_state(self, run):
@@ -494,16 +536,8 @@ class SimulationRunner:
                         coordinator_requests = self._requests_for_coordinator(
                             simulation_inputs, coordinator,
                         )
-                        required_iterations = {
-                            iteration
-                            for request in coordinator_requests
-                            for iteration in request.selected_iterations
-                        }
-                        requirements = self._simulation_requirements(
-                            coordinator, required_iterations=required_iterations,
-                            requests=coordinator_requests,
-                        )
-                        coordinator.get(step_consumer=consume_lane_step, requirements=requirements)
+                        pool_plan = self.plan_pooled_run(coordinator, coordinator_requests)
+                        coordinator.get(step_consumer=consume_lane_step, requirements=pool_plan.requirements)
                         strict_steps = {
                             iteration for request in coordinator_requests
                             if asset_graph_key(request) in strict_inputs

@@ -270,6 +270,14 @@ class GroupDayTripsResultPlanner:
             stop_step = (max(requested_steps) if requested_steps and not final_costs and not inner_flows
                          and not full_events else lane["configured_steps"])
             lane["simulation_steps"] = stop_step if lane_needs_simulation else 0
+            if lane_needs_simulation and hasattr(coordinator, "_advance_pooled_run_step"):
+                pool_plan = SimulationRunner(requests=lane_requests, resolver=None).plan_pooled_run(
+                    coordinator, lane_requests,
+                )
+                lane["simulation_steps"] = pool_plan.stop_step
+                lane["resume_step"] = pool_plan.resume_step
+                lane["required_steps"] = sorted(pool_plan.consumers_by_step)
+                stop_step = pool_plan.stop_step
             lane["record_step_metrics"] = bool(
                 getattr(output_parameters, "record_step_metrics", False)
                 or any(isinstance(request, ScopedRunTable) and request.table_name == "iteration_metrics"
