@@ -135,7 +135,7 @@ def _test_model(setup, day_type="weekday", *, scenarios=None, replication=None,
         scenarios=declarations, outputs={"parameters": day_trip_outputs.parameters()},
     )
     if sensitivity_cases is not None:
-        model.sensitivity_cases = list(sensitivity_cases)
+        assert list(model.sensitivity_cases) == list(sensitivity_cases)
     model._test_replication = replication
     model._test_replications = replications
     return model
@@ -2143,13 +2143,13 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
     import os
     import threading
     import time
-    import psutil
     import mobility.trips.group_day_trips.results.simulation_runner as runner_module
     from mobility.runtime.temporary import managed_temporary_disk_usage
     from mobility.transport.costs.transport_costs import TransportCosts
 
     if os.environ.get("MOBILITY_RUN_BATCH_BENCHMARK") != "1":
         pytest.skip("Set MOBILITY_RUN_BATCH_BENCHMARK=1 to measure the batch.")
+    psutil = pytest.importorskip("psutil")
     sample_size = int(os.environ.get("MOBILITY_BATCH_BENCHMARK_SAMPLE", "10"))
     setup = make_setup({**test_data, "population_sample_size": sample_size}, n_steps=3)
     setup.population.get()  # Prepare population files before measuring either path.
