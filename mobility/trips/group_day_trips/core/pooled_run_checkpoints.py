@@ -12,11 +12,10 @@ from .performance_trace import trace_simulation_step
 class PooledRunCheckpoints:
     """Checkpoint operations using the pooled runs, parameters and identity."""
 
-    def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True, record_diagnostics: bool = False) -> int:
-        """Find the last consecutive completed step shared by the pooled run."""
+    def _find_checkpoint_resume(self, *, needs_mnl_flows: bool = True, record_diagnostics: bool = False) -> int:
+        """Inspect the last complete cohort checkpoint without changing run state."""
         if not self.parameters.outputs.checkpoint_each_step:
             return 0
-        self._clear_resume_checkpoint_loaders()
         resume_iteration = 0
         for iteration in range(1, self.parameters.run.n_steps + 1):
             try:
@@ -31,6 +30,17 @@ class PooledRunCheckpoints:
             if not complete:
                 break
             resume_iteration = iteration
+
+        return resume_iteration
+
+    def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True, record_diagnostics: bool = False) -> int:
+        """Find the last consecutive completed step shared by the pooled run."""
+        if not self.parameters.outputs.checkpoint_each_step:
+            return 0
+        self._clear_resume_checkpoint_loaders()
+        resume_iteration = self._find_checkpoint_resume(
+            needs_mnl_flows=needs_mnl_flows, record_diagnostics=record_diagnostics,
+        )
 
         for run in self.runs.values():
             for state_asset in run.iteration_state_assets:
