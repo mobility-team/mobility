@@ -9,7 +9,9 @@ import polars as pl
 from mobility.outputs import Output
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.file_asset import asset_planning_context
-from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph_from_roots
+from mobility.runtime.assets.graph import (
+    asset_graph_key, build_asset_graph_from_roots, iter_asset_dependencies,
+)
 from mobility.runtime.assets.resolver import asset_resolution_context
 from mobility.trips.group_day_trips.results.artifacts import publish_artifacts
 from mobility.trips.group_day_trips.results.assets.metric import Metric
@@ -131,6 +133,16 @@ def build_execution_plan(roots):
                     graph = nx.compose(graph, build_asset_graph_from_roots(initial_assets, include_node_data=False))
                     for asset in initial_assets:
                         graph.add_edge(asset, current)
+                # The pooled step uses every member's step-specific inputs,
+                # including costs, search inputs and random seeds.
+                step_inputs = []
+                for run in coordinator.runs.values():
+                    state = run.iteration_state_assets[step - 1]
+                    for value in state.inputs.values():
+                        step_inputs.extend(iter_asset_dependencies(value))
+                graph = nx.compose(graph, build_asset_graph_from_roots(step_inputs, include_node_data=False))
+                for asset in step_inputs:
+                    graph.add_edge(asset, current)
                 for request in pool_plan.consumers_by_step.get(step, ()):
                     graph.add_edge(current, request)
                 previous = current
