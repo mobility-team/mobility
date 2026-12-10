@@ -283,7 +283,7 @@ class SimulationRunner:
         )
         last_step = coordinator.parameters.run.n_steps
         if (consumers and not requirements.final_outputs and not requirements.mnl_flows
-                and not coordinator.parameters.outputs.cache_step_events):
+                and not getattr(coordinator.parameters.outputs, "cache_step_events", False)):
             last_step = min(last_step, max(consumers))
         find_checkpoint = getattr(coordinator, "_find_checkpoint_resume", None)
         resume_step = None
@@ -291,7 +291,7 @@ class SimulationRunner:
             resume_step = min(last_step, find_checkpoint(
                 needs_mnl_flows=requirements.mnl_flows,
                 record_diagnostics=(requirements.record_diagnostics
-                                    or coordinator.parameters.outputs.record_step_metrics),
+                                    or getattr(coordinator.parameters.outputs, "record_step_metrics", False)),
             ))
         artifacts = {}
         for step, items in consumers.items():
