@@ -9,6 +9,7 @@ import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
+from mobility.trips.group_day_trips.core.pooled_run_result import SimulationDemand
 from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
 from mobility.trips.group_day_trips.results.selection import (
     last_iteration_for_run, selected_iterations, validate_iterations,
@@ -88,6 +89,13 @@ class ScopedRunTable(InMemoryAsset):
         self.iterations = validate_iterations(iterations, last_iteration)
         self.selected_iterations = selected_iterations(iterations, last_iteration)
         self.uses_last_iteration = self.iterations == "last"
+        self.simulation_demand = (
+            SimulationDemand(
+                steps=tuple(self.selected_iterations), artifacts=(table_name,),
+                final_outputs=table_name == "plan_steps" and self.uses_last_iteration,
+            )
+            if table_name in {"plan_steps", "transitions"} else None
+        )
         self.last_iterations_by_run = [
             int(run_context.run.parameters.run.n_steps)
             for run_context in self.run_contexts

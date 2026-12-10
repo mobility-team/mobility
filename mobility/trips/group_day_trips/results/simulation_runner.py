@@ -101,6 +101,9 @@ class SimulationRunner:
                 continue
             if SimulationRunner._uses_initial_state_only(request):
                 continue
+            if getattr(request, "simulation_demand", None) is not None:
+                inputs[asset_graph_key(request)] = request
+                continue
             if isinstance(request, ScopedRunTable) or request.compute_lane is not None:
                 inputs[asset_graph_key(request)] = request
             elif isinstance(request, Metric):
@@ -186,6 +189,9 @@ class SimulationRunner:
             if key in seen:
                 continue
             seen.add(key)
+            if getattr(request, "simulation_demand", None) is not None:
+                required_requests.append(request)
+                continue
             inputs = (
                 SimulationRunner._declared_result_inputs(request)
                 if isinstance(request, Metric) and request.compute_iteration is None
@@ -199,10 +205,13 @@ class SimulationRunner:
                         if SimulationRunner._metric_is_cached(item):
                             continue
                     remaining.append(item)
-        # Earlier-step consumers cannot read final costs or final diagnostics.
-        # Unknown consumers and direct final-state requests stay conservative.
-        needs_final_outputs = not requests or any(
-            not (
+        # Explicit demands avoid reinterpreting the implementation of migrated
+        # outputs. Older requests keep the conservative compatibility rules.
+        def needs_final(request):
+            demand = getattr(request, "simulation_demand", None)
+            if demand is not None:
+                return demand.final_outputs
+            return not (
                 isinstance(request, ScopedRunTable)
                 and (
                     request.table_name in {
@@ -215,17 +224,14 @@ class SimulationRunner:
                 and request.compute_lane is not None
                 and request.finish_lanes is not None
                 and request.selected_iterations
-                and (
-                    request.step_scoped
-                    or all(step < last_step for step in request.selected_iterations)
-                )
+                and (request.step_scoped or all(step < last_step for step in request.selected_iterations))
             )
-            for request in required_requests
-        )
-        # Final flow diagnostics describe the last inner estimate and are not
-        # needed for ordinary final-state tables or metrics.
-        needs_mnl_flows = not requests or any(
-            not (
+
+        def needs_flows(request):
+            demand = getattr(request, "simulation_demand", None)
+            if demand is not None:
+                return demand.mnl_flows
+            return not (
                 isinstance(request, ScopedRunTable)
                 and request.table_name in {
                     "plans", "plan_steps", "costs", "demand_groups", "opportunities", "iteration_metrics",
@@ -234,13 +240,13 @@ class SimulationRunner:
                 or isinstance(request, Metric)
                 and request.compute_lane is not None
                 and request.finish_lanes is not None
-            )
-            or any(
+            ) or any(
                 getattr(output, "table_name", None) == "mnl_od_mode_flows"
                 for output in request.planned_outputs
             )
-            for request in required_requests
-        )
+
+        needs_final_outputs = not requests or any(needs_final(request) for request in required_requests)
+        needs_mnl_flows = not requests or any(needs_flows(request) for request in required_requests)
         return needs_final_outputs, needs_mnl_flows
 
     def _simulation_requirements(self, coordinator, *, required_iterations=None,
@@ -276,7 +282,9 @@ class SimulationRunner:
         requests = tuple(requests)
         consumers = {}
         for request in requests:
-            for step in request.selected_iterations:
+            demand = getattr(request, "simulation_demand", None)
+            steps = demand.steps if demand is not None else request.selected_iterations
+            for step in steps:
                 consumers.setdefault(step, []).append(request)
         requirements = self._simulation_requirements(
             coordinator, required_iterations=set(consumers), requests=requests,
@@ -295,10 +303,15 @@ class SimulationRunner:
             ))
         artifacts = {}
         for step, items in consumers.items():
-            artifacts[step] = tuple(sorted({
-                getattr(output, "table_name", output.__class__.__name__)
-                for request in items for output in (request, *request.planned_outputs)
-            }))
+            names = set()
+            for request in items:
+                demand = getattr(request, "simulation_demand", None)
+                if demand is not None:
+                    names.update(demand.artifacts)
+                else:
+                    names.update(getattr(output, "table_name", output.__class__.__name__)
+                                 for output in (request, *request.planned_outputs))
+            artifacts[step] = tuple(sorted(names))
         checkpoint = resume_step or 0
         return PooledRunPlan(
             coordinator=coordinator, requests=requests, requirements=requirements,

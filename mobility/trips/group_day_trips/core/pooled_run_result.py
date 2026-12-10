@@ -7,6 +7,16 @@ from mobility.runtime.assets.resolver import get_current_asset_resolver
 
 
 @dataclass(frozen=True)
+class SimulationDemand:
+    """The simulation data required by one result consumer."""
+
+    steps: tuple[int, ...]
+    artifacts: tuple[str, ...]
+    final_outputs: bool
+    mnl_flows: bool = False
+
+
+@dataclass(frozen=True)
 class SimulationRequirements:
     """The steps and final calculations requested by result consumers."""
 

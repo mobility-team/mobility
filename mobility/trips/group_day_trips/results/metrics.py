@@ -8,6 +8,7 @@ from typing import Literal
 import polars as pl
 
 from mobility.reports import TransportZoneMaps
+from mobility.trips.group_day_trips.core.pooled_run_result import SimulationDemand
 from mobility.runtime.assets.resolver import (
     asset_resolution_context,
     get_current_asset_resolver,
@@ -493,6 +494,25 @@ class GroupDayTripsResultMetrics:
 
             metric.compute_lane = compute_lane
             metric.finish_lanes = finish_lanes
+            if name in {"trip_count", "travel_time"}:
+                # Declare the data needed by this result so the batch planner
+                # need not infer it from the metric's implementation.
+                metric.simulation_demand = SimulationDemand(
+                    steps=tuple(metric.selected_iterations),
+                    artifacts=tuple(sorted({
+                        dependency.table_name for dependency in dependencies
+                        if isinstance(dependency, ScopedRunTable)
+                    })),
+                    final_outputs=not (
+                        metric.selected_iterations and (
+                            metric.step_scoped or all(
+                                step < self.results.last_iteration for step in metric.selected_iterations
+                            )
+                        )
+                    ),
+                    mnl_flows=any(getattr(item, "table_name", None) == "mnl_od_mode_flows"
+                                  for item in metric.planned_outputs),
+                )
             if output == "plot":
                 return RenderedRequest(metric, lambda values: self._plot_metric_table(
                     values,

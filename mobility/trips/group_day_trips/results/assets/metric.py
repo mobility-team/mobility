@@ -40,6 +40,7 @@ class Metric(FileAsset):
         require_completed_steps: bool = False,
     ) -> None:
         self.compute = compute
+        self.simulation_demand = None
         self.requires_simulation = requires_simulation
         self.require_completed_steps = require_completed_steps
         self.results = results
