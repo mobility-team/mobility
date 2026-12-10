@@ -205,9 +205,42 @@ class Batch:
     def explain(self):
         with asset_planning_context():
             plan = build_execution_plan(self.outputs)
+        labels = {id(node): name for name, node in plan.roots.items()}
+        outputs = {}
+        for name, node in plan.roots.items():
+            detail = {"type": node.kind}
+            if node.kind == "derived":
+                detail["source"] = labels.get(id(node.source), "unreturned dependency")
+            elif node.kind == "transport_costs":
+                detail.update({
+                    "scenario": node.options["scenario"],
+                    "step": node.options["steps"],
+                    "cache": "execution-scoped; upstream files are checked when computed",
+                    "simulation_steps": 0,
+                })
+            outputs[name] = detail
+        pooled_runs = []
+        for pool in plan.pooled_runs:
+            runs = list(pool.coordinator.runs.values())
+            pooled_runs.append({
+                "replication": runs[0].replication,
+                "seed": runs[0].parameters.run.seed,
+                "cohort": [{"scenario": run.scenario, "sensitivity_case": run.sensitivity_case_id}
+                           for run in runs],
+                "required_steps": sorted(pool.consumers_by_step),
+                "stop_step": pool.stop_step,
+                "resume_step": pool.resume_step,
+                "restore_or_replay_steps": [step for step in sorted(pool.consumers_by_step)
+                                            if pool.resume_step is not None and step <= pool.resume_step],
+                "final_outputs": pool.requirements.final_outputs,
+                "inner_flows": pool.requirements.mnl_flows,
+                "diagnostics": pool.requirements.record_diagnostics,
+                "traffic_steps": sorted(pool.requirements.traffic_steps),
+            })
         return {
-            "outputs": {name: node.kind for name, node in plan.roots.items()},
+            "outputs": outputs,
             "simulation_plans": list(plan.descriptions.values()),
+            "pooled_runs": pooled_runs,
             "asset_count": len(plan.graph),
         }
 

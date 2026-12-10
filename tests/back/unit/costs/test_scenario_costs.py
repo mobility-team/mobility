@@ -73,7 +73,9 @@ def test_batch_previews_and_computes_derived_free_flow_costs():
     )
     source = mobility.outputs.transport_costs(model, scenario="project", steps=1)
     batch = mobility.batch(costs=source, doubled=mobility.outputs.derived(source, lambda frame: frame["cost"] * 2))
-    assert batch.explain()["outputs"] == {"costs": "transport_costs", "doubled": "derived"}
+    preview = batch.explain()
+    assert preview["outputs"]["costs"]["type"] == "transport_costs"
+    assert preview["outputs"]["doubled"]["source"] == "costs"
     result = batch.compute()
     assert result["costs"]["cost"].to_list() == [3.0]
     assert result["doubled"].to_list() == [6.0]

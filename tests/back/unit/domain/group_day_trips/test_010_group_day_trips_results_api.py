@@ -5337,7 +5337,7 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     source = mobility.outputs.trip_count(model, scenario="default", steps=1, by_variable="mode")
     batch = mobility.batch(trips=source, derived=mobility.outputs.derived(source, lambda frame: frame.height))
     before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
-    assert batch.explain()["outputs"]["trips"] == "trip_count"
+    assert batch.explain()["outputs"]["trips"]["type"] == "trip_count"
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
     assert result["trips"].height == result["derived"]
