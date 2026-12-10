@@ -2196,3 +2196,18 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
     result = measure("batch", batch.compute)
     assert_frame_equal(baseline["trips"], result["trips"])
     assert_frame_equal(baseline["time"], result["time"])
+
+
+def test_batch_rejects_changed_external_input_from_unselected_scenario(test_data, tmp_path):
+    feed = tmp_path / "project-service.zip"
+    feed.write_bytes(b"first timetable")
+    setup = make_setup(test_data, n_steps=1)
+    setup.modes[0].routing_parameters = SimpleNamespace(
+        gtfs_files=mobility.ParameterValue.by_scenario(default=None, project=[str(feed)])
+    )
+    model = _test_model(setup, scenarios=["default", "project"])
+    batch = mobility.batch(trips=mobility.outputs.trip_count(model, scenario="default", steps=1))
+    batch.compute()  # Persist the selected result before changing the other member.
+    feed.write_bytes(b"different timetable")
+    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
+        batch.compute()
