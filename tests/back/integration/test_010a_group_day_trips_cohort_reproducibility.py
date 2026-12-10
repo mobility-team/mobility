@@ -1,3 +1,4 @@
+from batch_test_support import batch_for_model
 """Compare live results with an independent complete cohort execution."""
 
 
@@ -13,7 +14,7 @@ from polars.testing import assert_frame_equal
 
 import mobility
 import mobility.runtime.assets.dag_ui as dag_ui
-from mobility.group_day_trips import outputs as day_trip_outputs
+from batch_test_support import output_templates as day_trip_outputs
 import mobility.trips.group_day_trips.plans.plan_updater as plan_updater_module
 import mobility.trips.group_day_trips.plans.shared_candidate_pool as shared_pool_module
 from mobility.activities import HomeActivity, OtherActivity, WorkActivity
@@ -88,7 +89,7 @@ def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, s
     )
     population = mobility.Population(zones, sample_size=test_data["population_sample_size"])
     return PopulationGroupDayTrips(
-        outputs={"parameters": day_trip_outputs.parameters()},
+
         population=population,
         modes=[mobility.CarMode(
             zones, congestion=congestion, generalized_cost_parameters=mobility.GeneralizedCostParameters(
@@ -132,7 +133,7 @@ def _test_model(setup, day_type="weekday", *, scenarios=None, replication=None,
     model = PopulationGroupDayTrips(
         population=setup.population, modes=setup.modes, activities=setup.activities,
         surveys=setup.surveys, parameters=setup.parameters, day_type=day_type,
-        scenarios=declarations, outputs={"parameters": day_trip_outputs.parameters()},
+        scenarios=declarations,
     )
     if sensitivity_cases is not None:
         assert list(model.sensitivity_cases) == list(sensitivity_cases)
@@ -478,9 +479,10 @@ def test_configured_output_cohort_has_all_scenarios_and_sensitivity_cases(test_d
         population=setup.population, modes=setup.modes, activities=setup.activities,
         surveys=setup.surveys, parameters=setup.parameters,
         scenarios=[Scenario(name="default"), Scenario(name="project")],
-        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode", scenarios="default")},
+
     )
-    plan = model.explain()
+    model_batch = batch_for_model(model, {"trips": day_trip_outputs.trip_count(by_variable="mode", scenarios="default")})
+    plan = model_batch.explain()
     assert plan["run_count"] == 4
     assert {(item["scenario"], item["sensitivity_case"]) for item in plan["lanes"][0]["cohort"]} == {
         ("default", "base"), ("project", "base"),
@@ -519,7 +521,7 @@ def test_sensitivity_display_labels_do_not_change_cohort_identity(test_data):
         model = PopulationGroupDayTrips(
             population=setup.population, modes=[car], activities=setup.activities,
             surveys=setup.surveys, parameters=setup.parameters,
-            outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+
         )
         return [
             (context.run.run_context.inputs_hash, context.run.iterations.run_inputs_hash)
@@ -549,8 +551,9 @@ def test_configured_output_matches_joint_scenario_results(test_data, tmp_path, m
         population=setup.population, modes=setup.modes, activities=setup.activities,
         surveys=setup.surveys, parameters=setup.parameters,
         scenarios=[Scenario(name="default"), Scenario(name="project")],
-        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+
     )
+    model_batch = batch_for_model(model, {"trips": day_trip_outputs.trip_count(by_variable="mode")})
     assert model._run_for_scenario("weekday") is not reference_run
     metric_init = Metric.__init__
 
@@ -560,7 +563,7 @@ def test_configured_output_matches_joint_scenario_results(test_data, tmp_path, m
         metric.hash_path = metric.cache_path.with_suffix(".inputs-hash")
 
     monkeypatch.setattr(Metric, "__init__", isolated_metric)
-    actual = model.get()["trips"].select("scenario", "mode", "trip_count").sort(["scenario", "mode"])
+    actual = model_batch.compute()["trips"].select("scenario", "mode", "trip_count").sort(["scenario", "mode"])
     assert_frame_equal(actual, reference.select(actual.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
@@ -571,16 +574,17 @@ def test_configured_outputs_run_scenarios_and_sensitivity_together(test_data):
         population=setup.population, modes=setup.modes, activities=setup.activities,
         surveys=setup.surveys, parameters=setup.parameters,
         scenarios=[Scenario(name="default"), Scenario(name="project")],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "trips": day_trip_outputs.trip_count(by_variable="mode"),
             "trips_by_seed": day_trip_outputs.trip_count(by_variable="mode", per_replication=True),
             "steps": day_trip_outputs.plan_steps(columns=["scenario", "sensitivity_case"]),
             "plot": day_trip_outputs.trip_count(
                 by_variable="mode", output="plot", show_sensitivity=True,
             ),
-        },
-    )
-    values = model.get()
+        })
+    values = model_batch.compute()
     assert values["trips"].select("scenario", "sensitivity_case").unique().height == 4
     assert values["trips_by_seed"].select("scenario", "sensitivity_case", "replication").unique().height == 8
     means = values["trips_by_seed"].group_by("scenario", "sensitivity_case", "mode").agg(
@@ -1927,7 +1931,7 @@ def test_other_member_checkpoint_identity_tracks_sensitivity_variation(test_data
             population=setup.population, modes=setup.modes, activities=setup.activities,
             surveys=setup.surveys, parameters=setup.parameters,
             scenarios=[Scenario(name="default"), Scenario(name="project")],
-            outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+
         )
         run = _test_run(model, scenario="project")
         variant = next(item for item in model.expanded_scenarios
@@ -1955,19 +1959,21 @@ def test_display_changes_reuse_simulation_cache_and_render_new_labels(test_data,
             population=setup.population, modes=[car], activities=setup.activities,
             surveys=setup.surveys, parameters=setup.parameters,
             scenarios=[Scenario(name="default", title=title)],
-            outputs={"plot": day_trip_outputs.trip_count(
-                by_variable="mode", output="plot", show_sensitivity=True,
-            )},
+
         )
 
     first = model("Original scenario", "Original cost", "Original change")
-    first.get()
+    mobility.batch(plot=mobility.outputs.trip_count(
+        first, by_variable="mode", output="plot", show_sensitivity=True,
+    )).compute()
     second = model("Updated scenario", "Updated cost", "Updated change")
     monkeypatch.setattr(
         PooledRunAsset, "_advance_pooled_run_step",
         lambda *args, **kwargs: pytest.fail("Display changes must reuse the simulation cache"),
     )
-    figure = second.get()["plot"]
+    figure = mobility.batch(plot=mobility.outputs.trip_count(
+        second, by_variable="mode", output="plot", show_sensitivity=True,
+    )).compute()["plot"]
     names = [trace.name for trace in figure.data]
     assert any("Updated scenario" in name for name in names)
     assert any("Updated cost" in name and "Updated change" in name for name in names)
@@ -1981,7 +1987,7 @@ def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
             population=setup.population, modes=setup.modes, activities=setup.activities,
             surveys=setup.surveys, parameters=setup.parameters,
             scenarios=[Scenario(name=name) for name in names],
-            outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+
         )
         ids = sorted((item.scenario_id, item.name, item.sensitivity_case_id)
                      for item in model.expanded_scenarios)
@@ -2214,11 +2220,11 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
         return result
 
     def existing():
-        setup.outputs = {
-            "trips": day_trip_outputs.trip_count(steps=1, by_variable="mode", scenarios="project"),
-            "time": day_trip_outputs.travel_time(steps=2, by_variable="mode", scenarios="project"),
+        requests = {
+            "trips": setup._planner._metric_builder.trip_count(steps=1, by_variable="mode", scenarios="project"),
+            "time": setup._planner._metric_builder.travel_time(steps=2, by_variable="mode", scenarios="project"),
         }
-        values = setup.get()
+        values = setup._planner._execute_requests(requests, publish=False)
         values["costs"] = TransportCosts(setup.modes).for_iteration(1, scenario=project).get()
         return values
 

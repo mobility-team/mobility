@@ -8,8 +8,8 @@ REQUIRED_SNIPPETS = [
     "mobility.EMPMobilitySurvey()",
     "mobility.Population(",
     "mobility.PopulationGroupDayTrips(",
-    'population_trips.get()',
-    'outputs.plan_steps()',
+    'mobility.batch(',
+    'outputs.plan_steps(population_trips)',
     "outputs.trip_count(",
     'by_variable="mode"',
 ]

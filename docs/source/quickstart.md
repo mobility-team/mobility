@@ -32,7 +32,6 @@ This example deliberately stays small:
 ```python
 import dotenv
 import mobility
-from mobility.group_day_trips import outputs
 
 dotenv.load_dotenv()
 
@@ -61,13 +60,6 @@ population_trips = mobility.PopulationGroupDayTrips(
         mobility.OtherActivity(population=population),
     ],
     surveys=[survey],
-    outputs={
-        "trip_count_by_mode": outputs.trip_count(by_variable="mode"),
-        "plan_steps": outputs.plan_steps(),
-        "od_flow_plot": outputs.trip_count(
-            by_zone=["origin_zone", "destination_zone"], output="plot",
-        ),
-    },
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(n_steps=1),
         mode_sequences=mobility.GroupDayTripsModeSequenceParameters(
@@ -77,7 +69,13 @@ population_trips = mobility.PopulationGroupDayTrips(
 )
 
 # Calculate all requested outputs together.
-results = population_trips.get()
+results = mobility.batch(
+    trip_count_by_mode=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+    plan_steps=mobility.outputs.plan_steps(population_trips),
+    od_flow_plot=mobility.outputs.trip_count(
+        population_trips, by_zone=["origin_zone", "destination_zone"], output="plot",
+    ),
+).compute()
 trip_count_by_mode = results["trip_count_by_mode"]
 weekday_plan_steps = results["plan_steps"]
 od_flow_plot = results["od_flow_plot"]
@@ -138,23 +136,21 @@ The activities describe the reasons why people make trips.
 ### Request Outputs
 
 ```python
-requested_outputs = {
-    "trip_count_by_mode": outputs.trip_count(by_variable="mode"),
-    "plan_steps": outputs.plan_steps(),
-    "od_flow_plot": outputs.trip_count(
-        by_zone=["origin_zone", "destination_zone"], output="plot",
+batch = mobility.batch(
+    trip_count_by_mode=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+    plan_steps=mobility.outputs.plan_steps(population_trips),
+    od_flow_plot=mobility.outputs.trip_count(
+        population_trips, by_zone=["origin_zone", "destination_zone"], output="plot",
     ),
-}
+)
 ```
 
-Pass this dictionary to `PopulationGroupDayTrips` along with the population,
-modes, activities, survey and run parameters. The object declares the work;
-creating it does not run the simulation.
+Create the model first, then declare outputs in a batch. Neither step runs the simulation.
 
 ### Read Outputs
 
 ```python
-results = population_trips.get()
+results = batch.compute()
 weekday_plan_steps = results["plan_steps"]
 trip_count_by_mode = results["trip_count_by_mode"]
 od_flow_plot = results["od_flow_plot"]

@@ -25,7 +25,7 @@ If you want to understand the model assumptions, read model steps, data sources,
 
 If you want to contribute, read the developer guide after you can run the quickstart locally.
 
-After the first path, you should have a working Mobility environment, a small weekday run around Limoges, and a dictionary of indicators returned by `population_trips.get()`.
+After the first path, you should have a working Mobility environment, a small weekday run around Limoges, and a dictionary of indicators returned by `batch.compute()`.
 
 ```{toctree}
 :caption: Start

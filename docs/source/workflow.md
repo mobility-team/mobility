@@ -126,15 +126,12 @@ Start with the default reference scenario. Add project scenarios once you have a
 ## 7. Create The Group-Day-Trip Model
 
 ```python
-from mobility.group_day_trips import outputs
-
 population_trips = mobility.PopulationGroupDayTrips(
     population=population,
     modes=[walk, bicycle, car],
     activities=activities,
     surveys=[survey],
     scenarios=scenarios,
-    outputs={"trips": outputs.trip_count(by_variable="mode")},
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(n_steps=5),
     ),
@@ -146,7 +143,9 @@ This object is the main entry point for daily mobility modelling.
 ## 8. Run The Model
 
 ```python
-results = population_trips.get()
+results = mobility.batch(
+    trips=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+).compute()
 ```
 
 For a first technical check, one iteration is enough. For a project result, use more iterations and check convergence diagnostics and indicator stability before interpreting scenario effects.

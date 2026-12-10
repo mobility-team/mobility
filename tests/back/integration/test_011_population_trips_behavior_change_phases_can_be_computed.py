@@ -1,5 +1,6 @@
 
-from mobility.group_day_trips.outputs import parameters as _test_output_declaration
+from batch_test_support import output_templates
+_test_output_declaration = output_templates.parameters
 import polars as pl
 import pytest
 
@@ -41,7 +42,7 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
     walk_mode = mobility.WalkMode(transport_zones)
 
     pop_trips = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=pop,
         modes=[car_mode, walk_mode],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],

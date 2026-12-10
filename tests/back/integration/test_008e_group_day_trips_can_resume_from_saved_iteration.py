@@ -1,5 +1,6 @@
 
-from mobility.group_day_trips.outputs import parameters as _test_output_declaration
+from batch_test_support import output_templates
+_test_output_declaration = output_templates.parameters
 import pytest
 
 import mobility
@@ -52,7 +53,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
     )
 
     return PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=pop,
         modes=[car_mode, walk_mode, bicycle_mode, public_transport_mode],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],

@@ -50,7 +50,11 @@ class MetricOutput(Output):
     def bind(self):
         scenario = self._validate_model()
         options = dict(self.options)
-        options["scenarios"] = options.pop("scenario")
+        selected = options.pop("scenario")
+        if selected is not None:
+            if "scenarios" in options:
+                raise ValueError("Use either scenario or scenarios, not both.")
+            options["scenarios"] = selected
         request = getattr(self.model._planner._metric_builder, self.kind)(**options)
         return self.model._planner, request, ()
 
@@ -91,8 +95,6 @@ class ConfiguredOutput(Output):
         options.pop("scenario")
         if self.kind in _TABLE_OUTPUTS:
             return TableOutput(self.kind, self.model, self.options).bind()
-        if self.kind == "transition_waterfall" and not self.model.parameters.outputs.cache_step_events:
-            raise ValueError("Transition waterfalls require parameters.outputs.cache_step_events=True.")
         name = "travel_cost_comparison" if self.kind == "travel_costs" else self.kind
         builder = getattr(self.model._planner._metric_builder, name)
         if scenario is not None:

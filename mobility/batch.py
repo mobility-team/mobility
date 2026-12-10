@@ -108,6 +108,9 @@ def build_execution_plan(roots):
         labels.setdefault(str(id(node)), f"dependency_{index + 1}")
     for planner, requests in simulation_requests.items():
         description = planner._explain_requests(requests)
+        for info in description["outputs"].values():
+            if "shared_with" in info:
+                info["shared_with"] = [labels.get(name, name) for name in info["shared_with"]]
         description["outputs"] = {labels[name]: info for name, info in description["outputs"].items()}
         for lane in description["lanes"]:
             lane["step_outputs"] = {
@@ -150,7 +153,9 @@ def build_execution_plan(roots):
                 if coordinator is not None and not any(coordinator is item for item in coordinators):
                     coordinators.append(coordinator)
         for coordinator in coordinators:
-            if not hasattr(coordinator, "_advance_pooled_run_step"):
+            if (not hasattr(coordinator, "_advance_pooled_run_step") or
+                    not all(hasattr(run, "initial_iteration_state") and hasattr(run, "iteration_state_assets")
+                            for run in coordinator.runs.values())):
                 continue
             members = runner._requests_for_coordinator(simulation_inputs, coordinator)
             pool_plan = runner.plan_pooled_run(coordinator, members)
@@ -437,7 +442,7 @@ def _conservative_preview(outputs, reason):
 class Batch:
     """Named outputs to inspect and compute together."""
 
-    def __init__(self, **outputs):
+    def __init__(self, /, **outputs):
         if not outputs:
             raise ValueError("A batch needs at least one output.")
         if any(not name for name in outputs):
@@ -508,6 +513,18 @@ class Batch:
                     "simulation_steps": 0,
                 })
             outputs[name] = detail
+        for description in plan.descriptions.values():
+            for name, metadata in description["outputs"].items():
+                if name in outputs:
+                    outputs[name].update(metadata)
+        for name, node in plan.roots.items():
+            if node.kind == "parameters":
+                outputs[name].update({"type": "parameters", "cache": "not cached",
+                                      "storage": "in memory", "recursive": node.options["recursive"]})
+            elif node.kind == "transition_waterfall":
+                outputs[name]["event_capture"] = {
+                    "required": True, "enabled": node.model.parameters.outputs.cache_step_events,
+                }
         pooled_runs = []
         for pool in plan.pooled_runs:
             runs = list(pool.coordinator.runs.values())
@@ -527,9 +544,37 @@ class Batch:
                 "diagnostics": pool.requirements.record_diagnostics,
                 "traffic_steps": sorted(pool.requirements.traffic_steps),
             })
+        descriptions = list(plan.descriptions.values())
+        lanes = [lane for description in descriptions for lane in description["lanes"]]
+        if any("Required" in description["simulation"] for description in descriptions):
+            simulation = "Required; valid checkpoints may supply saved steps."
+        else:
+            simulation = "No simulation is required for these outputs."
+        metadata = {}
+        planners = {node.model._planner for node in plan.nodes
+                    if node.model is not None and hasattr(node.model, "_planner")}
+        if len(planners) == 1:
+            planner = next(iter(planners))
+            metadata = {
+                "sensitivity_cases": [
+                    {"id": "base", "parameter": None, "variation": None} if case is None else {
+                        "id": case.case_id, "parameter": case.parameter_name,
+                        "label": case.parameter_label, "variation": case.variation_value,
+                        "variation_type": case.variation_type, "variation_label": case.variation_label,
+                    } for case in planner.sensitivity_cases
+                ],
+                "replication_seeds": [
+                    {"replication": replication, "seed": planner.parameters.run.seed_for_replication(replication)}
+                    for replication in planner.replications
+                ],
+                "run_count": len(planner.expanded_scenarios) * len(planner.replications),
+            }
         return {
+            **metadata,
             "outputs": outputs,
-            "simulation_plans": list(plan.descriptions.values()),
+            "lanes": lanes,
+            "simulation": simulation,
+            "simulation_plans": descriptions,
             "pooled_runs": pooled_runs,
             "asset_count": len(plan.graph),
             "shared_work": [
@@ -546,7 +591,12 @@ class Batch:
         }
 
     def compute(self):
-        return execute_plan(build_execution_plan(self.outputs))
+        plan = build_execution_plan(self.outputs)
+        for node in plan.nodes:
+            if (node.kind == "transition_waterfall" and
+                    not node.model.parameters.outputs.cache_step_events):
+                raise ValueError("Transition waterfalls require parameters.outputs.cache_step_events=True.")
+        return execute_plan(plan)
 
 
 def batch(**outputs):

@@ -1,3 +1,4 @@
+from batch_test_support import batch_for_model
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +37,7 @@ from mobility.trips.group_day_trips.results.plots import (
     plot_metric_by_zone,
     plot_metric_grid_by_zone,
 )
-from mobility.group_day_trips import outputs as day_trip_outputs
+from batch_test_support import output_templates as day_trip_outputs
 
 
 @pytest.fixture
@@ -787,27 +788,28 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
         population=object(), modes=[], activities=[], surveys=[],
         parameters=parameters,
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "counts": day_trip_outputs.trip_count(by_variable="mode"),
             "self": day_trip_outputs.trip_count(by_variable="mode"),
             "steps": day_trip_outputs.plan_steps(),
             "plot": day_trip_outputs.trip_count(by_variable="mode", output="plot"),
             "parameters": day_trip_outputs.parameters(),
-        },
-    )
+        })
     assert not hasattr(model, "get_all")
     assert not hasattr(model, "metrics")
     assert not hasattr(model, "tables")
-    plan = model.explain()
+    plan = model_batch.explain()
     assert plan["outputs"]["plot"]["type"] == "plot"
     assert "self" in plan["outputs"]
     assert plan["run_count"] == 2
     assert lane_calls == [[("default", "base"), ("test", "base")]]
     model.modes.append(InMemoryAsset({"name": "changed"}))
     with pytest.raises(ValueError, match="simulation scope has changed"):
-        model.get()
+        model_batch.compute()
     model.modes.pop()
-    values = model.get()
+    values = model_batch.compute()
     assert set(values["counts"]["scenario"]) == {"default", "test"}
     assert_frame_equal(values["self"], values["counts"])
     assert values["steps"].collect().height == 4
@@ -821,7 +823,7 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     assert model.parameters is parameters
     parameters.run.n_steps += 1
     with pytest.raises(ValueError, match="simulation scope has changed"):
-        model.explain()
+        model_batch.explain()
 
 
 def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path, monkeypatch):
@@ -850,12 +852,13 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
     model = PopulationGroupDayTrips(
         population=object(), modes=[mode], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
+
     )
-    plan = model.explain()
+    model_batch = batch_for_model(model, {"trips": day_trip_outputs.trip_count(by_variable="mode")})
+    plan = model_batch.explain()
     assert plan["run_count"] == 6
     assert plan["sensitivity_cases"][1]["label"] == "Car · cost constant"
-    values = model.get()["trips"]
+    values = model_batch.compute()["trips"]
     assert lane_calls == [[
         (name, case)
         for case in ["base", "car.generalized_cost.cost_constant_1", "car.generalized_cost.cost_constant_2"]
@@ -2522,7 +2525,9 @@ def test_demand_group_metric_keeps_groups_and_paired_replications(tmp_path, monk
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "values": day_trip_outputs.demand_group_metric(metric="travel_distance"),
             "delta": day_trip_outputs.demand_group_metric(metric="travel_distance", reference=("scenario", "default")),
             "pairs": day_trip_outputs.demand_group_metric(metric="travel_distance", reference=("scenario", "default"),
@@ -2530,9 +2535,8 @@ def test_demand_group_metric_keeps_groups_and_paired_replications(tmp_path, monk
             "cost": day_trip_outputs.demand_group_metric(metric="cost", steps=1),
             "emissions": day_trip_outputs.demand_group_metric(metric="ghg_emissions", steps=1),
             "raw": day_trip_outputs.demand_group_metric(metric="travel_distance", per_replication=True),
-        },
-    )
-    values = model.get()
+        })
+    values = model_batch.compute()
     groups = values["values"].filter(pl.col("scenario") == "default").sort("home_zone_id")
     assert groups.select("home_zone_id", "csp", "n_cars").rows() == [("z1", "worker", "1"), ("z2", "retired", "0")]
     assert groups["travel_distance_per_person"].to_list() == pytest.approx([15.0, 6.0])
@@ -2570,9 +2574,10 @@ def test_demand_group_comparison_counts_pairs_missing_a_group_on_both_sides(tmp_
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
-        outputs={"delta": day_trip_outputs.demand_group_metric(reference=("scenario", "default"))},
+
     )
-    group = model.get()["delta"].filter(pl.col("home_zone_id") == "z2")
+    model_batch = batch_for_model(model, {"delta": day_trip_outputs.demand_group_metric(reference=("scenario", "default"))})
+    group = model_batch.compute()["delta"].filter(pl.col("home_zone_id") == "z2")
     assert group["gap"].to_list() == pytest.approx([1.5])
     assert group["gap_std"].to_list() == pytest.approx([3 / 2**0.5])
     assert group["n_pairs"].to_list() == [2]
@@ -2591,15 +2596,16 @@ def test_configured_immobility_history_and_plot_share_calculation(tmp_path, monk
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[_FakeSurvey()],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "history": day_trip_outputs.immobility(reference="external", steps="all"),
             "table": day_trip_outputs.immobility(reference="external", steps=1),
             "plot": day_trip_outputs.immobility(reference="external", steps=1, output="plot"),
-        },
-    )
-    plan = model.explain()
+        })
+    plan = model_batch.explain()
     assert "plot" in plan["outputs"]["table"]["shared_with"]
-    values = model.get()
+    values = model_batch.compute()
     assert set(values["history"]["step"]) == {1, 2}
     assert values["history"]["p_immobility_reference"].null_count() == 0
     assert any(trace.name == "Reference" for trace in values["plot"].data)
@@ -2695,16 +2701,17 @@ def test_activity_diagnostics_filter_inner_residents_for_model_and_survey(tmp_pa
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "duration": day_trip_outputs.activity_duration_distribution(
                 reference="external", inner_zone_residents_only=True, bin_width_minutes=60),
             "time": day_trip_outputs.activity_time_series(
                 reference="external", inner_zone_residents_only=True, interval_minutes=60),
             "early": day_trip_outputs.activity_duration_distribution(
                 reference="external", steps=1, inner_zone_residents_only=True, bin_width_minutes=60),
-        },
-    )
-    values = model.get()
+        })
+    values = model_batch.compute()
     assert values["duration"].group_by("source").agg(pl.col("weighted_visits").sum()).sort("source")["weighted_visits"].to_list() == [2.0, 2.0]
     assert values["early"].group_by("source").agg(pl.col("weighted_visits").sum()).sort("source")["weighted_visits"].to_list() == [2.0, 2.0]
     totals = values["time"].group_by("source", "time_bin_start").agg(pl.col("n_persons").sum())
@@ -2767,18 +2774,19 @@ def test_activity_plot_exports_are_explicit_and_share_calculations(tmp_path, mon
     duration_path = tmp_path / "duration.svg"
     time_path = tmp_path / "activity.svg"
     model = PopulationGroupDayTrips(
-        population=object(), modes=[], activities=[], surveys=[], outputs={
+        population=object(), modes=[], activities=[], surveys=[],
+    )
+    model_batch = batch_for_model(model, {
             "duration": day_trip_outputs.activity_duration_distribution(),
             "duration_svg": day_trip_outputs.activity_duration_distribution(output="plot", destination=duration_path),
             "time": day_trip_outputs.activity_time_series(),
             "time_svg": day_trip_outputs.activity_time_series(output="plot", destination=time_path),
-        },
-    )
-    explanation = model.explain()
+        })
+    explanation = model_batch.explain()
     assert "duration_svg" in explanation["outputs"]["duration"]["shared_with"]
     assert "time_svg" in explanation["outputs"]["time"]["shared_with"]
     assert not duration_path.exists() and not time_path.exists()
-    outputs = model.get()
+    outputs = model_batch.compute()
     assert outputs["duration_svg"] == duration_path
     assert outputs["time_svg"] == time_path
     assert duration_path.read_text(encoding="utf-8").lstrip().startswith("<svg")
@@ -2804,19 +2812,20 @@ def test_configured_demand_group_and_opportunity_views_share_work(tmp_path, monk
     zone_calls = _record_metric_plot(monkeypatch, "plot_metric_by_zone")
     grid_calls = _record_metric_plot(monkeypatch, "plot_metric_grid_by_zone")
     model = PopulationGroupDayTrips(
-        population=object(), modes=[], activities=[], surveys=[], outputs={
+        population=object(), modes=[], activities=[], surveys=[],
+    )
+    model_batch = batch_for_model(model, {
             "demand": day_trip_outputs.trip_count_by_demand_group(steps=1),
             "demand_plot": day_trip_outputs.trip_count_by_demand_group(steps=1, output="plot"),
             "occupation": day_trip_outputs.opportunity_occupation(steps=1),
             "occupation_plot": day_trip_outputs.opportunity_occupation(steps=1, output="plot"),
             "all_residents": day_trip_outputs.opportunity_occupation(steps=1, inner_zone_residents_only=False),
-        },
-    )
-    plan = model.explain()
+        })
+    plan = model_batch.explain()
     assert "demand_plot" in plan["outputs"]["demand"]["shared_with"]
     assert "occupation_plot" in plan["outputs"]["occupation"]["shared_with"]
     assert {"demand_groups", "plan_steps", "opportunities"} <= set(plan["outputs"]["occupation"]["inputs"])
-    values = model.get()
+    values = model_batch.compute()
     assert values["demand"].sort("home_zone_id")["n_trips_per_person"].to_list() == [1.0, 1.0]
     assert values["occupation"].sort("activity")["opportunity_occupation"].to_list() == pytest.approx([0.0, 0.85])
     assert values["all_residents"].sort("activity")["opportunity_occupation"].to_list() == pytest.approx([0.075, 0.85])
@@ -3235,17 +3244,18 @@ def test_configured_od_flows_filter_modes_and_share_the_map_calculation(tmp_path
     label_data = gpd.GeoDataFrame({"local_admin_unit_name": ["City"], "prominence": [1]},
                                  geometry=gpd.points_from_xy([2.0], [48.0]), crs="EPSG:4326")
     model = PopulationGroupDayTrips(
-        population=object(), modes=[], activities=[], surveys=[], outputs={
+        population=object(), modes=[], activities=[], surveys=[],
+    )
+    model_batch = batch_for_model(model, {
             "flows": day_trip_outputs.od_flows(**common),
             "plot": day_trip_outputs.od_flows(**common, output="plot", color="red", opacity=0.4,
                                                label_data=label_data, label_sizes=(12, 8, 5), label_color="green"),
             "export": day_trip_outputs.od_flows(**common, output="plot", destination=tmp_path / "flows.svg"),
             "mode_counts": day_trip_outputs.od_flows(mode="count", steps=1),
-        },
-    )
-    assert "plot" in model.explain()["outputs"]["flows"]["shared_with"]
+        })
+    assert "plot" in model_batch.explain()["outputs"]["flows"]["shared_with"]
     assert not (tmp_path / "flows.svg").exists()
-    result = model.get()
+    result = model_batch.compute()
     assert result["flows"].select("origin_zone_id", "destination_zone_id", "trip_count").rows() == [("z1", "z3", 4.0)]
     assert dict(result["mode_counts"].select("mode", "count").rows()) == {
         "walk/public_transport/walk": 2.0, "bicycle/public_transport/walk": 1.0,
@@ -3434,8 +3444,7 @@ def test_results_do_not_expose_parallel_analysis_namespaces(tmp_path, monkeypatc
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
-    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
-                                    outputs={"steps": day_trip_outputs.step_metrics()})
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
     assert all(not hasattr(model, name) for name in ("plots", "diagnostics", "results"))
     assert all(not hasattr(Run, name) for name in ("results", "diagnostics", "transitions"))
 
@@ -3565,11 +3574,12 @@ def test_configured_waterfall_views_share_calculation_and_require_event_capture(
         "plot": day_trip_outputs.transition_waterfall(quantity="utility", view="plot"),
     }
     model = PopulationGroupDayTrips(
-        population=object(), modes=[], activities=[], surveys=[], outputs=declarations,
+        population=object(), modes=[], activities=[], surveys=[],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_steps=1),
                                            outputs=GroupDayTripsOutputParameters(cache_step_events=True)),
     )
-    plan = model.explain()
+    model_batch = batch_for_model(model, declarations)
+    plan = model_batch.explain()
     assert plan["outputs"]["summary"]["event_capture"] == {"required": True, "enabled": True}
     assert plan["outputs"]["summary"]["type"] == "table"
     assert plan["outputs"]["summary"]["query"]["history_semantics_version"] == 2
@@ -3577,7 +3587,7 @@ def test_configured_waterfall_views_share_calculation_and_require_event_capture(
     assert set(plan["outputs"]["summary"]["shared_with"]) == {"detail", "plot"}
     assert set(plan["outputs"]["summary"]["inputs"]) == {"transitions", "demand_groups"}
     assert actual_tables == []
-    values = model.get()
+    values = model_batch.compute()
     assert values["summary"]["utility_per_person"].to_list() == [1.5, 2.0]
     assert values["detail"]["step"].to_list() == [0, 1]
     assert values["detail"]["delta_utility_per_person"].to_list() == [1.5, 0.5]
@@ -3586,11 +3596,12 @@ def test_configured_waterfall_views_share_calculation_and_require_event_capture(
     assert set(actual_tables) == set(plan["outputs"]["summary"]["inputs"])
 
     disabled = PopulationGroupDayTrips(
-        population=object(), modes=[], activities=[], surveys=[], outputs=declarations,
+        population=object(), modes=[], activities=[], surveys=[],
     )
-    assert disabled.explain()["outputs"]["summary"]["event_capture"]["enabled"] is False
+    disabled_batch = batch_for_model(disabled, declarations)
+    assert disabled_batch.explain()["outputs"]["summary"]["event_capture"]["enabled"] is False
     with pytest.raises(ValueError, match="cache_step_events=True"):
-        disabled.get()
+        disabled_batch.compute()
 
 
 def test_waterfall_rejects_missing_intermediate_event_history(tmp_path, monkeypatch):
@@ -3612,10 +3623,11 @@ def test_waterfall_rejects_missing_intermediate_event_history(tmp_path, monkeypa
         population=object(), modes=[], activities=[], surveys=[],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_steps=3),
                                            outputs=GroupDayTripsOutputParameters(cache_step_events=True)),
-        outputs={"waterfall": day_trip_outputs.transition_waterfall(steps=[3])},
+
     )
+    model_batch = batch_for_model(model, {"waterfall": day_trip_outputs.transition_waterfall(steps=[3])})
     with pytest.raises(ValueError, match=r"steps \[2\].*regenerate"):
-        model.get()
+        model_batch.compute()
 
 
 def test_waterfall_late_step_keeps_initial_utility_baseline(tmp_path, monkeypatch):
@@ -3657,13 +3669,14 @@ def test_waterfall_late_step_keeps_initial_utility_baseline(tmp_path, monkeypatc
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         parameters=GroupDayTripsParameters(outputs=GroupDayTripsOutputParameters(cache_step_events=True)),
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "summary": day_trip_outputs.transition_waterfall(quantity="utility", steps=[2]),
             "plot": day_trip_outputs.transition_waterfall(quantity="utility", steps=[2], view="plot"),
             "distance": day_trip_outputs.transition_waterfall(quantity="distance", steps="all"),
-        },
-    )
-    values = model.get()
+        })
+    values = model_batch.compute()
     summary = values["summary"]
     assert summary["step"].to_list() == [0, 2]
     assert summary["utility_total"].to_list() == [3.0, 7.0]
@@ -3693,16 +3706,17 @@ def test_combined_travel_indicators_with_missing_modes(tmp_path, monkeypatch, pl
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"grouped": day_trip_outputs.travel_indicators(by_variable="mode"),
+
+    )
+    model_batch = batch_for_model(model, {"grouped": day_trip_outputs.travel_indicators(by_variable="mode"),
                  "country": day_trip_outputs.travel_indicators(),
                  "bins": day_trip_outputs.travel_indicators(by_variable="time_bin"),
                  "activity_time": day_trip_outputs.activity_time_series(reference="external", interval_minutes=60),
                  "plot": day_trip_outputs.travel_indicators(by_variable="mode", output="plot"),
                  "export": day_trip_outputs.travel_indicators(by_variable="mode", output="plot",
-                                                             destination=tmp_path / "indicators.svg")},
-    )
-    assert "plot" in model.explain()["outputs"]["grouped"]["shared_with"]
-    output = model.get()
+                                                             destination=tmp_path / "indicators.svg")})
+    assert "plot" in model_batch.explain()["outputs"]["grouped"]["shared_with"]
+    output = model_batch.compute()
     grouped = output["grouped"].select(["variable", "mode", "value", "value_ref", "delta", "delta_relative"])
     country = output["country"].select(["country", "variable", "value", "value_ref", "delta", "delta_relative"])
     grouped = grouped.sort(["variable", "mode"])
@@ -3748,9 +3762,10 @@ def test_combined_indicators_include_replications_missing_a_mode(tmp_path, monke
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
-        outputs={"indicators": day_trip_outputs.travel_indicators(by_variable="mode")},
+
     )
-    walk = model.get()["indicators"].filter((pl.col("mode") == "walk") & (pl.col("variable") == "n_trips"))
+    model_batch = batch_for_model(model, {"indicators": day_trip_outputs.travel_indicators(by_variable="mode")})
+    walk = model_batch.compute()["indicators"].filter((pl.col("mode") == "walk") & (pl.col("variable") == "n_trips"))
     assert walk["value"].to_list() == pytest.approx([1 / 6])
     assert walk["value_ref"].to_list() == pytest.approx([1 / 3])
     assert walk["n_replications"].to_list() == [2]
@@ -3761,10 +3776,10 @@ def test_diagnostic_rejects_invalid_epsilon_during_planning(monkeypatch, epsilon
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
-    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
-                                   outputs={"loss": day_trip_outputs.calibration_loss(epsilon=epsilon)})
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    model_batch = batch_for_model(model, {"loss": day_trip_outputs.calibration_loss(epsilon=epsilon)})
     with pytest.raises(ValueError, match="positive finite"):
-        model.explain()
+        model_batch.explain()
 
 
 @pytest.mark.parametrize("groups", [["country"], ["mode", "mode"], "mode"])
@@ -3774,10 +3789,11 @@ def test_diagnostic_rejects_invalid_group_columns_during_planning(monkeypatch, g
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"loss": day_trip_outputs.calibration_loss(view="comparison", group_columns=groups)},
+
     )
+    model_batch = batch_for_model(model, {"loss": day_trip_outputs.calibration_loss(view="comparison", group_columns=groups)})
     with pytest.raises((TypeError, ValueError), match="group_columns"):
-        model.explain()
+        model_batch.explain()
 
 
 def test_configured_diagnostic_histories_return_recorded_values(tmp_path, monkeypatch):
@@ -3800,14 +3816,15 @@ def test_configured_diagnostic_histories_return_recorded_values(tmp_path, monkey
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "loss": day_trip_outputs.calibration_loss(view="history", steps="all"),
             "entropy": day_trip_outputs.trip_pattern_entropy(view="history", steps=[2]),
             "trips": day_trip_outputs.trip_count_distribution(view="history", steps="all"),
             "recorded_steps": day_trip_outputs.step_metrics(steps=[2]),
-        },
-    )
-    values = model.get()
+        })
+    values = model_batch.compute()
     assert values["loss"]["total_loss"].to_list() == [4.0, 7.0]
     assert values["loss"]["trip_count_loss"].to_list() == [3.0, 5.0]
     assert values["entropy"]["observed_entropy"].to_list() == [0.8]
@@ -3821,10 +3838,11 @@ def test_configured_diagnostic_histories_return_recorded_values(tmp_path, monkey
 
     invalid = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"history": day_trip_outputs.calibration_loss(view="history", epsilon=1e-5)},
+
     )
+    invalid_batch = batch_for_model(invalid, {"history": day_trip_outputs.calibration_loss(view="history", epsilon=1e-5)})
     with pytest.raises(ValueError, match="history does not accept epsilon"):
-        invalid.explain()
+        invalid_batch.explain()
 
 
 @pytest.mark.parametrize("different_observations", [False, True])
@@ -3889,7 +3907,9 @@ def test_configured_diagnostics_recompute_from_selected_plan_steps(tmp_path, mon
     }
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "loss": day_trip_outputs.calibration_loss(),
             "recorded_loss": day_trip_outputs.calibration_loss(view="history", steps=2),
             "loss_steps": day_trip_outputs.calibration_loss(view="total_loss", steps=[1, 2]),
@@ -3900,9 +3920,8 @@ def test_configured_diagnostics_recompute_from_selected_plan_steps(tmp_path, mon
             "entropy": day_trip_outputs.trip_pattern_entropy(),
             "trips": day_trip_outputs.trip_count_distribution(),
             **declarations,
-        },
-    )
-    values = model.get()
+        })
+    values = model_batch.compute()
     assert values["recorded_loss"]["total_loss"].to_list() == [7.0]
     assert values["recorded_loss"]["trip_count_loss"].to_list() == [5.0]
     assert values["loss"]["total_loss"][0] != 7.0
@@ -3950,25 +3969,27 @@ def test_configured_diagnostics_recompute_from_selected_plan_steps(tmp_path, mon
 
     expected_only = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"expected": day_trip_outputs.trip_pattern_entropy(view="expected_entropy")},
+
     )
-    assert expected_only.explain()["simulation"].startswith("No simulation is required")
-    assert expected_only.get()["expected"]["expected_entropy"].to_list() == pytest.approx(
+    expected_only_batch = batch_for_model(expected_only, {"expected": day_trip_outputs.trip_pattern_entropy(view="expected_entropy")})
+    assert expected_only_batch.explain()["simulation"].startswith("No simulation is required")
+    assert expected_only_batch.compute()["expected"]["expected_entropy"].to_list() == pytest.approx(
         values["entropy"]["expected_entropy"].to_list()
     )
     calibration_override = to_calibration_plan_steps(reference.lazy()).collect()
     changed = pl.concat([reference, reference.head(1).with_columns(pl.lit(0, dtype=pl.Int64).alias("activity_seq_id"))])
     overridden = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={
+
+    )
+    overridden_batch = batch_for_model(overridden, {
             "loss": day_trip_outputs.calibration_loss(view="observed_marginals", observed_plan_steps=calibration_override),
             "entropy": day_trip_outputs.trip_pattern_entropy(view="observed_entropy", observed_plan_steps=reference),
             "trips": day_trip_outputs.trip_count_distribution(view="observed_distribution", observed_plan_steps=reference),
             "changed": day_trip_outputs.trip_count_distribution(view="observed_distribution", observed_plan_steps=changed),
-        },
-    )
-    assert overridden.explain()["simulation"].startswith("No simulation is required")
-    custom = overridden.get()
+        })
+    assert overridden_batch.explain()["simulation"].startswith("No simulation is required")
+    custom = overridden_batch.compute()
     assert custom["loss"]["value"].sum() == 3.0
     assert custom["entropy"]["observed_entropy"].to_list() == pytest.approx(values["entropy"]["expected_entropy"].to_list())
     assert custom["trips"].filter(pl.col("trip_count_bin") == "0")["probability"].to_list() == [0.0]
@@ -3976,16 +3997,18 @@ def test_configured_diagnostics_recompute_from_selected_plan_steps(tmp_path, mon
     custom_asset = _FakeLazyFrameAsset(base_folder=tmp_path, name="custom_plans", frame=changed)
     asset_model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"trips": day_trip_outputs.trip_count_distribution(
-            view="observed_distribution", observed_plan_steps=custom_asset)},
+
     )
-    assert asset_model.get()["trips"].filter(pl.col("trip_count_bin") == "0")["probability"][0] > 0.0
+    asset_model_batch = batch_for_model(asset_model, {"trips": day_trip_outputs.trip_count_distribution(
+            view="observed_distribution", observed_plan_steps=custom_asset)})
+    assert asset_model_batch.compute()["trips"].filter(pl.col("trip_count_bin") == "0")["probability"][0] > 0.0
     invalid = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"history": day_trip_outputs.calibration_loss(view="history", observed_plan_steps=calibration_override)},
+
     )
+    invalid_batch = batch_for_model(invalid, {"history": day_trip_outputs.calibration_loss(view="history", observed_plan_steps=calibration_override)})
     with pytest.raises(ValueError, match="history does not accept"):
-        invalid.explain()
+        invalid_batch.explain()
 
 
 def test_direct_run_table_requests_use_explicit_contexts(tmp_path):
@@ -4047,17 +4070,18 @@ def test_routing_outputs_are_graph_only_and_distinguish_route_inputs(tmp_path, m
     destination = tmp_path / "route.gpkg"
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "first": day_trip_outputs.routing(route(1)),
             "export": day_trip_outputs.routing(route(1), destination=destination),
             "second": day_trip_outputs.routing(route(3)),
-        },
-    )
-    plan = model.explain()
+        })
+    plan = model_batch.explain()
     assert plan["outputs"]["export"]["exports"] == [str(destination)]
     assert plan["simulation"].startswith("No simulation is required")
     assert not destination.exists()
-    values = model.get()
+    values = model_batch.compute()
     assert calculations == [1, 3]
     assert values["first"].geometry.iloc[0].x == 1
     assert values["second"].geometry.iloc[0].x == 3
@@ -4072,11 +4096,12 @@ def test_routing_outputs_are_graph_only_and_distinguish_route_inputs(tmp_path, m
     failed_destination = tmp_path / "failed.gpkg"
     failing = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"export": day_trip_outputs.routing(route(1), destination=failed_destination),
-                 "parameters": day_trip_outputs.parameters()},
+
     )
+    failing_batch = batch_for_model(failing, {"export": day_trip_outputs.routing(route(1), destination=failed_destination),
+                 "parameters": day_trip_outputs.parameters()})
     with pytest.raises(RuntimeError, match="parameter report failed"):
-        failing.get()
+        failing_batch.compute()
     assert not failed_destination.exists()
 
 
@@ -4113,14 +4138,15 @@ def test_network_outputs_share_graph_work_and_do_not_advance_runs(tmp_path, monk
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
-        outputs={"network": day_trip_outputs.public_transport_network(),
-                 "exports": day_trip_outputs.public_transport_network(destination=tmp_path / "transit-{replication}.gpkg")},
+
     )
-    plan = model.explain()
+    model_batch = batch_for_model(model, {"network": day_trip_outputs.public_transport_network(),
+                 "exports": day_trip_outputs.public_transport_network(destination=tmp_path / "transit-{replication}.gpkg")})
+    plan = model_batch.explain()
     assert plan["simulation"].startswith("No simulation is required")
     assert "exports" in plan["outputs"]["network"]["shared_with"]
     assert not (tmp_path / "transit-0.gpkg").exists()
-    values = model.get()
+    values = model_batch.compute()
     networks = values["network"]
     assert set(networks) == {("default", "base", "weekday", 0), ("default", "base", "weekday", 1)}
     assert networks[("default", "base", "weekday", 1)]["replication"].tolist() == [1]
@@ -4167,9 +4193,10 @@ def test_transit_network_uses_each_scenarios_resolved_graph(tmp_path, monkeypatc
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"network": day_trip_outputs.public_transport_network()},
+
     )
-    networks = model.get()["network"]
+    model_batch = batch_for_model(model, {"network": day_trip_outputs.public_transport_network()})
+    networks = model_batch.compute()["network"]
     assert networks[("default", "base", "weekday", 0)].geometry.iloc[0].x == 1
     assert networks[("test", "base", "weekday", 0)].geometry.iloc[0].x == 2
 
@@ -4235,11 +4262,12 @@ def test_car_traffic_output_preserves_selected_steps(tmp_path, monkeypatch):
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"traffic": day_trip_outputs.car_traffic(steps=[1, 2])},
+
     )
-    plan = model.explain()
+    model_batch = batch_for_model(model, {"traffic": day_trip_outputs.car_traffic(steps=[1, 2])})
+    plan = model_batch.explain()
     assert "costs" not in plan["outputs"]["traffic"]["inputs"]
-    traffic = model.get()["traffic"]
+    traffic = model_batch.compute()["traffic"]
     assert set(traffic) == {("default", "base", "weekday", 0, 1), ("default", "base", "weekday", 0, 2)}
     assert traffic[("default", "base", "weekday", 0, 2)]["step"].tolist() == [2]
     assert calculations == [1, 2]
@@ -4273,13 +4301,14 @@ def test_travel_cost_reference_output_shares_table_and_plot(tmp_path, monkeypatc
                   "travel_costs": [{"mode": "car", "time": 1.0, "distance": 8.0}]}]
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"table": day_trip_outputs.travel_costs(reference),
-                 "plot": day_trip_outputs.travel_costs(reference, output="plot")},
+
     )
-    plan = model.explain()
+    model_batch = batch_for_model(model, {"table": day_trip_outputs.travel_costs(reference),
+                 "plot": day_trip_outputs.travel_costs(reference, output="plot")})
+    plan = model_batch.explain()
     assert plan["outputs"]["plot"]["type"] == "plot"
     assert "plot" in plan["outputs"]["table"]["shared_with"]
-    values = model.get()
+    values = model_batch.compute()
     assert values["table"]["time_model"].to_list() == [2.0]
     assert values["table"]["scenario"].to_list() == ["default"]
     assert len(values["plot"].data) == 1
@@ -4315,11 +4344,12 @@ def test_travel_cost_output_matches_real_zone_mapping_and_exports_svg(tmp_path, 
     path = tmp_path / "costs.svg"
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"table": day_trip_outputs.travel_costs(reference),
-                 "plot": day_trip_outputs.travel_costs(reference, output="plot"),
-                 "export": day_trip_outputs.travel_costs(reference, output="plot", destination=path)},
+
     )
-    values = model.get()
+    model_batch = batch_for_model(model, {"table": day_trip_outputs.travel_costs(reference),
+                 "plot": day_trip_outputs.travel_costs(reference, output="plot"),
+                 "export": day_trip_outputs.travel_costs(reference, output="plot", destination=path)})
+    values = model_batch.compute()
     expected = TravelCostsEvaluation().compare(reference, run._iteration_costs[2], zones)
     actual = values["table"].drop(["scenario", "sensitivity_case", "day_type", "replication", "step"])
     assert_frame_equal(actual, expected)
@@ -4356,10 +4386,11 @@ def test_modal_share_animation_is_batched_and_exports_after_computation(tmp_path
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"animation": day_trip_outputs.modal_share_delta_animation(
-            reference=("scenario", "default"), modes=["car", "public_transport", "bicycle"], steps=[1, 2], destination=destination,
-        )},
+
     )
+    model_batch = batch_for_model(model, {"animation": day_trip_outputs.modal_share_delta_animation(
+            reference=("scenario", "default"), modes=["car", "public_transport", "bicycle"], steps=[1, 2], destination=destination,
+        )})
     all_zones = model._metric_builder.modal_share_delta_animation(
         reference=("scenario", "default"), modes=["car"], steps=[1, 2],
     )
@@ -4367,10 +4398,10 @@ def test_modal_share_animation_is_batched_and_exports_after_computation(tmp_path
         reference=("scenario", "default"), modes=["car"], steps=[1, 2], inner_zones_only=True,
     )
     assert all_zones.metric.inputs_hash != inner_zones.metric.inputs_hash
-    plan = model.explain()
+    plan = model_batch.explain()
     assert plan["outputs"]["animation"]["type"] == "artifact"
     assert not (tmp_path / "test-car.gif").exists()
-    result = model.get()["animation"]
+    result = model_batch.compute()["animation"]
     assert result[("test", "base", "weekday", "car")] == tmp_path / "test-car.gif"
     assert result[("test", "base", "weekday", "public_transport")] == tmp_path / "test-public_transport.gif"
     assert result[("test", "base", "weekday", "bicycle")] == tmp_path / "test-bicycle.gif"
@@ -4415,7 +4446,9 @@ def test_configured_zone_maps_share_metrics_and_keep_steps_and_scopes(tmp_path, 
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={
+
+    )
+    model_batch = batch_for_model(model, {
             "values": day_trip_outputs.trip_count(
                 by_zone="home_zone", by_variable="mode", normalize_by="metric_total", normalize_scope="zone",
                 reference=("scenario", "default"), steps="all"),
@@ -4428,10 +4461,9 @@ def test_configured_zone_maps_share_metrics_and_keep_steps_and_scopes(tmp_path, 
             "automatic": day_trip_outputs.zone_map(
                 metric="modal_share", mode="bicycle", reference=("scenario", "default"), steps=1,
                 inner_zones_only=True),
-        },
-    )
-    assert "absent_mode" in model.explain()["outputs"]["maps"]["shared_with"]
-    values = model.get()
+        })
+    assert "absent_mode" in model_batch.explain()["outputs"]["maps"]["shared_with"]
+    values = model_batch.compute()
     maps = values["maps"]
     assert set(maps) == {("test", "base", "weekday", 1), ("test", "base", "weekday", 2)}
     assert calls[0][1]["max_labels"] == 7
@@ -4474,10 +4506,11 @@ def test_distance_map_includes_unused_zones_and_uses_resident_population(tmp_pat
     monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"map": day_trip_outputs.zone_map(metric="travel_distance", steps=1,
-                   normalize_by="person_count", normalize_scope="zone", inner_zones_only=True, labels=False)},
+
     )
-    model.get()
+    model_batch = batch_for_model(model, {"map": day_trip_outputs.zone_map(metric="travel_distance", steps=1,
+                   normalize_by="person_count", normalize_scope="zone", inner_zones_only=True, labels=False)})
+    model_batch.compute()
     values, options = captured[0]
     assert values["transport_zone_id"].to_list() == ["z1", "z2", "z3"]
     assert values["travel_distance_per_person"].to_list() == pytest.approx([10.0, 8.0, 0.0])
@@ -4532,9 +4565,10 @@ def test_scenario_emissions_map_matches_weighted_absolute_and_relative_deltas(tm
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs=declarations,
+
     )
-    model.get()
+    model_batch = batch_for_model(model, declarations)
+    model_batch.compute()
     if relative_first:
         captured.reverse()
     assert captured[0]["ghg_emissions_per_person"].to_list() == pytest.approx([5.0, 0.0])
@@ -4585,10 +4619,11 @@ def test_scenario_car_share_map_includes_unused_zones(tmp_path, monkeypatch):
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"map": day_trip_outputs.zone_map(metric="modal_share", mode="car",
-                   reference=("scenario", "default"), steps=1)},
+
     )
-    model.get()
+    model_batch = batch_for_model(model, {"map": day_trip_outputs.zone_map(metric="modal_share", mode="car",
+                   reference=("scenario", "default"), steps=1)})
+    model_batch.compute()
     assert captured[0]["transport_zone_id"].to_list() == ["z1", "z2", "z3"]
     assert captured[0]["trip_count_share"].to_list() == pytest.approx([0.75, 0.0, 0.0])
     assert captured[0]["trip_count_share_reference"].to_list() == pytest.approx([0.5, 1.0, 0.0])
@@ -4637,10 +4672,11 @@ def test_scenario_zone_map_counts_pairs_when_zone_is_absent_on_both_sides(tmp_pa
         population=object(), modes=[], activities=[], surveys=[],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"map": day_trip_outputs.zone_map(metric="trip_count", reference=("scenario", "default"), steps=1),
-                 "table": day_trip_outputs.trip_count(by_zone="home_zone", reference=("scenario", "default"), steps=1)},
+
     )
-    result = model.get()
+    model_batch = batch_for_model(model, {"map": day_trip_outputs.zone_map(metric="trip_count", reference=("scenario", "default"), steps=1),
+                 "table": day_trip_outputs.trip_count(by_zone="home_zone", reference=("scenario", "default"), steps=1)})
+    result = model_batch.compute()
     row = captured[0].filter(pl.col("transport_zone_id") == "z2").row(0, named=True)
     assert row["gap"] == pytest.approx(0.5)
     assert row["gap_std"] == pytest.approx(2 ** -0.5)
@@ -4698,15 +4734,16 @@ def test_public_transport_zone_map_combines_route_modes_before_comparison(tmp_pa
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"map": day_trip_outputs.zone_map(metric="modal_share", mode="public_transport",
+
+    )
+    model_batch = batch_for_model(model, {"map": day_trip_outputs.zone_map(metric="modal_share", mode="public_transport",
                    reference=("scenario", "default"), steps=1),
                  "animation": day_trip_outputs.modal_share_delta_animation(
                      modes=["public_transport"], reference=("scenario", "default"), steps=1),
                  "count_animation": day_trip_outputs.modal_share_delta_animation(
                      modes=["public_transport"], reference=("scenario", "default"), steps=1,
-                     value_type="n_trips_delta")},
-    )
-    model.get()
+                     value_type="n_trips_delta")})
+    model_batch.compute()
     values, options = captured[0]
     row = values.filter(pl.col("transport_zone_id") == "z1").row(0, named=True)
     assert row["gap"] == pytest.approx((0.5 - 1 / 3) * 100)
@@ -4813,12 +4850,13 @@ def test_zone_map_masks_outliers_without_changing_metric_table(tmp_path, monkeyp
     monkeypatch.setattr(zone_map, "TransportZoneMaps", FakeMaps)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"table": day_trip_outputs.travel_distance(by_zone="home_zone", steps=1),
+
+    )
+    model_batch = batch_for_model(model, {"table": day_trip_outputs.travel_distance(by_zone="home_zone", steps=1),
                  "map": day_trip_outputs.zone_map(metric="travel_distance", steps=1, mask_outliers=True),
                  "clamped": day_trip_outputs.zone_map(metric="travel_distance", steps=1,
-                                                        clamp_outliers=True, outlier_quantile=0.75)},
-    )
-    values = model.get()
+                                                        clamp_outliers=True, outlier_quantile=0.75)})
+    values = model_batch.compute()
     assert values["table"].sort("home_zone_id")["travel_distance"].to_list() == [1.0, 2.0, 3.0, 4.0, 100.0]
     assert frames[0]["travel_distance"].to_list() == [1.0, 2.0, 3.0, 4.0, None]
     assert ranges[1] == pytest.approx((2.0, 4.0))
@@ -4855,10 +4893,11 @@ def test_mean_utility_is_weighted_from_saved_plans_per_replication(tmp_path, mon
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
-        outputs={"mean": day_trip_outputs.mean_utility(steps=1),
-                 "per_replication": day_trip_outputs.mean_utility(steps=1, per_replication=True)},
+
     )
-    values = model.get()
+    model_batch = batch_for_model(model, {"mean": day_trip_outputs.mean_utility(steps=1),
+                 "per_replication": day_trip_outputs.mean_utility(steps=1, per_replication=True)})
+    values = model_batch.compute()
     first_zone = values["mean"].filter(pl.col("home_zone_id") == "z1")
     assert first_zone["mean_utility"].to_list() == [2.5]
     assert first_zone["n_replications"].to_list() == [2]
@@ -4889,12 +4928,13 @@ def test_relative_scenario_delta_uses_paired_reference_values(tmp_path, monkeypa
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"delta": day_trip_outputs.trip_count(
+
+    )
+    model_batch = batch_for_model(model, {"delta": day_trip_outputs.trip_count(
             by_zone="home_zone", by_variable="mode", steps=1,
             reference=("scenario", "default"),
-        )},
-    )
-    result = model.get()["delta"]
+        )})
+    result = model_batch.compute()["delta"]
     assert result.filter(pl.col("home_zone_id") == "z1")["gap"].to_list() == [2.0, 0.0]
     assert result.filter(pl.col("home_zone_id") == "z1")["relative_gap"].to_list() == [1.0, None]
 
@@ -4925,7 +4965,9 @@ def test_modal_share_evolution_aggregates_public_transport_before_normalization(
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
-        outputs={"shares": day_trip_outputs.modal_share_evolution(
+
+    )
+    model_batch = batch_for_model(model, {"shares": day_trip_outputs.modal_share_evolution(
                      steps=[1, 2], modes=["car", "public_transport"]),
                  "delta": day_trip_outputs.modal_share_evolution(
                      reference=("scenario", "default"), steps=1,
@@ -4934,9 +4976,8 @@ def test_modal_share_evolution_aggregates_public_transport_before_normalization(
                      steps=1, modes=["car", "public_transport"], output="plot"),
                  "delta_plot": day_trip_outputs.modal_share_evolution(
                      reference=("scenario", "default"), steps=1,
-                     modes=["car", "public_transport"], output="plot")},
-    )
-    values = model.get()
+                     modes=["car", "public_transport"], output="plot")})
+    values = model_batch.compute()
     transit = values["shares"].filter((pl.col("scenario") == "test") & (pl.col("mode") == "public_transport"))
     assert transit["modal_share"].to_list() == [0.5, 0.5]
     assert transit["mode_label"].to_list() == ["Public transport", "Public transport"]
@@ -5039,12 +5080,13 @@ def test_configured_model_compares_a_selected_sensitivity_case(tmp_path, monkeyp
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
     reference = ("scenario", "default", "base")
     model = PopulationGroupDayTrips(
-        population=object(), modes=[], activities=[], surveys=[], outputs={
+        population=object(), modes=[], activities=[], surveys=[],
+    )
+    model_batch = batch_for_model(model, {
             "counts": day_trip_outputs.trip_count(by_zone="home_zone", reference=reference, steps=1),
             "groups": day_trip_outputs.demand_group_metric(metric="trip_count", reference=reference, steps=1),
-        },
-    )
-    values = model.get()
+        })
+    values = model_batch.compute()
     for name, expected in [("counts", 2.0), ("groups", 1.0)]:
         row = values[name].filter((pl.col("sensitivity_case") == "car_1") & (pl.col("home_zone_id") == "z1"))
         assert row["gap"].to_list() == [expected]
@@ -5180,13 +5222,14 @@ def test_removed_comparison_options_fail_during_model_planning(monkeypatch):
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        outputs={"delta": day_trip_outputs.trip_count(reference=("scenario", "default"),
-                                                       replication_pairs=[(0, 0)])},
+
     )
+    model_batch = batch_for_model(model, {"delta": day_trip_outputs.trip_count(reference=("scenario", "default"),
+                                                       replication_pairs=[(0, 0)])})
     with pytest.raises(TypeError, match="replication_pairs"):
-        model.explain()
+        model_batch.explain()
     with pytest.raises(TypeError, match="replication_pairs"):
-        model.get()
+        model_batch.compute()
 
 
 def test_relative_comparison_map_uses_percentage_colorbar(tmp_path, monkeypatch):
@@ -5338,7 +5381,7 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     raw = mobility.outputs.plan_steps(model, scenario="default", steps=1, columns=["mode"])
     batch = mobility.batch(trips=source, raw=raw, derived=mobility.outputs.derived(source, lambda frame: frame.height))
     before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
-    assert batch.explain()["outputs"]["trips"]["type"] == "trip_count"
+    assert batch.explain()["outputs"]["trips"]["type"] == "metric"
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
     assert result["trips"].height == result["derived"]

@@ -17,7 +17,6 @@ from mobility.surveys import SurveyPlanAssets
 from mobility.surveys.mobility_survey import MobilitySurvey
 from mobility.population import Population
 from mobility.transport.modes.core.transport_mode import TransportMode
-from mobility.group_day_trips.outputs import Output
 
 
 class DayType(StrEnum):
@@ -78,7 +77,7 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
 
 
 class PopulationGroupDayTrips:
-    """Configure grouped day trips and the outputs to calculate together."""
+    """Configure the inputs and scenarios for grouped day trips."""
 
     def __init__(
         self,
@@ -89,14 +88,13 @@ class PopulationGroupDayTrips:
         parameters: GroupDayTripsParameters | None = None,
         scenarios: list[Scenario] | None = None,
         *,
-        outputs: dict[str, Output] | None = None,
         day_type: str = "weekday",
     ):
         """Create a grouped day-trips simulation setup.
 
-        The setup checks required model inputs and stores the output requests.
-        Expanded scenarios share work within each replication;
-        model execution starts when the configured outputs are resolved.
+        The setup checks required model inputs. Expanded scenarios share work
+        within each replication. Declare outputs separately and compute them
+        together with ``mobility.batch(...)``.
 
         Args:
             population: Population object containing demand groups and transport
@@ -110,10 +108,9 @@ class PopulationGroupDayTrips:
                 contain at least one `MobilitySurvey`.
             parameters: Grouped day-trip settings. If omitted, default settings
                 are used.
-            scenarios: For configured outputs, the exact list of scenarios to
-                simulate together. Omitting it selects the default scenario.
+            scenarios: The scenarios to simulate together. Omitting them selects
+                the default scenario.
             day_type: The type of day to simulate; defaults to weekdays.
-            outputs: Optional non-empty dictionary of output declarations to resolve together with `get()`.
 
         Raises:
             ValueError: If modes, activities, or surveys are empty, or if required
@@ -126,7 +123,6 @@ class PopulationGroupDayTrips:
         self.modes = self._prepare_modes(modes)
         self._transport_costs_asset = None
         self.activities = self._prepare_activities(activities)
-        self.outputs = {} if outputs is None else self._prepare_outputs(outputs)
         self.parameters = self._prepare_parameters(parameters)
         scenarios, expanded_scenarios = self._prepare_scenarios(
             scenarios, self.modes, self.activities, self.parameters
@@ -209,14 +205,6 @@ class PopulationGroupDayTrips:
             day_type, scenario=scenario, replication=replication
         )
 
-    def get(self):
-        """Compute the configured outputs together."""
-        return self._planner.get_outputs()
-
-    def explain(self):
-        """Describe configured outputs without running the simulation."""
-        return self._planner.explain_outputs()
-
     def remove(self):
         """Remove restart checkpoints belonging to these pooled runs."""
         self._coordinator.remove()
@@ -287,20 +275,6 @@ class PopulationGroupDayTrips:
                         stacklevel=2,
                     )
         return scenarios, variants
-
-    def _prepare_outputs(self, outputs: dict[str, Output]) -> dict[str, Output]:
-        """Check that outputs have names and valid declarations."""
-        if not isinstance(outputs, dict):
-            raise TypeError("outputs must be a dictionary of named output declarations.")
-        if not outputs:
-            raise ValueError("outputs must contain at least one output declaration.")
-        for name, declaration in outputs.items():
-            if not isinstance(name, str) or not name:
-                raise ValueError("Output names must be non-empty strings.")
-            if not isinstance(declaration, Output):
-                raise TypeError(f"Output {name!r} must be a group day-trips output declaration.")
-
-        return outputs
 
     def _prepare_activities(self, activities: list[Activity] | None) -> list[Activity]:
         """Check that activity inputs are present and usable."""
