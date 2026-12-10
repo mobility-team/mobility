@@ -12,7 +12,6 @@ from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.scoped_tables import ScopedRunTable
-from mobility.trips.group_day_trips.results import declarations as _declarations
 
 
 @dataclass(frozen=True, eq=False)
@@ -234,167 +233,139 @@ def parameters(model, *, recursive=True):
 
 def travel_distance(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
     """Calculate represented travel distance."""
-    declaration = _declarations.travel_distance(by_variable=by_variable, by_zone=by_zone, output=output, show_sensitivity=show_sensitivity, per_replication=per_replication, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
 
 
 def cost(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
     """Calculate represented generalized travel cost."""
-    declaration = _declarations.cost(by_variable=by_variable, by_zone=by_zone, output=output, show_sensitivity=show_sensitivity, per_replication=per_replication, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('cost', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
 
 
 def ghg_emissions(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
     """Calculate represented greenhouse gas emissions."""
-    declaration = _declarations.ghg_emissions(by_variable=by_variable, by_zone=by_zone, output=output, show_sensitivity=show_sensitivity, per_replication=per_replication, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('ghg_emissions', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
 
 
 def demand_groups(model, *, steps='last', columns=None, scenario=None):
     """Return the transient demand groups table."""
-    declaration = _declarations.demand_groups(steps=steps, columns=columns)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('demand_groups', model, {'scenario': scenario, **{'steps': steps, 'columns': columns}})
 
 
 def costs(model, *, steps='last', columns=None, scenario=None):
     """Return the transient travel costs table."""
-    declaration = _declarations.costs(steps=steps, columns=columns)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('costs', model, {'scenario': scenario, **{'steps': steps, 'columns': columns}})
 
 
 def step_metrics(model, *, steps='last', columns=None, scenario=None):
     """Return simulation step diagnostics."""
-    declaration = _declarations.step_metrics(steps=steps, columns=columns)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('step_metrics', model, {'scenario': scenario, **{'steps': steps, 'columns': columns}})
 
 
 def adaptive_search_diagnostics(model, *, columns=None, scenario=None):
     """Return adaptive search diagnostics."""
-    declaration = _declarations.adaptive_search_diagnostics(columns=columns)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('adaptive_search_diagnostics', model, {'scenario': scenario, **{'columns': columns}})
 
 
 def mnl_od_mode_flows(model, *, scenario=None):
     """Return the final inner mode-choice flow estimate."""
-    declaration = _declarations.mnl_od_mode_flows()
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('mnl_od_mode_flows', model, {'scenario': scenario, **{}})
 
 
 def immobility(model, *, scenario=None, **options):
     """Calculate the share of people who do not travel."""
-    declaration = _declarations.immobility(**options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('immobility', model, {'scenario': scenario, **options})
 
 
 def trip_count_by_demand_group(model, *, scenario=None, **options):
     """Count represented trips by demand group."""
-    declaration = _declarations.trip_count_by_demand_group(**options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('trip_count_by_demand_group', model, {'scenario': scenario, **options})
 
 
 def demand_group_metric(model, metric='travel_distance', *, scenario=None, **options):
     """Calculate a weighted travel metric for each residential demand group."""
-    declaration = _declarations.demand_group_metric(metric=metric, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('demand_group_metric', model, {'scenario': scenario, **{'metric': metric, **options}})
 
 
 def zone_map(model, metric='trip_count', *, scenario=None, **options):
     """Map a selected metric, optionally against a scenario or model."""
-    declaration = _declarations.zone_map(metric=metric, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('zone_map', model, {'scenario': scenario, **{'metric': metric, **options}})
 
 
 def od_flows(model, *, scenario=None, **options):
     """Count or map represented origin–destination flows."""
-    declaration = _declarations.od_flows(**options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('od_flows', model, {'scenario': scenario, **options})
 
 
 def travel_indicators(model, *, by_variable=None, normalize=True, steps='last', output='table', scenario=None, **options):
     """Compare trip counts, travel time and distance with survey values."""
-    declaration = _declarations.travel_indicators(by_variable=by_variable, normalize=normalize, steps=steps, output=output, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('travel_indicators', model, {'scenario': scenario, **{'by_variable': by_variable, 'normalize': normalize, 'steps': steps, 'output': output, **options}})
 
 
 def activity_duration_distribution(model, *, output='table', show_sensitivity=False, scenario=None, **options):
     """Calculate or plot the distribution of activity durations."""
-    declaration = _declarations.activity_duration_distribution(output=output, show_sensitivity=show_sensitivity, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('activity_duration_distribution', model, {'scenario': scenario, **{'output': output, 'show_sensitivity': show_sensitivity, **options}})
 
 
 def activity_time_series(model, *, output='table', show_sensitivity=False, scenario=None, **options):
     """Calculate or plot activity occupancy over the day."""
-    declaration = _declarations.activity_time_series(output=output, show_sensitivity=show_sensitivity, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('activity_time_series', model, {'scenario': scenario, **{'output': output, 'show_sensitivity': show_sensitivity, **options}})
 
 
 def opportunity_occupation(model, *, output='table', show_sensitivity=False, scenario=None, **options):
     """Calculate or plot occupation of activity opportunities."""
-    declaration = _declarations.opportunity_occupation(output=output, show_sensitivity=show_sensitivity, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('opportunity_occupation', model, {'scenario': scenario, **{'output': output, 'show_sensitivity': show_sensitivity, **options}})
 
 
 def transition_waterfall(model, *, quantity='distance', steps='all', top_n=5, demand_group_ids=None, view='summary', scenario=None):
     """Describe a transition waterfall table or plot for each run."""
-    declaration = _declarations.transition_waterfall(quantity=quantity, steps=steps, top_n=top_n, demand_group_ids=demand_group_ids, view=view)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('transition_waterfall', model, {'scenario': scenario, **{'quantity': quantity, 'steps': steps, 'top_n': top_n, 'demand_group_ids': demand_group_ids, 'view': view}})
 
 
 def calibration_loss(model, *, view='summary', steps='last', group_columns=None, epsilon=None, observed_plan_steps=None, scenario=None):
     """Describe a calibration loss diagnostic."""
-    declaration = _declarations.calibration_loss(view=view, steps=steps, group_columns=group_columns, epsilon=epsilon, observed_plan_steps=observed_plan_steps)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('calibration_loss', model, {'scenario': scenario, **{'view': view, 'steps': steps, 'group_columns': group_columns, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps}})
 
 
 def trip_pattern_entropy(model, *, view='summary', steps='last', epsilon=None, observed_plan_steps=None, scenario=None):
     """Describe a trip-pattern entropy diagnostic."""
-    declaration = _declarations.trip_pattern_entropy(view=view, steps=steps, epsilon=epsilon, observed_plan_steps=observed_plan_steps)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('trip_pattern_entropy', model, {'scenario': scenario, **{'view': view, 'steps': steps, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps}})
 
 
 def trip_count_distribution(model, *, view='comparison', steps='last', epsilon=None, observed_plan_steps=None, scenario=None):
     """Describe a trip-count distribution diagnostic."""
-    declaration = _declarations.trip_count_distribution(view=view, steps=steps, epsilon=epsilon, observed_plan_steps=observed_plan_steps)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('trip_count_distribution', model, {'scenario': scenario, **{'view': view, 'steps': steps, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps}})
 
 
 def routing(model, routes, *, destination=None, overwrite=False, scenario=None):
     """Describe route geometries and an optional GeoPackage export."""
-    declaration = _declarations.routing(routes=routes, destination=destination, overwrite=overwrite)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('routing', model, {'scenario': scenario, **{'routes': routes, 'destination': destination, 'overwrite': overwrite}})
 
 
 def public_transport_network(model, *, destination=None, overwrite=False, scenario=None):
     """Describe public-transport network geometry and an optional export."""
-    declaration = _declarations.public_transport_network(destination=destination, overwrite=overwrite)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('public_transport_network', model, {'scenario': scenario, **{'destination': destination, 'overwrite': overwrite}})
 
 
 def car_traffic(model, *, steps='last', destination=None, overwrite=False, scenario=None):
     """Describe congestion geometry for selected steps and optional exports."""
-    declaration = _declarations.car_traffic(steps=steps, destination=destination, overwrite=overwrite)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('car_traffic', model, {'scenario': scenario, **{'steps': steps, 'destination': destination, 'overwrite': overwrite}})
 
 
 def travel_costs(model, ref_costs, *, variable='time', steps='last', output='table', destination=None, overwrite=False, width=760, height=560, scenario=None):
     """Compare modeled travel costs with reference observations."""
-    declaration = _declarations.travel_costs(ref_costs=ref_costs, variable=variable, steps=steps, output=output, destination=destination, overwrite=overwrite, width=width, height=height)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('travel_costs', model, {'scenario': scenario, **{'ref_costs': ref_costs, 'variable': variable, 'steps': steps, 'output': output, 'destination': destination, 'overwrite': overwrite, 'width': width, 'height': height}})
 
 
 def modal_share_delta_animation(model, *, reference, modes, steps='all', by_zone='home_zone', duration_ms=500, value_type='modal_share_delta', inner_zones_only=False, color_range=None, labels=True, width=1200, height=850, max_labels=30, simplify_tolerance=50.0, destination=None, overwrite=False, scenarios=None, show_sensitivity=False, scenario=None):
     """Describe animated maps of per-step mode-share or trip-count changes."""
-    declaration = _declarations.modal_share_delta_animation(reference=reference, modes=modes, steps=steps, by_zone=by_zone, duration_ms=duration_ms, value_type=value_type, inner_zones_only=inner_zones_only, color_range=color_range, labels=labels, width=width, height=height, max_labels=max_labels, simplify_tolerance=simplify_tolerance, destination=destination, overwrite=overwrite, scenarios=scenarios, show_sensitivity=show_sensitivity)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('modal_share_delta_animation', model, {'scenario': scenario, **{'reference': reference, 'modes': modes, 'steps': steps, 'by_zone': by_zone, 'duration_ms': duration_ms, 'value_type': value_type, 'inner_zones_only': inner_zones_only, 'color_range': color_range, 'labels': labels, 'width': width, 'height': height, 'max_labels': max_labels, 'simplify_tolerance': simplify_tolerance, 'destination': destination, 'overwrite': overwrite, 'scenarios': scenarios, 'show_sensitivity': show_sensitivity}})
 
 
 def mean_utility(model, *, by_zone='home_zone', output='table', scenario=None, **options):
     """Calculate the population-weighted mean plan utility."""
-    declaration = _declarations.mean_utility(by_zone=by_zone, output=output, **options)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('mean_utility', model, {'scenario': scenario, **{'by_zone': by_zone, 'output': output, **options}})
 
 
 def modal_share_evolution(model, *, reference=None, steps='all', modes=None, aggregate_public_transport=True, inner_zones_only=False, chart_type=None, output='table', destination=None, overwrite=False, width=980, height=560, scenarios=None, show_sensitivity=False, scenario=None):
     """Describe mode shares or paired changes over simulation steps."""
-    declaration = _declarations.modal_share_evolution(reference=reference, steps=steps, modes=modes, aggregate_public_transport=aggregate_public_transport, inner_zones_only=inner_zones_only, chart_type=chart_type, output=output, destination=destination, overwrite=overwrite, width=width, height=height, scenarios=scenarios, show_sensitivity=show_sensitivity)
-    return ConfiguredOutput(declaration.name, model, {"scenario": scenario, **declaration.options})
+    return ConfiguredOutput('modal_share_evolution', model, {'scenario': scenario, **{'reference': reference, 'steps': steps, 'modes': modes, 'aggregate_public_transport': aggregate_public_transport, 'inner_zones_only': inner_zones_only, 'chart_type': chart_type, 'output': output, 'destination': destination, 'overwrite': overwrite, 'width': width, 'height': height, 'scenarios': scenarios, 'show_sensitivity': show_sensitivity}})
