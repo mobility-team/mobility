@@ -32,7 +32,8 @@ results["rows"].close()  # Close a raw table after its last use.
 The model's scenarios define the simulation cohort. An output's `scenario`
 selects rows to return; it does not remove other scenarios from the pooled
 simulation. A batch containing only free-flow transport costs does not advance
-the simulation. Use `mobility.outputs.derived(source, function)` to calculate
+the simulation. Use `mobility.outputs.asset(asset)` to include another Mobility
+asset in the batch. Use `mobility.outputs.derived(source, function)` to calculate
 a result from another declared output, even when the source is not returned.
 Raw `plan_steps` and `transitions` tables own temporary files until closed.
 Use `mobility.outputs.transitions(day_trips, steps=1)` to select recorded

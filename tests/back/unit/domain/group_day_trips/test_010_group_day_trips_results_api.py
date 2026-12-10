@@ -5344,6 +5344,9 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     assert result["trips"].height == result["derived"]
     assert result["raw"].collect().columns == ["mode"]
     result["raw"].close()
+    nested = mobility.batch(view=mobility.outputs.derived(raw, lambda table: {"rows": table.select("mode")})).compute()
+    assert nested["view"]["rows"].collect().columns == ["mode"]
+    nested["view"]["rows"].close()
 
 
 def test_batch_failure_closes_unreturned_tables(tmp_path, monkeypatch):
@@ -5403,3 +5406,31 @@ def test_batch_preview_explains_unknown_simulation_requirements(tmp_path, monkey
     plan = preview["simulation_plans"][0]
     assert "requirements are unknown" in plan["lanes"][0]["computations"][0]
     assert plan["lanes"][0]["simulation_steps"] == plan["lanes"][0]["configured_steps"]
+
+
+def test_batch_plans_hidden_simulation_dependency_of_an_asset(tmp_path, monkeypatch):
+    import mobility
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={
+            item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
+            for item in scenarios
+        })
+
+    class CountRows(InMemoryAsset):
+        def create_and_get_asset(self):
+            return self.inputs["metric"].get().height
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    metric = model._metric_builder.trip_count(steps=1, scenarios="default")
+    batch = mobility.batch(count=mobility.outputs.asset(CountRows({"metric": metric})))
+    preview = batch.explain()
+    assert preview["simulation_plans"]
+    assert "unreturned asset dependency" in preview["simulation_plans"][0]["outputs"]
+    assert batch.compute()["count"] > 0

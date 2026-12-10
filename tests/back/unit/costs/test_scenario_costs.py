@@ -130,3 +130,85 @@ def test_batch_reduces_derived_output_before_unrelated_costs(monkeypatch):
     result = mobility.batch(total=mobility.outputs.derived(source, reduce), other=other).compute()
     assert result["total"] == 1.0
     assert order == [1.0, "reduce", 3.0]
+
+
+def test_batch_reuses_equivalent_costs_across_models_and_hidden_dependencies(monkeypatch):
+    from types import SimpleNamespace
+    import mobility
+
+    parameters = GeneralizedCostParameters(cost_constant=1.0)
+    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
+    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
+    variant = Scenario(name="default")._for_case(None, 0)
+
+    def model():
+        return SimpleNamespace(modes=[mode], scenarios=["default"], expanded_scenarios=(variant,),
+                               _validate_model_scope=lambda: None)
+
+    builds = []
+    original = TransportCosts.create_and_get_asset
+
+    def build(asset):
+        builds.append(asset.inputs_hash)
+        return original(asset)
+
+    monkeypatch.setattr(TransportCosts, "create_and_get_asset", build)
+    first = mobility.outputs.transport_costs(model(), scenario="default")
+    second = mobility.outputs.transport_costs(model(), scenario="default")
+    result = mobility.batch(total=mobility.outputs.derived(first, lambda frame: frame["cost"].sum()),
+                            costs=second).compute()
+    assert result["total"] == 1.0
+    assert result["costs"]["cost"].to_list() == [1.0]
+    assert len(builds) == 1
+
+
+def test_batch_combines_independent_asset_with_derived_output():
+    import mobility
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+
+    builds = []
+
+    class CountedAsset(InMemoryAsset):
+        def create_and_get_asset(self):
+            builds.append(True)
+            return 7
+
+    value = CountedAsset({"name": "independent"})
+    source = mobility.outputs.asset(value)
+    batch = mobility.batch(answer=mobility.outputs.derived(source, lambda number: number * 6),
+                           original=mobility.outputs.asset(value))
+    assert batch.explain()["outputs"]["original"]["cache"] == "execution-scoped"
+    assert builds == []
+    assert batch.compute() == {"answer": 42, "original": 7}
+    assert len(builds) == 1
+
+
+def test_batch_keeps_transport_costs_for_a_later_asset(monkeypatch):
+    from types import SimpleNamespace
+    import mobility
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+
+    parameters = GeneralizedCostParameters(cost_constant=1.0)
+    cost = SimpleGeneralizedCost({"parameters": parameters, "travel_costs": None})
+    mode = TransportMode(name="walk", travel_costs=None, generalized_cost=cost, ghg_intensity=0)
+    variant = Scenario(name="default")._for_case(None, 0)
+    model = SimpleNamespace(modes=[mode], scenarios=["default"], expanded_scenarios=(variant,),
+                            _validate_model_scope=lambda: None)
+    shared = TransportCosts([mode]).for_iteration(1, scenario=variant)
+    builds = []
+    original = TransportCosts.create_and_get_asset
+
+    def build(asset):
+        builds.append(asset.inputs_hash)
+        return original(asset)
+
+    class CostConsumer(InMemoryAsset):
+        def create_and_get_asset(self):
+            return self.inputs["costs"].get()["cost"].sum()
+
+    monkeypatch.setattr(TransportCosts, "create_and_get_asset", build)
+    output = mobility.outputs.transport_costs(model, scenario="default")
+    consumer = mobility.outputs.asset(CostConsumer({"costs": shared}))
+    result = mobility.batch(costs=output, total=consumer).compute()
+    assert result["total"] == 1.0
+    assert len(builds) == 1

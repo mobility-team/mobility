@@ -9,12 +9,14 @@ import polars as pl
 from mobility.outputs import Output
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.file_asset import asset_planning_context
+from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.graph import (
-    asset_graph_key, build_asset_graph_from_roots, iter_asset_dependencies,
+    asset_graph_key, build_asset_graph, build_asset_graph_from_roots, is_file_asset, iter_asset_dependencies,
 )
 from mobility.runtime.assets.resolver import asset_resolution_context
 from mobility.trips.group_day_trips.results.artifacts import publish_artifacts
 from mobility.trips.group_day_trips.results.assets.metric import Metric
+from mobility.trips.group_day_trips.results.assets.scoped_tables import ScopedRunTable
 from mobility.trips.group_day_trips.results.result_table import ResultTable
 from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
 
@@ -26,10 +28,23 @@ class ExecutionPlan:
     roots: dict
     nodes: list
     simulation_requests: dict
-    transport_assets: dict
+    standalone_assets: dict
     graph: object
     descriptions: dict
     pooled_runs: tuple
+    tasks: tuple
+    shared_assets: dict
+    consumer_counts: dict
+
+
+@dataclass(frozen=True)
+class ExecutionTask:
+    """One group of ready standalone outputs and simulation requests."""
+
+    planner: object | None
+    requests: dict
+    outputs: tuple
+    asset_keys: frozenset
 
 
 @dataclass(frozen=True)
@@ -59,20 +74,36 @@ def build_execution_plan(roots):
         visit(node)
 
     simulation_requests = {}
-    transport_assets = {}
+    standalone_assets = {}
     descriptions = {}
     output_requests = {}
     graph_roots = []
     for node in nodes:
         planner, request, assets = node.bind()
         if assets:
-            transport_assets[node] = assets
+            standalone_assets[node] = assets
             graph_roots.extend(asset for _, asset in assets)
         elif request is not None:
             simulation_requests.setdefault(planner, {})[str(id(node))] = request
             output_requests[node] = request
             graph_roots.append(getattr(request, "metric", request))
+    # A standalone asset can itself depend on a simulation result. Include
+    # those hidden requests in the same batch before resolving the asset.
+    if standalone_assets:
+        direct_assets = [asset for assets in standalone_assets.values() for _, asset in assets]
+        dependencies = build_asset_graph_from_roots(direct_assets, include_node_data=False)
+        for dependency in dependencies:
+            if isinstance(dependency, (Metric, ScopedRunTable)) and dependency.results is not None:
+                requests = simulation_requests.setdefault(dependency.results, {})
+                key = asset_graph_key(dependency)
+                if not any(asset_graph_key(getattr(item, "metric", item)) == key for item in requests.values()):
+                    requests[str(id(dependency))] = dependency
+                    graph_roots.append(dependency)
+
     labels = {str(id(node)): name for name, node in reversed(list(roots.items()))}
+    for requests in simulation_requests.values():
+        for name in requests:
+            labels.setdefault(name, "unreturned asset dependency")
     for index, node in enumerate(nodes):
         labels.setdefault(str(id(node)), f"dependency_{index + 1}")
     for planner, requests in simulation_requests.items():
@@ -154,8 +185,8 @@ def build_execution_plan(roots):
         graph.add_node(node)
         if node.source is not None:
             graph.add_edge(node.source, node)
-        elif node in transport_assets:
-            for _, asset in transport_assets[node]:
+        elif node in standalone_assets:
+            for _, asset in standalone_assets[node]:
                 graph.add_edge(asset, node)
         else:
             request = output_requests[node]
@@ -170,8 +201,35 @@ def build_execution_plan(roots):
     graph = nx.relabel_nodes(graph, aliases, copy=True)
     if not nx.is_directed_acyclic_graph(graph):
         raise ValueError("The requested outputs contain a dependency cycle.")
-    return ExecutionPlan(dict(roots), nodes, simulation_requests, transport_assets, graph, descriptions,
-                         tuple(pooled_runs))
+    standalone_by_model = {}
+    for node, assets in standalone_assets.items():
+        standalone_by_model.setdefault(id(node.model), []).append((node, assets))
+    groups = []
+    for planner, requests in simulation_requests.items():
+        model = getattr(planner, "model", None)
+        outputs = standalone_by_model.pop(id(model), []) if model is not None else []
+        groups.append((planner, requests, outputs))
+    groups.extend((None, {}, outputs) for outputs in standalone_by_model.values())
+
+    # Count task-level uses while planning so execution can release shared
+    # assets after their last standalone or simulation consumer.
+    shared_assets = {asset_graph_key(asset): asset
+                     for assets in standalone_assets.values() for _, asset in assets}
+    canonical_by_key = {asset_graph_key(item): item for item in graph if isinstance(item, Asset)}
+    tasks = []
+    for planner, requests, outputs in groups:
+        keys = {asset_graph_key(asset) for _, assets in outputs for _, asset in assets}
+        task_roots = [getattr(request, "metric", request) for request in requests.values()]
+        task_roots.extend(asset for _, assets in outputs for _, asset in assets)
+        for item in task_roots:
+            root = canonical_by_key.get(asset_graph_key(item))
+            if root is not None:
+                keys.update(asset_graph_key(parent) for parent in nx.ancestors(graph, root)
+                            if isinstance(parent, Asset) and asset_graph_key(parent) in shared_assets)
+        tasks.append(ExecutionTask(planner, requests, tuple(outputs), frozenset(keys)))
+    consumer_counts = {key: sum(key in task.asset_keys for task in tasks) for key in shared_assets}
+    return ExecutionPlan(dict(roots), nodes, simulation_requests, standalone_assets, graph, descriptions,
+                         tuple(pooled_runs), tuple(tasks), shared_assets, consumer_counts)
 
 
 def execute_plan(plan):
@@ -184,6 +242,15 @@ def execute_plan(plan):
         if node.source is not None:
             remaining_consumers[id(node.source)] += 1
     completed = set()
+
+    def references_storage(value, storage):
+        if isinstance(value, ResultTable):
+            return value._storage is storage
+        if isinstance(value, dict):
+            return any(references_storage(item, storage) for item in value.values())
+        if isinstance(value, (tuple, list)):
+            return any(references_storage(item, storage) for item in value)
+        return False
 
     def consume_ready_outputs():
         # Nodes are in dependency order. Reduce a derived result as soon as its
@@ -202,11 +269,9 @@ def execute_plan(plan):
                     # A returned view shares its owner's files. Keep those files
                     # until that view's last consumer or its caller closes it.
                     result_value = values[key]
-                    shares_storage = (isinstance(result_value, ResultTable)
-                                      and result_value._storage is source_value._storage)
+                    shares_storage = references_storage(result_value, source_value._storage)
                     other_views = any(
-                        other_key != source_key and isinstance(value, ResultTable)
-                        and value._storage is source_value._storage
+                        other_key != source_key and references_storage(value, source_value._storage)
                         and (other_key in root_ids or remaining_consumers.get(other_key, 0))
                         for other_key, value in values.items()
                     )
@@ -216,41 +281,17 @@ def execute_plan(plan):
 
     try:
         with asset_resolution_context() as resolver:
-            shared_costs = [asset for assets in plan.transport_assets.values() for _, asset in assets]
-            costs_by_model = {}
-            for node, assets in plan.transport_assets.items():
-                costs_by_model.setdefault(id(node.model), []).append((node, assets))
-            tasks = []
-            for planner, requests in plan.simulation_requests.items():
-                tasks.append((planner, requests, costs_by_model.pop(id(planner.model), [])))
-            tasks.extend((None, {}, costs) for costs in costs_by_model.values())
-
-            # Count task-level uses so a shared transport table survives through
-            # its final simulation or standalone-output consumer.
-            shared_by_key = {asset_graph_key(asset): asset for asset in shared_costs}
-            task_keys = []
-            for planner, requests, cost_outputs in tasks:
-                keys = {asset_graph_key(asset) for _, assets in cost_outputs for _, asset in assets}
-                for request in requests.values():
-                    root = getattr(request, "metric", request)
-                    root_key = asset_graph_key(root)
-                    canonical_root = next((item for item in plan.graph
-                                           if isinstance(item, Asset) and asset_graph_key(item) == root_key), None)
-                    if canonical_root is None:
-                        continue
-                    keys.update(asset_graph_key(item) for item in nx.ancestors(plan.graph, canonical_root)
-                                if isinstance(item, Asset) and asset_graph_key(item) in shared_by_key)
-                task_keys.append(keys)
-            remaining = {key: sum(key in keys for keys in task_keys) for key in shared_by_key}
-            with resolver.pin_in_memory_assets(shared_costs):
-                for (planner, requests, cost_outputs), keys in zip(tasks, task_keys):
-                    for node, assets in cost_outputs:
-                        values[id(node)] = pl.concat([
-                            asset.get().with_columns(
-                                pl.lit(variant.name).alias("scenario"),
-                                pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
-                            ) for variant, asset in assets
-                        ], how="diagonal")
+            shared_assets = plan.shared_assets
+            remaining = dict(plan.consumer_counts)
+            in_memory_assets = [asset for asset in shared_assets.values() if isinstance(asset, InMemoryAsset)]
+            with resolver.pin_in_memory_assets(in_memory_assets):
+                for task in plan.tasks:
+                    planner, requests = task.planner, task.requests
+                    for node, assets in task.outputs:
+                        value = node.resolve(assets)
+                        if isinstance(value, ResultTable):
+                            opened_tables.append(value)
+                        values[id(node)] = value
                         consume_ready_outputs()
                     if planner is not None:
                         planner._validate_requests(requests)
@@ -268,19 +309,41 @@ def execute_plan(plan):
                             if hasattr(request, "render"):
                                 value = request.render(value)
                             if isinstance(value, ResultTable):
-                                node = next(item for item in plan.nodes if str(id(item)) == name)
-                                value = node.project(value)
+                                # Retain the scan for a downstream asset that
+                                # depends on this transient table.
+                                resolver.in_memory_values[asset_graph_key(planned[name])] = value._scan()
+                                resolver.in_memory_assets[asset_graph_key(planned[name])] = planned[name]
+                                node = next((item for item in plan.nodes if str(id(item)) == name), None)
+                                if node is not None:
+                                    value = node.project(value)
                             values[int(name)] = value
                         consume_ready_outputs()
-                    for key in keys:
+                    for key in task.asset_keys:
                         if key not in remaining:
                             continue
                         remaining[key] -= 1
                         if remaining[key] == 0:
-                            resolver.pinned_asset_keys.discard(key)
-                            resolver._discard_execution_cost_asset(key)
+                            asset = shared_assets[key]
+                            if isinstance(asset, InMemoryAsset):
+                                resolver.pinned_asset_keys.discard(key)
+                                if getattr(asset, "is_execution_scoped_cost_asset", False):
+                                    resolver._discard_execution_cost_asset(key)
+                                else:
+                                    resolver.release_in_memory_asset(asset)
             result = publish_artifacts({name: values[id(node)] for name, node in plan.roots.items()})
-            returned_ids = {id(value._storage) for value in result.values() if isinstance(value, ResultTable)}
+            returned_ids = set()
+
+            def keep_returned_tables(value):
+                if isinstance(value, ResultTable):
+                    returned_ids.add(id(value._storage))
+                elif isinstance(value, dict):
+                    for item in value.values():
+                        keep_returned_tables(item)
+                elif isinstance(value, (tuple, list)):
+                    for item in value:
+                        keep_returned_tables(item)
+
+            keep_returned_tables(result)
             for value in opened_tables:
                 if id(value._storage) not in returned_ids:
                     value.close()
@@ -297,6 +360,8 @@ class Batch:
     def __init__(self, **outputs):
         if not outputs:
             raise ValueError("A batch needs at least one output.")
+        if any(not name for name in outputs):
+            raise ValueError("Batch output names must be non-empty strings.")
         self.outputs = dict(outputs)
 
     def explain(self):
@@ -308,11 +373,29 @@ class Batch:
             detail = {"type": node.kind}
             if node.kind == "derived":
                 detail["source"] = labels.get(id(node.source), "unreturned dependency")
+                detail["when"] = "after the source becomes available"
+            elif node.kind == "asset":
+                asset = node.options["asset"]
+                if is_file_asset(asset):
+                    dependencies = build_asset_graph(asset, file_assets_only=True, include_node_data=False)
+                    detail["cache"] = ("valid" if all(not item.is_update_needed() for item in dependencies)
+                                       else "needs computation")
+                else:
+                    detail["cache"] = "execution-scoped"
             elif node.kind == "transport_costs":
+                dependencies = {}
+                for _, asset in plan.standalone_assets[node]:
+                    graph = build_asset_graph(asset, file_assets_only=True, include_node_data=False)
+                    dependencies.update({asset_graph_key(item): item for item in graph})
                 detail.update({
                     "scenario": node.options["scenario"],
                     "step": node.options["steps"],
-                    "cache": "execution-scoped; upstream files are checked when computed",
+                    "cache": "execution-scoped",
+                    "upstream_cache": (
+                        "no file dependencies" if not dependencies else
+                        "valid" if all(not item.is_update_needed() for item in dependencies.values())
+                        else "needs computation"
+                    ),
                     "simulation_steps": 0,
                 })
             outputs[name] = detail
@@ -340,6 +423,17 @@ class Batch:
             "simulation_plans": list(plan.descriptions.values()),
             "pooled_runs": pooled_runs,
             "asset_count": len(plan.graph),
+            "shared_work": [
+                {"asset": item.__class__.__name__, "consumers": plan.graph.out_degree(item)}
+                for item in plan.graph
+                if isinstance(item, Asset) and plan.graph.out_degree(item) > 1
+            ],
+            "schedule": [
+                {"outputs": [labels.get(id(node), "unreturned dependency") for node, _ in task.outputs],
+                 "simulation_outputs": [labels.get(int(name), "unreturned dependency")
+                                        for name in task.requests]}
+                for task in plan.tasks
+            ],
         }
 
     def compute(self):
