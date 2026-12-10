@@ -7,6 +7,7 @@ import networkx as nx
 import polars as pl
 
 from mobility.outputs import Output
+from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.file_asset import asset_planning_context
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph_from_roots
 from mobility.runtime.assets.resolver import asset_resolution_context
@@ -163,35 +164,64 @@ def execute_plan(plan):
     try:
         with asset_resolution_context() as resolver:
             shared_costs = [asset for assets in plan.transport_assets.values() for _, asset in assets]
-            # Keep requested costs until the simulation has used the same assets.
+            costs_by_model = {}
+            for node, assets in plan.transport_assets.items():
+                costs_by_model.setdefault(id(node.model), []).append((node, assets))
+            tasks = []
+            for planner, requests in plan.simulation_requests.items():
+                tasks.append((planner, requests, costs_by_model.pop(id(planner.model), [])))
+            tasks.extend((None, {}, costs) for costs in costs_by_model.values())
+
+            # Count task-level uses so a shared transport table survives through
+            # its final simulation or standalone-output consumer.
+            shared_by_key = {asset_graph_key(asset): asset for asset in shared_costs}
+            task_keys = []
+            for planner, requests, cost_outputs in tasks:
+                keys = {asset_graph_key(asset) for _, assets in cost_outputs for _, asset in assets}
+                for request in requests.values():
+                    root = getattr(request, "metric", request)
+                    if root not in plan.graph:
+                        continue
+                    keys.update(asset_graph_key(item) for item in nx.ancestors(plan.graph, root)
+                                if isinstance(item, Asset) and asset_graph_key(item) in shared_by_key)
+                task_keys.append(keys)
+            remaining = {key: sum(key in keys for keys in task_keys) for key in shared_by_key}
             with resolver.pin_in_memory_assets(shared_costs):
-                for node, assets in plan.transport_assets.items():
-                    values[id(node)] = pl.concat([
-                        asset.get().with_columns(
-                            pl.lit(variant.name).alias("scenario"),
-                            pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
-                        ) for variant, asset in assets
-                    ], how="diagonal")
-                for planner, requests in plan.simulation_requests.items():
-                    planner._validate_requests(requests)
-                    planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
-                    computed = SimulationRunner(
-                        requests=list(planned.values()), resolver=resolver,
-                        pooled_plans=plan.pooled_runs,
-                    ).execute()
-                    for name, request in requests.items():
-                        value = computed[asset_graph_key(planned[name])]
-                        if hasattr(request, "render"):
-                            value = request.render(value)
-                        if isinstance(value, ResultTable):
-                            opened_tables.append(value)
-                            node = next(item for item in plan.nodes if str(id(item)) == name)
-                            scenario = node.options.get("scenario")
-                            if scenario is not None:
-                                value = value.filter(pl.col("scenario") == scenario)
-                                if node.options.get("columns") is not None:
-                                    value = value.select(node.options["columns"])
-                        values[int(name)] = value
+                for (planner, requests, cost_outputs), keys in zip(tasks, task_keys):
+                    for node, assets in cost_outputs:
+                        values[id(node)] = pl.concat([
+                            asset.get().with_columns(
+                                pl.lit(variant.name).alias("scenario"),
+                                pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
+                            ) for variant, asset in assets
+                        ], how="diagonal")
+                    if planner is not None:
+                        planner._validate_requests(requests)
+                        planned = {name: getattr(request, "metric", request) for name, request in requests.items()}
+                        computed = SimulationRunner(
+                            requests=list(planned.values()), resolver=resolver,
+                            pooled_plans=plan.pooled_runs,
+                        ).execute()
+                        for name, request in requests.items():
+                            value = computed[asset_graph_key(planned[name])]
+                            if hasattr(request, "render"):
+                                value = request.render(value)
+                            if isinstance(value, ResultTable):
+                                opened_tables.append(value)
+                                node = next(item for item in plan.nodes if str(id(item)) == name)
+                                scenario = node.options.get("scenario")
+                                if scenario is not None:
+                                    value = value.filter(pl.col("scenario") == scenario)
+                                    if node.options.get("columns") is not None:
+                                        value = value.select(node.options["columns"])
+                            values[int(name)] = value
+                    for key in keys:
+                        if key not in remaining:
+                            continue
+                        remaining[key] -= 1
+                        if remaining[key] == 0:
+                            resolver.pinned_asset_keys.discard(key)
+                            resolver._discard_execution_cost_asset(key)
             for node in plan.nodes:
                 if node.kind == "derived":
                     values[id(node)] = node.transform(values[id(node.source)])
