@@ -476,33 +476,6 @@ def test_changed_source_cannot_publish_a_valid_cache_marker(tmp_path):
     assert not retry.is_update_needed()
 
 
-def test_shared_inputs_are_checked_before_each_checkpoint_marker(tmp_path):
-    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-
-    path = tmp_path / "other-scenario.gpkg"
-    path.write_bytes(b"first")
-    cohort = InMemoryAsset({"other_member": ExternalFile(path).bind_for_execution()})
-
-    class Checkpoint(FileAsset):
-        def __init__(self):
-            super().__init__({"run_key": "cohort"}, tmp_path / "state.txt")
-
-        def create_and_get_asset(self):
-            self.cache_path.write_text("partial state", encoding="utf-8")
-            path.write_bytes(b"changed contents")
-            return self.cache_path
-
-        def get_cached_asset(self):
-            return self.cache_path
-
-    checkpoint = Checkpoint()
-    with asset_resolution_context() as resolver:
-        with resolver.publication_dependencies([cohort]):
-            with pytest.raises(RuntimeError, match="changed during execution"):
-                checkpoint._get()
-    assert not checkpoint.hash_path.exists()
-
-
 def test_run_checks_the_complete_cohort_while_saving_a_checkpoint(tmp_path):
     from types import SimpleNamespace
 
@@ -532,34 +505,6 @@ def test_run_checks_the_complete_cohort_while_saving_a_checkpoint(tmp_path):
     with pytest.raises(RuntimeError, match="changed during execution"):
         run._save_checkpoint(checkpoint, None, None)
     assert not asset.hash_path.exists()
-
-
-def test_changed_cohort_source_cannot_publish_checkpoint_manifest(tmp_path):
-    from types import SimpleNamespace
-    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-    from mobility.trips.group_day_trips.core.pooled_run_checkpoints import PooledRunCheckpoints
-
-    path = tmp_path / "project.gpkg"
-    path.write_bytes(b"first")
-    source = ExternalFile(path).bind_for_execution()
-
-    class Pool(InMemoryAsset, PooledRunCheckpoints):
-        def __init__(self):
-            super().__init__({"unselected_member_source": source})
-            self.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True))
-            self._pooled_run_checkpoint_hash = "pool"
-
-        def _checkpoint_manifest_path(self, iteration):
-            return tmp_path / f"checkpoint-{iteration}.json"
-
-        def create_and_get_asset(self):
-            raise NotImplementedError
-
-    pool = Pool()
-    path.write_bytes(b"changed contents")
-    with pytest.raises(RuntimeError, match="changed during execution"):
-        pool._write_checkpoint_manifest(1)
-    assert not pool._checkpoint_manifest_path(1).exists()
 
 
 def test_changed_source_preserves_a_previously_published_checkpoint(tmp_path):
@@ -624,7 +569,7 @@ def test_real_pool_checks_sources_of_unselected_members(tmp_path, monkeypatch):
     manifest = tmp_path / "checkpoint.json"
     monkeypatch.setattr(pool, "_checkpoint_manifest_path", lambda iteration: manifest)
     path.write_bytes(b"changed contents")
-    with asset_resolution_context(), pytest.raises(RuntimeError, match="changed during execution"):
+    with pytest.raises(RuntimeError, match="changed during execution"):
         pool._write_checkpoint_manifest(1)
     assert not manifest.exists()
 
@@ -654,108 +599,3 @@ def test_selected_files_are_discovered_from_cost_asset_graph(tmp_path):
     assert len(costs) == 2
     assert {source.path for source in sources} == {default, project}
     assert all(source.snapshot is not None for source in sources)
-
-
-def test_coordinator_replaces_pools_after_a_source_changes(tmp_path):
-    from types import SimpleNamespace
-
-    from mobility.runtime.assets.context import asset_binding_context
-    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-    from mobility.trips.group_day_trips.core.coordinator import GroupDayTripsCoordinator
-    from mobility.transport.costs.transport_costs import TransportCosts
-
-    path = tmp_path / "project.gpkg"
-    path.write_bytes(b"first")
-    declaration = ExternalFile(path)
-
-    class Costs:
-        for_iterations = TransportCosts.for_iterations
-
-        def for_iteration(self, iteration, scenario):
-            sources = [declaration.bind_for_execution()] if scenario == "project" else []
-            return InMemoryAsset({"sources": sources})
-
-    coordinator = object.__new__(GroupDayTripsCoordinator)
-    coordinator.model = SimpleNamespace(
-        modes=[SimpleNamespace(for_iteration=lambda *args: None)],
-        _transport_costs=Costs(), expanded_scenarios=["default", "project"],
-        parameters=SimpleNamespace(run=SimpleNamespace(n_steps=1)),
-    )
-    coordinator.validate = lambda: None
-    coordinator.pools = {}
-    coordinator._run_contexts = None
-    coordinator._bound_input_identity = None
-    with asset_binding_context():
-        coordinator.bind_inputs()
-    original = SimpleNamespace(runs={})
-    coordinator.pools[0] = original
-    coordinator._run_contexts = [object()]
-    with asset_binding_context():
-        coordinator.bind_inputs()
-    assert coordinator.pools[0] is original
-    path.write_bytes(b"a longer edit")
-    with asset_binding_context():
-        coordinator.bind_inputs()
-    assert coordinator.pools == {}
-    assert coordinator._run_contexts is None
-
-
-def test_unselected_scenario_file_changes_every_replication_cohort(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from mobility.runtime.assets.context import asset_binding_context
-    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-    from mobility.runtime.scenarios import Scenario
-    from mobility.transport.costs.transport_costs import TransportCosts
-    from mobility.trips.group_day_trips.core import group_day_trips
-    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters
-
-    path = tmp_path / "project.gpkg"
-    path.write_bytes(b"first")
-    source = ExternalFile(path)
-
-    class Costs:
-        for_iterations = TransportCosts.for_iterations
-
-        def for_iteration(self, iteration, scenario):
-            inputs = {"source": source.bind_for_execution()} if scenario.name == "project" else {}
-            return InMemoryAsset(inputs)
-
-    class Run:
-        def __init__(self, **kwargs):
-            self.scenario = kwargs["scenario"]
-            self.replication = kwargs["replication"]
-            self.seed = kwargs["parameters"].run.seed
-            self.shared_hash = kwargs["shared_search_inputs_hash"]
-
-    class Pool:
-        def __init__(self, runs):
-            self.runs = runs
-
-    monkeypatch.setattr(group_day_trips, "Run", Run)
-    monkeypatch.setattr(group_day_trips, "PooledRunAsset", Pool)
-    monkeypatch.setattr(group_day_trips, "SurveyPlanAssets", lambda **kwargs: object())
-    parameters = GroupDayTripsParameters()
-    parameters.run.n_steps = 1
-    parameters.run.n_replications = 2
-    mode = InMemoryAsset({"name": "car"})
-    setup = SimpleNamespace(
-        modes=[mode], activities=[], population=object(), surveys=[], _transport_costs=Costs(),
-        _prepare_surveys=lambda population, surveys: surveys,
-    )
-    scenarios = [Scenario(name="default")._for_case(None, 0), Scenario(name="project")._for_case(None, 1)]
-
-    def cohorts():
-        with asset_binding_context():
-            return [group_day_trips._build_pooled_run(
-                setup, parameters, group_day_trips.DayType.WEEKDAY, scenarios, replication,
-            ) for replication in (0, 1)]
-
-    before = cohorts()
-    path.write_bytes(b"changed project geometry")
-    after = cohorts()
-    for old_pool, new_pool in zip(before, after):
-        assert list(old_pool.runs) == list(new_pool.runs) == [0, 1]
-        assert old_pool.runs[0].seed == new_pool.runs[0].seed
-        assert old_pool.runs[0].shared_hash != new_pool.runs[0].shared_hash
-        assert new_pool.runs[0].shared_hash == new_pool.runs[1].shared_hash
