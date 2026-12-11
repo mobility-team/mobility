@@ -15,6 +15,7 @@ from mobility.population.census_localized_individuals import CensusLocalizedIndi
 from mobility.population.city_legal_population import CityLegalPopulation
 from mobility.population.countries import available_population_groups
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.runtime.population_segments import (
     PopulationSegment,
     validate_population_segments,
@@ -24,6 +25,8 @@ from mobility.spatial.admin_units import FrenchAdminUnits
 
 class Population(FileAsset):
     """Sample a synthetic population for the area."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,

@@ -2324,6 +2324,46 @@ def test_batch_runs_replications_in_order_with_their_seeds(test_data, monkeypatc
     assert observed == [(0, 108, 2, 1), (1, 109, 2, 1)]
 
 
+def test_warm_batch_inspects_each_replication_checkpoint_once(test_data, monkeypatch, tmp_path):
+    from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
+
+    setup = make_setup(test_data, n_steps=1, n_replications=2)
+    setup.parameters.outputs.checkpoint_each_step = True
+    archive = tmp_path / "service.zip"
+    archive.write_bytes(b"shared timetable")
+    setup.modes[0].routing_parameters = SimpleNamespace(gtfs_files=[str(archive)])
+    model = _test_model(setup)
+    batch = mobility.batch(rows=mobility.outputs.plan_steps(model, steps=1))
+    first = batch.compute()["rows"]
+    first.close()
+    checks = []
+    hashes = []
+    original = PooledRunAsset._find_checkpoint_resume
+    original_hash = GTFSData.file_sha256
+
+    def count(pool, **kwargs):
+        checks.append(next(iter(pool.runs.values())).replication)
+        return original(pool, **kwargs)
+
+    monkeypatch.setattr(PooledRunAsset, "_find_checkpoint_resume", count)
+    def count_hash(path):
+        hashes.append(str(path))
+        return original_hash(path)
+    monkeypatch.setattr(GTFSData, "file_sha256", count_hash)
+    batch.explain()
+    assert sorted(checks) == [0, 1]
+    assert hashes.count(str(archive)) == 1
+    checks.clear()
+    hashes.clear()
+    result = batch.compute()["rows"]
+    try:
+        assert result.collect().height > 0
+        assert sorted(checks) == [0, 1]
+        assert hashes.count(str(archive)) == 1
+    finally:
+        result.close()
+
+
 def test_cache_policy_cold_and_warm_measurement(test_data, tmp_path, monkeypatch):
     """Measure the same mixed batch with an empty and then populated project cache."""
     import os

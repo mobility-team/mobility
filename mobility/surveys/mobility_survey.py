@@ -5,6 +5,7 @@ import pandas as pd
 from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.surveys.zero_duration_activities import (
     _correct_zero_duration_activities,
 )
@@ -21,6 +22,8 @@ class MobilitySurvey(FileAsset):
     Methods:
         get_cached_asset: Returns the cached asset data as a dictionary of pandas DataFrames.
     """
+    cache_policy = CachePolicy.PERSISTENT
+
     
     def __init__(
         self,

@@ -1042,6 +1042,25 @@ def test_003_french_gtfs_area_filter_adds_parent_commune_codes(monkeypatch):
     assert area_filter.regions == {"11"}
 
 
+def test_french_source_filter_resolves_transport_zone_asset(monkeypatch):
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.runtime.assets.resolver import asset_resolution_context
+
+    zones = gpd.GeoDataFrame({"local_admin_unit_id": ["fr-75101"]}, geometry=[box(2, 48, 3, 49)], crs=4326)
+
+    class Zones(InMemoryAsset):
+        def create_and_get_asset(self):
+            return zones
+
+    source = object.__new__(GTFSSources)
+    source.transport_zones = Zones({})
+    seen = []
+    monkeypatch.setattr(FrenchGTFSAreaFilter, "from_transport_zones", lambda value: seen.append(value) or "filter")
+    with asset_resolution_context():
+        assert source.build_french_area_filter() == "filter"
+    assert seen == [zones]
+
+
 def test_003_transport_data_gouv_insert_data_prefilters_catalog_with_covered_area(monkeypatch):
     catalog_payload = [
         {

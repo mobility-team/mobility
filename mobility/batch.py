@@ -57,7 +57,7 @@ class PooledStep:
     step: int
 
 
-def build_execution_plan(roots):
+def build_execution_plan(roots, *, include_descriptions=True):
     """Bind outputs and inspect the shared graph without computing assets."""
     nodes = []
     visited = set()
@@ -107,20 +107,18 @@ def build_execution_plan(roots):
     for index, node in enumerate(nodes):
         labels.setdefault(str(id(node)), f"dependency_{index + 1}")
     for planner, requests in simulation_requests.items():
-        description = planner._explain_requests(requests)
-        for info in description["outputs"].values():
-            if "shared_with" in info:
-                info["shared_with"] = [labels.get(name, name) for name in info["shared_with"]]
-        description["outputs"] = {labels[name]: info for name, info in description["outputs"].items()}
-        for lane in description["lanes"]:
-            lane["step_outputs"] = {
-                step: [labels[name] for name in names]
-                for step, names in lane["step_outputs"].items()
-            }
-        descriptions[planner] = description
+        planner._validate_requests(requests)
+    planned = [getattr(request, "metric", request)
+               for requests in simulation_requests.values() for request in requests.values()]
+    SimulationRunner.validate_external_inputs(
+        context.run for request in planned
+        for context in (request.run_contexts if isinstance(request, ScopedRunTable)
+                        else request.results.run_contexts)
+    )
     graph_edges = []
     pooled_steps = []
     pooled_runs = []
+    fallback_planners = set()
     for planner, requests in simulation_requests.items():
         planned_requests = [getattr(request, "metric", request) for request in requests.values()]
         runner = SimulationRunner(requests=planned_requests, resolver=None)
@@ -135,14 +133,7 @@ def build_execution_plan(roots):
                     and not runner._metric_is_cached(request)]
         simulation_inputs = runner._unique_requests([*simulation_inputs, *fallback])
         if fallback:
-            description = descriptions[planner]
-            description["fallback_reason"] = (
-                "Some dependencies do not declare step requirements; "
-                "the affected cohort uses complete execution."
-            )
-            for lane in description["lanes"]:
-                lane["simulation_steps"] = lane["configured_steps"]
-                lane["computations"] = ["Use complete cohort execution because requirements are unknown"]
+            fallback_planners.add(planner)
         coordinators = []
         for request in simulation_inputs:
             contexts = getattr(request, "run_contexts", None)
@@ -182,6 +173,30 @@ def build_execution_plan(roots):
                 graph_edges.extend((current, request)
                                    for request in pool_plan.consumers_by_step.get(step, ()))
                 previous = current
+
+    if include_descriptions:
+        for planner, requests in simulation_requests.items():
+            description = planner._explain_requests(
+                requests, pooled_plans=pooled_runs, validate_external=False,
+            )
+            for info in description["outputs"].values():
+                if "shared_with" in info:
+                    info["shared_with"] = [labels.get(name, name) for name in info["shared_with"]]
+            description["outputs"] = {labels[name]: info for name, info in description["outputs"].items()}
+            for lane in description["lanes"]:
+                lane["step_outputs"] = {
+                    step: [labels[name] for name in names]
+                    for step, names in lane["step_outputs"].items()
+                }
+            if planner in fallback_planners:
+                description["fallback_reason"] = (
+                    "Some dependencies do not declare step requirements; "
+                    "the affected cohort uses complete execution."
+                )
+                for lane in description["lanes"]:
+                    lane["simulation_steps"] = lane["configured_steps"]
+                    lane["computations"] = ["Use complete cohort execution because requirements are unknown"]
+            descriptions[planner] = description
 
     unique_roots = {asset_graph_key(asset): asset for asset in graph_roots}
     graph = build_asset_graph_from_roots(list(unique_roots.values()), include_node_data=False)
@@ -243,7 +258,7 @@ def build_execution_plan(roots):
     consumer_counts = {key: sum(key in task.asset_keys for task in tasks) for key in shared_assets}
     cache_actions = []
     stale_dependencies = {}
-    for item in nx.topological_sort(graph):
+    for item in nx.topological_sort(graph) if include_descriptions else ():
         upstream_stale = any(stale_dependencies[parent] for parent in graph.predecessors(item))
         stale_dependencies[item] = upstream_stale
         if not isinstance(item, Asset):
@@ -597,7 +612,7 @@ class Batch:
         # Binding requests can resolve inputs, so it must share the same
         # execution context and cleanup as the actual calculations.
         with asset_resolution_context() as resolver:
-            plan = build_execution_plan(self.outputs)
+            plan = build_execution_plan(self.outputs, include_descriptions=False)
             for node in plan.nodes:
                 if (node.kind == "transition_waterfall" and
                         not node.model.parameters.outputs.cache_step_events):

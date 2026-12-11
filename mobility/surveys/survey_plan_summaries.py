@@ -5,6 +5,7 @@ import pathlib
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 from .survey_plan_steps import MobilitySurveyPlanSteps
 from .survey_plans import MobilitySurveyPlans
@@ -18,6 +19,8 @@ class MobilitySurveyPlanSummaries(FileAsset):
     repeated recomputation of duration and demand statistics when the
     grouped day-trips model initializes survey-based priors.
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,

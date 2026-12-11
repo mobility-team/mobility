@@ -12,6 +12,7 @@ from shapely.geometry import Point
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.spatial.study_area import StudyArea, StudyAreaParameters
 from mobility.spatial.osm import OSMData
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
@@ -58,6 +59,8 @@ class TransportZones(FileAsset):
         Create and retrieve transport zones with the given inputs.
 
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
             self,

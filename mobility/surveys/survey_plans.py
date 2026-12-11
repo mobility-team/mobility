@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 if TYPE_CHECKING:
     from .survey_plan_steps import MobilitySurveyPlanSteps
@@ -19,6 +20,8 @@ class MobilitySurveyPlans(FileAsset):
     mass and the segment keys used later to join survey plans to demand
     groups in the grouped day-trips model.
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,

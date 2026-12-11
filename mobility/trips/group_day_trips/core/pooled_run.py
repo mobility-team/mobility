@@ -304,7 +304,8 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         resume_iteration = 0
         if self.parameters.outputs.checkpoint_each_step:
             resume_iteration = self._prepare_checkpoint_resume(needs_mnl_flows=needs_mnl_flows,
-                                                               record_diagnostics=record_diagnostics)
+                                                               record_diagnostics=record_diagnostics,
+                                                               resume_iteration=requirements.resume_step)
             for run in self.runs.values():
                 for asset in run.iteration_state_assets:
                     asset._checkpoint_saved = False

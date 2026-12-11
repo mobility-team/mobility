@@ -185,9 +185,21 @@ origin–destination flows, excluding trips within one zone by default. Set
 `color`, `opacity`, `zones_color`, and optional `label_data`, `label_sizes` and
 `label_color` to control its appearance. `mode="count"` returns unweighted
 plan-step row counts by mode. A plot is exported only when `destination` is set.
-For labels ranked by represented departures, pass a plan-step table and the
-transport-zone asset to `mobility.reports.prominent_cities`, then use the
+For labels ranked by represented departures, request `plan_steps`, transport
+zones and the study area in the same batch. Pass their returned values to
+`mobility.reports.prominent_cities(rows, zones, study_area)`, then use the
 returned GeoDataFrame as `label_data`.
+
+```python
+batch = mobility.batch(
+    rows=mobility.outputs.plan_steps(day_trips, steps=1),
+    zones=mobility.outputs.asset(transport_zones),
+    area=mobility.outputs.asset(transport_zones.study_area),
+)
+results = batch.compute()
+labels = mobility.reports.prominent_cities(results["rows"], results["zones"], results["area"])
+results["rows"].close()
+```
 
 ## Network geometry and animations
 

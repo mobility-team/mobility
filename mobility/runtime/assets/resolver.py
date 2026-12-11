@@ -52,6 +52,10 @@ class AssetResolver:
         # context. A key identifies the logical cached file, not just one Python
         # object instance.
         self.prepared_asset_keys = set()
+        # A later requested output must still see that an ancestor changed.
+        self.rebuilt_asset_keys = set()
+        self.validated_run_ids = set()
+        self.external_file_fingerprints = {}
 
         # Dependency graphs already built during this context. These graphs are
         # pure structure, so they can be reused safely while the same execution
@@ -77,6 +81,8 @@ class AssetResolver:
         self._spill_directory: tempfile.TemporaryDirectory | None = None
         self._temporary_file_directories: dict[tuple, tempfile.TemporaryDirectory] = {}
         self._temporary_file_paths: dict[tuple, pathlib.Path | dict[str, pathlib.Path]] = {}
+        self._returned_file_directories: set[tuple] = set()
+        self._returned_spill_directory: tempfile.TemporaryDirectory | None = None
         self.active_pooled_run = None
         self.simulation_step_result = None
 
@@ -271,7 +277,7 @@ class AssetResolver:
         if spill is not None:
             spill.unlink(missing_ok=True)
         directory = self._temporary_file_directories.pop(key, None)
-        if directory is not None:
+        if directory is not None and key not in self._returned_file_directories:
             directory.cleanup()
         self._temporary_file_paths.pop(key, None)
         self.execution_cost_output_paths.pop(key, None)
@@ -288,8 +294,9 @@ class AssetResolver:
             if self._spill_directory is not None:
                 self._spill_directory.cleanup()
                 self._spill_directory = None
-            for directory in self._temporary_file_directories.values():
-                directory.cleanup()
+            for key, directory in self._temporary_file_directories.items():
+                if key not in self._returned_file_directories:
+                    directory.cleanup()
             self._temporary_file_directories.clear()
             self._temporary_file_paths.clear()
             self.execution_cost_output_paths.clear()
@@ -298,7 +305,17 @@ class AssetResolver:
     def own_returned_files(self, value: Any) -> Any:
         """Give returned execution-owned paths their own removable directory."""
         if isinstance(value, pathlib.Path):
-            directories = list(self._temporary_file_directories.values())
+            for key, directory in self._temporary_file_directories.items():
+                root = pathlib.Path(directory.name)
+                try:
+                    value.relative_to(root)
+                except ValueError:
+                    continue
+                self._returned_file_directories.add(key)
+                result = OwnedPath(value)
+                result._directory_owner = directory
+                return result
+            directories = []
             if self._spill_directory is not None:
                 directories.append(self._spill_directory)
             for directory in directories:
@@ -307,9 +324,19 @@ class AssetResolver:
                     relative = value.relative_to(root)
                 except ValueError:
                     continue
-                owner = tempfile.TemporaryDirectory(prefix="result-", dir=temporary_folder())
+                if self._returned_spill_directory is None:
+                    self._returned_spill_directory = tempfile.TemporaryDirectory(
+                        prefix="result-", dir=temporary_folder()
+                    )
+                owner = self._returned_spill_directory
                 try:
-                    shutil.copytree(root, owner.name, dirs_exist_ok=True)
+                    target = pathlib.Path(owner.name) / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if not target.exists():
+                        if value.is_dir():
+                            shutil.copytree(value, target)
+                        else:
+                            shutil.copy2(value, target)
                     check_temporary_disk_limit()
                 except BaseException:
                     owner.cleanup()
@@ -553,10 +580,10 @@ class AssetResolver:
         if spill_path is not None and spill_path.exists():
             spill_path.unlink()
         output_path = self.execution_cost_output_paths.pop(asset_key, None)
-        if output_path is not None:
+        if output_path is not None and asset_key not in self._returned_file_directories:
             output_path.unlink(missing_ok=True)
         directory = self._temporary_file_directories.pop(asset_key, None)
-        if directory is not None:
+        if directory is not None and asset_key not in self._returned_file_directories:
             directory.cleanup()
         self._temporary_file_paths.pop(asset_key, None)
 
@@ -600,6 +627,12 @@ class AssetResolver:
             # This asset was already checked or rebuilt during the current
             # execution. Do not ask the filesystem about it again.
             if dependency_asset_key in self.prepared_asset_keys:
+                if dependency_asset_key in self.rebuilt_asset_keys:
+                    asset_keys_to_rebuild.update(
+                        asset_graph_key(item)
+                        for item in nx.descendants(dependency_graph, dependency_asset)
+                        if asset_graph_key(item) not in self.prepared_asset_keys
+                    )
                 continue
 
             if (getattr(dependency_asset, "cache_policy", None) is CachePolicy.TRANSIENT
@@ -629,6 +662,7 @@ class AssetResolver:
                     )
                 else:
                     self._rebuild_asset(dependency_asset)
+                self.rebuilt_asset_keys.add(dependency_asset_key)
 
             # Mark the asset as prepared whether it was rebuilt or already
             # valid. Later reads in the same execution can skip it.

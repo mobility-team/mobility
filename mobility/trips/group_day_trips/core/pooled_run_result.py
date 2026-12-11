@@ -26,6 +26,7 @@ class SimulationRequirements:
     flow_change: bool
     record_diagnostics: bool = False
     traffic_steps: frozenset[int] = frozenset()
+    resume_step: int | None = None
 
 
 @dataclass(frozen=True)

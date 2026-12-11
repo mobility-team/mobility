@@ -5496,6 +5496,8 @@ def test_batch_plans_hidden_simulation_dependency_of_an_asset(tmp_path, monkeypa
     preview = batch.explain()
     assert preview["simulation_plans"]
     assert "unreturned asset dependency" in preview["simulation_plans"][0]["outputs"]
+    monkeypatch.setattr(model._planner, "_explain_requests",
+                        lambda *args, **kwargs: pytest.fail("compute should not format a preview"))
     assert batch.compute()["count"] > 0
 
 

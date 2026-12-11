@@ -13,6 +13,8 @@ from shapely import wkb
 from shapely.ops import unary_union
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.runtime.assets.input_hashing import hash_inputs, normalize_for_hash
 from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
 from mobility.transport.modes.public_transport.gtfs.gtfs_area_filter import (
@@ -25,6 +27,8 @@ from mobility.countries import normalize_country_codes
 
 class GTFSSources(FileAsset):
     """Project SQLite file that freezes the GTFS sources used by a run."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     schema_version = "4"
     def __init__(
@@ -230,7 +234,7 @@ class GTFSSources(FileAsset):
         transport_zones = self.transport_zones
         if transport_zones is None:
             return None
-        if hasattr(transport_zones, "get"):
+        if isinstance(transport_zones, Asset):
             transport_zones = transport_zones._get()
         return FrenchGTFSAreaFilter.from_transport_zones(transport_zones)
 
@@ -616,6 +620,8 @@ class GTFSSources(FileAsset):
 
 class GTFSSourceSelection(FileAsset):
     """Reuse the same frozen feed selection across scenario and iteration variants."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(self, sources: GTFSSources, transport_zones, sources_sha256: str):
         super().__init__(

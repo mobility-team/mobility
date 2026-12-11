@@ -6,6 +6,7 @@ import pathlib
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 DISTANCE_BIN_BREAKS = [0.0, 1.0, 5.0, 10.0, 20.0, 40.0, 80.0, 1e6]
 TIME_BIN_BREAKS_MINUTES = [0.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 1e9]
@@ -65,6 +66,8 @@ def to_calibration_plan_steps(
 
 class PopulationWeightedCalibrationPlanSteps(FileAsset):
     """Persist survey-weighted plan steps prepared for calibration."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,

@@ -1526,7 +1526,7 @@ class GroupDayTripsResultMetrics:
         """Return cached transport-zone map helpers for this result set."""
         if self._transport_zone_maps is None:
             population = getattr(self.results.first_run, "population", None)
-            if not callable(getattr(population, "get", None)):
+            if not callable(getattr(population, "_get", None)):
                 population = None
             self._transport_zone_maps = TransportZoneMaps(
                 self.results.transport_zones,

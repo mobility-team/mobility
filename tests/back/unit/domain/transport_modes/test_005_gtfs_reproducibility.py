@@ -512,6 +512,42 @@ def test_bound_run_rejects_changed_pinned_gtfs_archive(tmp_path, source_run):
         run._validate_external_inputs()
 
 
+def test_cohort_validation_hashes_shared_gtfs_files_once(tmp_path, source_run, monkeypatch):
+    from types import SimpleNamespace
+    from mobility.runtime.scenarios import Scenario
+    from mobility.trips.group_day_trips.core.run import Run
+    from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
+
+    sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
+    with asset_resolution_context():
+        router = GTFSRouter(source_run["zones"], sources).bind_for_execution()
+        router._get()
+    runs = []
+    for name in ("default", "project"):
+        run = object.__new__(Run)
+        run.modes = [InMemoryAsset({"router": router})]
+        run.scenario_context = Scenario(name=name)
+        run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1))
+        run._timetable_hashes = {}
+        run._geometry_hashes = {}
+        run.pooled_run = None
+        runs.append(run)
+    hashes = []
+    original = GTFSData.file_sha256
+
+    def count(path):
+        hashes.append(str(path))
+        return original(path)
+
+    monkeypatch.setattr(GTFSData, "file_sha256", count)
+    with asset_resolution_context():
+        SimulationRunner.validate_external_inputs(runs)
+        SimulationRunner.validate_external_inputs(runs)
+    assert str(sources.cache_path) in hashes
+    assert str(router.gtfs_data[0].cache_path["zip"]) in hashes
+    assert len(hashes) == len(set(hashes))
+
+
 def test_sqlite_content_change_changes_downstream_hash(tmp_path, source_run):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
     with asset_resolution_context():

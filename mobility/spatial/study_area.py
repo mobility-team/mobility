@@ -11,6 +11,7 @@ from typing import Annotated
 
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.spatial.local_admin_units import LocalAdminUnits
 
 
@@ -33,6 +34,8 @@ class StudyArea(FileAsset):
         filter_within_radius: Filter local admin units within a specified radius.
         create_study_area_boundary:
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
             self,

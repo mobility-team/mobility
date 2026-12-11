@@ -33,14 +33,16 @@ class PooledRunCheckpoints:
 
         return resume_iteration
 
-    def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True, record_diagnostics: bool = False) -> int:
+    def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True, record_diagnostics: bool = False,
+                                   resume_iteration: int | None = None) -> int:
         """Find the last consecutive completed step shared by the pooled run."""
         if not self.parameters.outputs.checkpoint_each_step:
             return 0
         self._clear_resume_checkpoint_loaders()
-        resume_iteration = self._find_checkpoint_resume(
-            needs_mnl_flows=needs_mnl_flows, record_diagnostics=record_diagnostics,
-        )
+        if resume_iteration is None:
+            resume_iteration = self._find_checkpoint_resume(
+                needs_mnl_flows=needs_mnl_flows, record_diagnostics=record_diagnostics,
+            )
 
         for run in self.runs.values():
             for state_asset in run.iteration_state_assets:

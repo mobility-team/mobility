@@ -128,7 +128,8 @@ class GroupDayTripsResultPlanner:
         """Describe requested work and check existing files without running it."""
         return self._explain_requests(requests)
 
-    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> dict[str, Any]:
+    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest],
+                          *, pooled_plans=(), validate_external=True) -> dict[str, Any]:
         """Describe the named requests in this scope."""
         self._validate_requests(requests)
         rendered_types = {name: request.result_type for name, request in requests.items()
@@ -150,7 +151,8 @@ class GroupDayTripsResultPlanner:
                 if id(context.run) not in seen_contexts:
                     contexts.append((context, owner))
                     seen_contexts.add(id(context.run))
-        SimulationRunner.validate_external_inputs(context.run for context, _ in contexts)
+        if validate_external:
+            SimulationRunner.validate_external_inputs(context.run for context, _ in contexts)
         lanes = {}
         lane_coordinators = {}
         for context, owner in contexts:
@@ -238,9 +240,14 @@ class GroupDayTripsResultPlanner:
             lane_needs_simulation = bool(lane_requests)
             pool_plan = None
             if lane_needs_simulation and hasattr(coordinator, "_advance_pooled_run_step"):
-                pool_plan = SimulationRunner(requests=lane_requests, resolver=None).plan_pooled_run(
-                    coordinator, lane_requests,
-                )
+                keys = {asset_graph_key(request) for request in lane_requests}
+                pool_plan = next((plan for plan in pooled_plans
+                                  if plan.coordinator is coordinator
+                                  and {asset_graph_key(request) for request in plan.requests} == keys), None)
+                if pool_plan is None:
+                    pool_plan = SimulationRunner(requests=lane_requests, resolver=None).plan_pooled_run(
+                        coordinator, lane_requests,
+                    )
                 final_costs = pool_plan.requirements.final_outputs
                 inner_flows = pool_plan.requirements.mnl_flows
             else:

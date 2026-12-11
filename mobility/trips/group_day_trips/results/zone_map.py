@@ -257,7 +257,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
         if not scopes:
             raise ValueError("No values are available for the selected map scope and mode.")
         population = getattr(builder.results.first_run, "population", None)
-        if not callable(getattr(population, "get", None)):
+        if not callable(getattr(population, "_get", None)):
             population = None
         maps = TransportZoneMaps(builder.results.transport_zones, population=population,
                                  max_labels=max_labels, simplify_tolerance=simplify_tolerance)

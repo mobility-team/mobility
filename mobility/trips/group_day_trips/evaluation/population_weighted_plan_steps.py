@@ -7,6 +7,7 @@ from typing import Any
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.surveys import SurveyPlanAssets
 
 
@@ -56,6 +57,8 @@ def _weight_reference_observations(observations: pl.DataFrame) -> pl.DataFrame:
 
 class PopulationWeightedPlanSteps(FileAsset):
     """Persist survey plan steps expanded and weighted by model demand groups."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,
@@ -198,6 +201,8 @@ class PopulationWeightedPlanSteps(FileAsset):
 
 class PopulationWeightedSurveyReferenceSteps(FileAsset):
     """Expand individual survey-day steps to demand groups for reference metrics."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,

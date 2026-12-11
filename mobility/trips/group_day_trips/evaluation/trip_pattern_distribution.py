@@ -6,6 +6,7 @@ import pathlib
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 from .calibration_plan_steps import distance_bin_expr
 
@@ -174,6 +175,8 @@ def build_trip_pattern_distribution(
 
 class PopulationWeightedTripPatternDistribution(FileAsset):
     """Persist the expected survey-weighted trip-pattern distribution."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(self, *, survey_reference_plan_steps: FileAsset, surveys, is_weekday: bool) -> None:
         project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])

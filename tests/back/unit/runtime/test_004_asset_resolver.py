@@ -73,6 +73,60 @@ def test_single_asset_is_executed_by_a_batch(tmp_path):
     assert mobility.batch(value=mobility.outputs.asset(asset)).compute() == {"value": "created-single"}
 
 
+def test_persistent_domain_assets_declare_their_policy():
+    from mobility.spatial.transport_zones import TransportZones
+    from mobility.surveys.survey_plan_steps import MobilitySurveyPlanSteps
+    from mobility.surveys.survey_plans import MobilitySurveyPlans
+    from mobility.transport.costs.path.path_travel_costs import PathTravelCostsTable
+    from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import PopulationWeightedPlanSteps
+
+    for asset_class in (TransportZones, MobilitySurveyPlanSteps, MobilitySurveyPlans, PopulationWeightedPlanSteps):
+        assert asset_class.__dict__["cache_policy"] is CachePolicy.PERSISTENT
+    assert PathTravelCostsTable.__dict__["cache_policy"] is CachePolicy.REUSE_FILE_WRITE_TEMPORARY
+
+
+@pytest.mark.parametrize("order", ["child_only", "child_first", "parent_first"])
+def test_rebuilt_dependency_invalidates_later_requested_child(tmp_path, order):
+    import mobility
+
+    class Parent(FileAsset):
+        def __init__(self):
+            super().__init__({"name": "parent"}, tmp_path / "parent.txt")
+
+        def get_cached_asset(self):
+            return self.cache_path.read_text(encoding="utf-8")
+
+        def create_and_get_asset(self):
+            self.cache_path.write_text("new", encoding="utf-8")
+            return "new"
+
+    class Child(FileAsset):
+        def __init__(self, parent):
+            super().__init__({"parent": parent}, tmp_path / "child.txt")
+
+        def get_cached_asset(self):
+            return self.cache_path.read_text(encoding="utf-8")
+
+        def create_and_get_asset(self):
+            value = self.inputs["parent"]._get()
+            self.cache_path.write_text(value, encoding="utf-8")
+            return value
+
+    parent = Parent()
+    child = Child(parent)
+    parent.cache_path.write_text("old", encoding="utf-8")
+    parent.hash_path.write_text("stale", encoding="utf-8")
+    child.cache_path.write_text("old", encoding="utf-8")
+    child.update_hash(child.inputs_hash)
+    outputs = {"parent": mobility.outputs.asset(parent), "child": mobility.outputs.asset(child)}
+    if order == "child_only":
+        outputs.pop("parent")
+    elif order == "child_first":
+        outputs = dict(reversed(list(outputs.items())))
+    expected = {name: "new" for name in outputs}
+    assert mobility.batch(**outputs).compute() == expected
+
+
 def test_private_asset_resolution_requires_execution_context(tmp_path):
     from mobility.runtime.assets.planning import PreviewRequiresExecution, asset_planning_context
 
@@ -262,6 +316,47 @@ def test_returned_temporary_file_and_lazy_table_outlive_batch(tmp_path, monkeypa
     path.close()
     rows.close()
     assert not path.exists()
+
+
+def test_returned_files_share_ownership_without_copying(tmp_path, monkeypatch):
+    import mobility
+
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    monkeypatch.setenv("MOBILITY_TEMPORARY_DISK_LIMIT_BYTES", "3072")
+
+    class TwoFiles(FileAsset):
+        cache_policy = CachePolicy.TRANSIENT
+
+        def __init__(self):
+            super().__init__({}, {"first": tmp_path / "first", "second": tmp_path / "second"})
+
+        def create_and_get_asset(self):
+            for path in self.cache_path.values():
+                path.write_bytes(b"x" * 1024)
+            return self.cache_path
+
+        def get_cached_asset(self):
+            return self.cache_path
+
+    files = mobility.batch(files=mobility.outputs.asset(TwoFiles())).compute()["files"]
+    assert files["first"].read_bytes() == files["second"].read_bytes() == b"x" * 1024
+    assert files["first"]._directory_owner is files["second"]._directory_owner
+    files["first"].close()
+    assert not files["second"].exists()
+
+
+def test_returned_spill_files_are_copied_once_and_share_ownership(tmp_path, monkeypatch):
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    asset = InMemoryAsset({"name": "spill"})
+    with asset_resolution_context() as resolver:
+        source = resolver.temporary_asset_path(asset, suffix=".txt")
+        source.write_text("value", encoding="utf-8")
+        first, second = resolver.own_returned_files([source, source])
+        assert first == second
+        assert first._directory_owner is second._directory_owner
+    assert first.read_text(encoding="utf-8") == "value"
+    first.close()
+    assert not second.exists()
 
 
 def test_failed_temporary_file_build_cleans_scratch(tmp_path, monkeypatch):

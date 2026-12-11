@@ -69,7 +69,16 @@ from mobility.transport.modes.public_transport.custom_gtfs import CustomGTFS
 from mobility.transport.graphs.modified.modifiers.speed_modifier import SpeedModifier, geometry_file_hashes
 
 
-def _timetable_file_hashes(modes, scenario, n_steps):
+def _file_fingerprint(path, fingerprints):
+    if fingerprints is None:
+        return GTFSData.file_sha256(path)
+    key = str(path)
+    if key not in fingerprints:
+        fingerprints[key] = GTFSData.file_sha256(path)
+    return fingerprints[key]
+
+
+def _timetable_file_hashes(modes, scenario, n_steps, fingerprints=None):
     """Identify external timetables used by this run, including final costs."""
     hashes = {}
     for mode in modes:
@@ -85,11 +94,11 @@ def _timetable_file_hashes(modes, scenario, n_steps):
                 continue
             for source in GTFSRouter.normalize_gtfs_files(selected):
                 if not isinstance(source, CustomGTFS) and source not in hashes:
-                    hashes[source] = GTFSData.file_sha256(source)
+                    hashes[source] = _file_fingerprint(source, fingerprints)
     return hashes
 
 
-def _frozen_gtfs_inputs_changed(modes):
+def _frozen_gtfs_inputs_changed(modes, fingerprints=None):
     """Check pinned source snapshots and locally available archives before reuse."""
     seen = set()
     for mode in modes:
@@ -105,7 +114,7 @@ def _frozen_gtfs_inputs_changed(modes):
                 key = (str(path), expected)
                 if key not in seen:
                     seen.add(key)
-                    if not path.is_file() or GTFSData.file_sha256(path) != expected:
+                    if not path.is_file() or _file_fingerprint(path, fingerprints) != expected:
                         return True
             for feed in item.inputs.get("gtfs_data", []):
                 expected = feed.inputs.get("sha256")
@@ -113,7 +122,7 @@ def _frozen_gtfs_inputs_changed(modes):
                 key = (str(path), expected)
                 if expected is not None and key not in seen and path.is_file():
                     seen.add(key)
-                    if GTFSData.file_sha256(path) != expected:
+                    if _file_fingerprint(path, fingerprints) != expected:
                         return True
     return False
 
@@ -300,14 +309,14 @@ class Run:
             "final_iteration_state": self.final_iteration_state,
         })
 
-    def _validate_external_inputs(self) -> None:
+    def _validate_external_inputs(self, *, fingerprints=None) -> None:
         """Reject a run whose declared external files have changed in place."""
         if (
-            _timetable_file_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
+            _timetable_file_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps, fingerprints)
             != self._timetable_hashes
             or _road_geometry_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
             != self._geometry_hashes
-            or _frozen_gtfs_inputs_changed(self.modes)
+            or _frozen_gtfs_inputs_changed(self.modes, fingerprints)
         ):
             raise RuntimeError(
                 "A timetable, GTFS source, or road geometry file changed after this model was created. "

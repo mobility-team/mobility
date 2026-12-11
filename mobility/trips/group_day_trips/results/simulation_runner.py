@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.context import current_resolver
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
 from mobility.trips.group_day_trips.core.pooled_run_result import SimulationRequirements
 
@@ -48,7 +49,9 @@ class SimulationRunner:
     @staticmethod
     def validate_external_inputs(runs) -> None:
         """Check every member of the cohort, even for filtered results."""
+        resolver = current_resolver.get()
         checked = set()
+        fingerprints = {} if resolver is None else resolver.external_file_fingerprints
         for run in runs:
             coordinator = getattr(run, "pooled_run", None)
             members = getattr(coordinator, "runs", {}).values() if coordinator else [run]
@@ -56,9 +59,16 @@ class SimulationRunner:
                 if id(member) in checked:
                     continue
                 checked.add(id(member))
+                if resolver is not None and id(member) in resolver.validated_run_ids:
+                    continue
                 validate = getattr(member, "_validate_external_inputs", None)
                 if callable(validate):
-                    validate()
+                    if hasattr(member, "_timetable_hashes"):
+                        validate(fingerprints=fingerprints)
+                    else:
+                        validate()
+                    if resolver is not None:
+                        resolver.validated_run_ids.add(id(member))
 
     @staticmethod
     def _unique_requests(
@@ -571,7 +581,8 @@ class SimulationRunner:
                         if pool_plan is None:
                             # Cache state may have changed since the batch was planned.
                             pool_plan = self.plan_pooled_run(coordinator, coordinator_requests)
-                        coordinator._get(step_consumer=consume_lane_step, requirements=pool_plan.requirements)
+                        requirements = replace(pool_plan.requirements, resume_step=pool_plan.resume_step)
+                        coordinator._get(step_consumer=consume_lane_step, requirements=requirements)
                         strict_steps = {
                             iteration for request in coordinator_requests
                             if asset_graph_key(request) in strict_inputs
