@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import geopandas as gpd
 from shapely.geometry import LineString, Polygon
 
@@ -16,7 +17,7 @@ class FakeTransportZones(InMemoryAsset):
         self.inputs = {"study_area": FakeStudyArea(boundary_path)}
         self.was_called = False
 
-    def get(self):
+    def _resolve(self, resolver):
         self.was_called = True
 
 
@@ -36,6 +37,7 @@ class FakeGeofabrikRegions:
             },
             crs=4326,
         )
+    _get = get
 
 
 class FakeGeofabrikExtract:
@@ -49,6 +51,7 @@ class FakeOSMCountryBorder:
 
     def get(self):
         return self.path
+    _get = get
 
 
 def test_border_crossing_modifier_keeps_only_borders_crossing_the_study_area(monkeypatch):
@@ -86,7 +89,7 @@ def test_border_crossing_modifier_keeps_only_borders_crossing_the_study_area(mon
         geofabrik_extract_date="240101",
     )
 
-    result = modifier.get()
+    result = resolve_for_test(modifier)
 
     assert transport_zones.was_called
     assert result["has_borders"] is True

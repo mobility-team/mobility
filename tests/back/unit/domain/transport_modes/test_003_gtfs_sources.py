@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import datetime as dt
 import json
 import sqlite3
@@ -42,7 +43,7 @@ def test_coverage_reads_stops_inside_gtfs_folder(tmp_path, monkeypatch, folder):
     archive_path = tmp_path / "feed.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:
         archive.writestr(folder + "stops.txt", "stop_lon,stop_lat\n2,48\n3,49\n")
-    monkeypatch.setattr(GTFSData, "get", lambda self: {"zip": archive_path})
+    monkeypatch.setattr(GTFSData, "_get", lambda self: {"zip": archive_path})
     provider = FrenchGTFS(dt.date(2026, 9, 1), "2026-09-01T00:00:00Z")
 
     coverage = provider.derive_coverage_from_gtfs_url(
@@ -94,8 +95,8 @@ def test_003_gtfs_router_tracks_sources_as_input(tmp_path, monkeypatch):
 
     snapshot = tmp_path / "snapshot.sqlite"
     snapshot.write_bytes(b"frozen test inputs")
-    monkeypatch.setattr(sources, "get", lambda: snapshot)
-    monkeypatch.setattr(GTFSSourceSelection, "get", lambda self: pd.DataFrame())
+    monkeypatch.setattr(sources, "_get", lambda: snapshot)
+    monkeypatch.setattr(GTFSSourceSelection, "_get", lambda self: pd.DataFrame())
     router = GTFSRouter(transport_zones=transport_zones, gtfs_sources=sources)
 
     assert router.inputs["gtfs_sources"] is sources
@@ -126,6 +127,7 @@ def test_003_public_transport_graph_gets_countries_from_actual_zones():
                 geometry=[box(0.0, 0.0, 1.0, 1.0), box(6.0, 46.0, 7.0, 47.0)],
                 crs=4326,
             )
+        _get = get
 
     assert PublicTransportGraph.get_countries(None, FakeTransportZones()) == ["ch", "fr"]
 
@@ -175,7 +177,7 @@ def test_003_gtfs_sources_create_missing_file_in_user_folder(tmp_path, monkeypat
     monkeypatch.setattr(GTFSData, "download_gtfs_files", lambda rows: [
         {"zip": archive, "metadata": metadata} for row in rows
     ])
-    assert sources.get() == sources.cache_path
+    assert resolve_for_test(sources) == sources.cache_path
     assert sources.cache_path.parent == folder
     assert sources.cache_path.exists()
     assert sources.cache_path.name.endswith("gtfs_sources_2025-01-01_fr_archived.sqlite")
@@ -230,7 +232,7 @@ def test_003_gtfs_sources_use_existing_file_without_provider_calls(tmp_path, mon
         lambda: {"fr": ProviderThatShouldNotRun},
     )
 
-    assert sources.get() == sources.cache_path
+    assert resolve_for_test(sources) == sources.cache_path
 
 
 def test_003_gtfs_sources_preserve_invalid_existing_file(tmp_path, monkeypatch):
@@ -265,7 +267,7 @@ def test_003_gtfs_sources_preserve_invalid_existing_file(tmp_path, monkeypatch):
     sources.cache_path.write_bytes(b"corrupt SQLite")
     before = sources.cache_path.read_bytes()
     with pytest.raises(ValueError, match="Invalid or incompatible"):
-        sources.get()
+        resolve_for_test(sources)
     assert sources.cache_path.read_bytes() == before
 
 
@@ -304,7 +306,7 @@ def test_003_gtfs_sources_failed_build_does_not_leave_final_sqlite(tmp_path, mon
     sources = GTFSSources("2025-01-01", tmp_path / "gtfs_sources", ["fr"])
 
     with pytest.raises(RuntimeError, match="download blocked"):
-        sources.get()
+        resolve_for_test(sources)
 
     assert sources.cache_path.exists() is False
     assert sources.cache_path.with_name(f"{sources.cache_path.name}.part").exists() is False
@@ -616,6 +618,7 @@ def test_003_gtfs_data_cache_identity_uses_source_metadata():
     assert first.cache_path != second.cache_path
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_003_gtfs_data_downloads_selected_sources_in_parallel(monkeypatch):
     source = {
         "provider": "provider",
@@ -1022,6 +1025,7 @@ def test_003_french_gtfs_area_filter_adds_parent_commune_codes(monkeypatch):
                 geometry=[box(2.0, 48.0, 3.0, 49.0)],
                 crs=4326,
             )
+        _get = get
 
     monkeypatch.setattr(gtfs_area_filter, "FrenchAdminUnits", FakeFrenchAdminUnits)
     transport_zones = gpd.GeoDataFrame(

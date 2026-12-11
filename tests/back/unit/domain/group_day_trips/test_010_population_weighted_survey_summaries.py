@@ -163,13 +163,14 @@ def test_opportunity_capacities_are_stable_when_input_rows_are_reordered():
     assert calculate(groups, opportunities).equals(calculate(groups.reverse(), opportunities.reverse()))
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_population_opportunities_are_stable_when_input_rows_are_reordered(tmp_path):
     class PopulationSource(InMemoryAsset):
         def __init__(self, path):
             super().__init__({"path": str(path)})
             self.path = path
 
-        def get(self):
+        def _resolve(self, resolver):
             return {"population_groups": self.path}
 
     population = pl.DataFrame({

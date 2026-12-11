@@ -100,6 +100,7 @@ def test_transport_zones_map_accepts_asset_like_input():
     class TransportZonesLike:
         def get(self):
             return _zones()
+        _get = get
 
     fig = transport_zones_map(TransportZonesLike(), labels=False)
 
@@ -115,10 +116,12 @@ def test_transport_zone_maps_reuses_transport_zones(monkeypatch, tmp_path):
         def get(self):
             self.calls += 1
             return _zones()
+        _get = get
 
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     transport_zones = TransportZonesLike()
     monkeypatch.setattr(
@@ -143,12 +146,14 @@ def test_transport_zones_map_uses_study_area_names_when_zones_only_have_ids():
                     "local_admin_unit_name": ["Alpha", "Beta", "Gamma"],
                 }
             )
+        _get = get
 
     class TransportZonesLike:
         study_area = StudyAreaLike()
 
         def get(self):
             return _zones().drop(columns="local_admin_unit_name")
+        _get = get
 
     fig = transport_zones_map(TransportZonesLike(), labels=False)
 
@@ -169,6 +174,7 @@ def test_transport_zones_map_writes_svg_to_project_folder_when_asked(monkeypatch
 
         def get(self):
             return _zones()
+        _get = get
 
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
 
@@ -183,6 +189,7 @@ def test_transport_zones_map_passes_title_to_static_export(monkeypatch, tmp_path
 
         def get(self):
             return _zones()
+        _get = get
 
     seen = {}
 
@@ -216,6 +223,7 @@ def test_population_density_map_computes_population_per_square_km(monkeypatch, t
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     def fake_read_parquet(path):
         assert path == population_groups_path
@@ -240,6 +248,7 @@ def test_transport_zone_maps_population_density_reuses_constructor_population(mo
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     monkeypatch.setattr(
         pd,
@@ -532,6 +541,7 @@ def test_metric_map_filters_outer_labels_when_plotting_only_inner_zones(monkeypa
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     monkeypatch.setattr(
         pd,
@@ -569,6 +579,7 @@ def test_metric_map_writes_continuous_svg_with_report_export(monkeypatch, tmp_pa
 
         def get(self):
             return _zones()
+        _get = get
 
     values = pl.DataFrame(
         {
@@ -630,10 +641,12 @@ def test_population_density_map_writes_expected_svg(monkeypatch, tmp_path):
 
         def get(self):
             return _zones()
+        _get = get
 
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     monkeypatch.setattr(
         pd,
@@ -731,6 +744,7 @@ def test_opportunity_density_map_writes_expected_svg(monkeypatch, tmp_path):
 
         def get(self):
             return _zones()
+        _get = get
 
     class ActivityLike:
         name = "work"
@@ -775,6 +789,7 @@ def test_labels_are_the_same_across_report_maps(monkeypatch, tmp_path):
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     class ActivityLike:
         name = "work"
@@ -865,6 +880,7 @@ def test_city_labels_prefer_population_when_available(monkeypatch, tmp_path):
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     monkeypatch.setattr(
         pd,
@@ -888,6 +904,7 @@ def test_transport_zone_maps_can_rank_labels_by_population(monkeypatch, tmp_path
     class PopulationLike:
         def get(self):
             return {"population_groups": population_groups_path}
+        _get = get
 
     monkeypatch.setattr(
         pd,

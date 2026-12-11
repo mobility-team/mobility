@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from pathlib import Path
 
 import polars as pl
@@ -21,12 +22,12 @@ class _TransientValue(InMemoryAsset):
 def test_transient_values_are_shared_only_within_one_execution():
     asset = _TransientValue()
     with asset_resolution_context() as resolver:
-        assert asset.get() == 1
-        assert asset.get() == 1
+        assert resolve_for_test(asset) == 1
+        assert resolve_for_test(asset) == 1
         resolver.release_in_memory_asset(asset)
-        assert asset.get() == 2
+        assert resolve_for_test(asset) == 2
     with asset_resolution_context():
-        assert asset.get() == 3
+        assert resolve_for_test(asset) == 3
 
 
 def test_shared_table_can_be_reloaded_after_releasing_memory():
@@ -43,10 +44,10 @@ def test_shared_table_can_be_reloaded_after_releasing_memory():
     roots = [InMemoryAsset({"name": name, "dependency": shared}) for name in ("first", "second")]
     with asset_resolution_context() as resolver:
         resolver.retain_assets_shared_by_roots(roots)
-        assert shared.get().to_dict(as_series=False) == {"value": [1, 2]}
+        assert resolve_for_test(shared).to_dict(as_series=False) == {"value": [1, 2]}
         spill_folder = resolver._spill_directory.name
         resolver.release_in_memory_asset(shared)
-        assert shared.get().to_dict(as_series=False) == {"value": [1, 2]}
+        assert resolve_for_test(shared).to_dict(as_series=False) == {"value": [1, 2]}
         assert shared.calls == 1
 
     assert not Path(spill_folder).exists()
@@ -64,7 +65,7 @@ def test_file_hash_is_not_written_before_success(tmp_path):
     # An incomplete output from a failed earlier run must not be trusted.
     asset.cache_path.write_text("incomplete", encoding="utf-8")
     try:
-        asset.get()
+        resolve_for_test(asset)
     except ValueError:
         pass
     else:
@@ -94,10 +95,10 @@ def test_shared_custom_state_is_saved_and_restored(tmp_path, monkeypatch):
 
     with asset_resolution_context() as resolver:
         resolver.retain_assets_shared_by_roots(roots)
-        assert state.get() == 42
+        assert resolve_for_test(state) == 42
         assert Path(resolver._spill_directory.name).parent == tmp_path / "temporary"
         resolver.release_transient_values()
-        assert state.get() == 42
+        assert resolve_for_test(state) == 42
         assert calls == ["save", "load"]
 
 
@@ -119,20 +120,20 @@ def test_shared_value_stays_in_memory_when_disk_write_fails(tmp_path, monkeypatc
 def test_nonshared_values_are_recomputed_after_release():
     state = _TransientValue()
     with asset_resolution_context() as resolver:
-        assert state.get() == 1
+        assert resolve_for_test(state) == 1
         resolver.release_transient_values()
-        assert state.get() == 2
+        assert resolve_for_test(state) == 2
 
 
 def test_transient_value_without_an_explicit_context_is_not_retained():
     asset = _TransientValue()
-    assert asset.get() == 1
-    assert asset.get() == 2
+    assert resolve_for_test(asset) == 1
+    assert resolve_for_test(asset) == 2
 
 
 def test_unimplemented_transient_asset_has_a_clear_error():
     with pytest.raises(NotImplementedError, match="create_and_get_asset"):
-        InMemoryAsset({"name": "missing"}).get()
+        resolve_for_test(InMemoryAsset({"name": "missing"}))
 
 
 def test_shared_table_stays_in_memory_if_writing_parquet_fails(tmp_path, monkeypatch):
@@ -155,9 +156,9 @@ def test_shared_table_stays_in_memory_if_writing_parquet_fails(tmp_path, monkeyp
     roots = [InMemoryAsset({"name": name, "dependency": shared}) for name in ("first", "second")]
     with asset_resolution_context() as resolver:
         resolver.retain_assets_shared_by_roots(roots)
-        assert shared.get()["value"].to_list() == [1]
+        assert resolve_for_test(shared)["value"].to_list() == [1]
         resolver.release_in_memory_asset(shared)
-        assert shared.get()["value"].to_list() == [1]
+        assert resolve_for_test(shared)["value"].to_list() == [1]
         assert shared.calls == 1
 
 

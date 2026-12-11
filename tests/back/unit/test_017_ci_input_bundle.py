@@ -1,4 +1,5 @@
-﻿import importlib.util
+﻿from batch_test_support import resolve_for_test
+import importlib.util
 import json
 from pathlib import Path
 from zipfile import ZipFile
@@ -37,11 +38,11 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     monkeypatch.setattr(GeofabrikRegions, "create_and_get_asset", lambda self: pytest.fail("Downloaded"))
     restored = GeofabrikRegions()
     assert not restored.is_update_needed()
-    assert len(restored.get()) == 23
+    assert len(resolve_for_test(restored)) == 23
     monkeypatch.setattr(GeofabrikExtract, "create_and_get_asset", lambda self: pytest.fail("Downloaded"))
     extract = GeofabrikExtract(bundle_script.EXTRACT_URL)
     assert not extract.is_update_needed()
-    assert extract.get().read_bytes() == b"fixture extract"
+    assert resolve_for_test(extract).read_bytes() == b"fixture extract"
 
 
 def test_bundle_rejects_incompatible_identity(tmp_path):

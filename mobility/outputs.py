@@ -146,7 +146,7 @@ class ParametersOutput(Output):
         return None, None, ((None, ParametersReportAsset(self.model, self.options["recursive"])),)
 
     def resolve(self, assets):
-        return assets[0][1].get()
+        return assets[0][1]._get()
 
 
 class TransportCostsOutput(Output):
@@ -167,7 +167,7 @@ class TransportCostsOutput(Output):
 
     def resolve(self, assets):
         return pl.concat([
-            asset.get().with_columns(
+            asset._get().with_columns(
                 pl.lit(variant.name).alias("scenario"),
                 pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
             ) for variant, asset in assets
@@ -179,12 +179,28 @@ class AssetOutput(Output):
 
     def bind(self):
         value = self.options["asset"]
+        bind = getattr(value, "bind_for_execution", None)
+        if bind is not None:
+            value = bind()
         if isinstance(value, (Metric, ScopedRunTable)) and value.results is not None:
             return value.results, value, ()
         return None, None, ((None, value),)
 
     def resolve(self, assets):
-        return assets[0][1].get()
+        return assets[0][1]._get()
+
+
+class GTFSAuditAsset(InMemoryAsset):
+    """Run the GTFS audit inside a batch."""
+
+    def bind_for_execution(self):
+        source = self.inputs["source"]
+        bind = getattr(source, "bind_for_execution", None)
+        bound = bind() if bind is not None else source
+        return self if bound is source else GTFSAuditAsset({"source": bound})
+
+    def create_and_get_asset(self):
+        return self.inputs["source"]._audit_gtfs()
 
 
 def trip_count(model, *, scenario=None, steps="last", **options):
@@ -217,6 +233,13 @@ def asset(value):
     if not isinstance(value, Asset):
         raise TypeError("asset needs a Mobility Asset.")
     return AssetOutput("asset", options={"asset": value})
+
+
+def gtfs_audit(value):
+    """Request a GTFS audit for a public transport mode or GTFS asset."""
+    if not isinstance(value, Asset) or not callable(getattr(value, "_audit_gtfs", None)):
+        raise TypeError("gtfs_audit needs a public transport mode or GTFS asset.")
+    return asset(GTFSAuditAsset({"source": value}))
 
 
 def parameters(model, *, recursive=True):

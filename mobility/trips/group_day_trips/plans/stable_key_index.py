@@ -166,7 +166,7 @@ class StableKeyIndex:
         """Read the previous index after ensuring the upstream asset exists."""
         if previous_asset is None:
             return None
-        previous_asset.get()
+        previous_asset._get()
         return previous_asset.get_index()
 
     def write(self, index: pl.DataFrame, index_path: pathlib.Path) -> None:

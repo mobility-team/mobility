@@ -1,4 +1,4 @@
-﻿from types import SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -72,6 +72,6 @@ def test_cached_metric_checks_every_member_of_the_selected_pool(monkeypatch):
     resolver = SimpleNamespace(
         prepare_upstream_assets=lambda request: None,
         get=lambda request: pl.DataFrame({"value": [1]}),
-    )
+     _get=lambda request: pl.DataFrame({"value": [1]}))
     with pytest.raises(ValueError, match="external file changed"):
         SimulationRunner(requests=[metric], resolver=resolver).execute()

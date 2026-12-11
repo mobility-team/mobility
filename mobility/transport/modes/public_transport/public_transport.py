@@ -11,7 +11,11 @@ from mobility.spatial.transport_zones import TransportZones
 from mobility.transport.modes.core.transport_mode import TransportMode, TransportModeParameters
 from mobility.transport.modes.core.mode_registry import ModeRegistry
 from mobility.transport.modes.public_transport.public_transport_graph import PublicTransportRoutingParameters
-from mobility.transport.modes.public_transport.public_transport_travel_costs import PublicTransportTravelCosts
+from mobility.transport.modes.public_transport.public_transport_travel_costs import (
+    DeferredPublicTransportTravelCosts, PublicTransportTravelCosts,
+)
+from mobility.runtime.assets.resolver import get_current_asset_resolver
+from mobility.runtime.assets.planning import is_planning
 from mobility.transport.modes.public_transport.public_transport_generalized_cost import PublicTransportGeneralizedCost
 from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
 from mobility.transport.modes.core.modal_transfer import (
@@ -60,6 +64,8 @@ class PublicTransportMode(TransportMode):
         survey_ids: List[str] | None = None,
         ghg_intensity: float | None = None,
         parameters: "PublicTransportParameters | None" = None,
+        *,
+        _bound_travel_costs=None,
     ):
         """Build one PT mode from explicit or registry-resolved leg modes."""
         first_leg_mode = self._resolve_leg_mode(
@@ -97,7 +103,9 @@ class PublicTransportMode(TransportMode):
         )
         routing_parameters = bind_sensitivity_names(routing_parameters, f"{mode_name}.routing")
 
-        travel_costs = PublicTransportTravelCosts(
+        costs_class = (PublicTransportTravelCosts if get_current_asset_resolver() is not None
+                       else DeferredPublicTransportTravelCosts)
+        travel_costs = _bound_travel_costs if _bound_travel_costs is not None else costs_class(
             transport_zones=transport_zones,
             parameters=routing_parameters,
             first_leg_travel_costs=first_leg_mode.inputs["travel_costs"],
@@ -160,11 +168,29 @@ class PublicTransportMode(TransportMode):
             parameters_cls=PublicTransportParameters,
         )
 
-    def audit_gtfs(self):
+    def _audit_gtfs(self):
         """Audit GTFS inputs through the PT travel-cost asset."""
         logging.info("Auditing GTFS for this mode")
-        travel_costs = self.inputs["travel_costs"].audit_gtfs()
+        travel_costs = self.inputs["travel_costs"]._audit_gtfs()
         return travel_costs
+
+    def bind_for_execution(self):
+        """Resolve public-transport graph declarations inside a batch."""
+        travel_costs = self.inputs["travel_costs"]
+        if not isinstance(travel_costs, DeferredPublicTransportTravelCosts):
+            return self
+        # Binding the costs checks planning and the active execution context.
+        bound_costs = travel_costs.bind_for_execution()
+        return PublicTransportMode(
+            transport_zones=travel_costs.inputs["transport_zones"],
+            first_leg_mode=self.first_leg_mode, last_leg_mode=self.last_leg_mode,
+            first_intermodal_transfer=travel_costs.inputs["first_modal_transfer"],
+            last_intermodal_transfer=travel_costs.inputs["last_modal_transfer"],
+            routing_parameters=self.routing_parameters,
+            generalized_cost_parameters=self.inputs["generalized_cost"].inputs["mid_parameters"],
+            parameters=self.inputs["parameters"],
+            _bound_travel_costs=bound_costs,
+        )
 
     def for_iteration(
         self,
@@ -172,7 +198,10 @@ class PublicTransportMode(TransportMode):
         scenario: Scenario | str | None = None,
     ) -> "PublicTransportMode":
         """Return a PT mode with all leg parameters resolved for one iteration."""
-        
+        deferred = isinstance(self.inputs["travel_costs"], DeferredPublicTransportTravelCosts)
+        if deferred and (is_planning() or get_current_asset_resolver() is not None):
+            return self.bind_for_execution().for_iteration(iteration, scenario=scenario)
+
         routing_parameters = self.routing_parameters
         resolved_routing_parameters = resolve_parameter_values(
             routing_parameters,
@@ -200,6 +229,8 @@ class PublicTransportMode(TransportMode):
             and resolved_first_leg_mode is self.first_leg_mode
             and resolved_last_leg_mode is self.last_leg_mode
         ):
+            if deferred:
+                return self
             router = (self.inputs["travel_costs"].inputs["intermodal_graph"]
                       .inputs["public_transport_graph"].inputs["gtfs_router"])
             if all(

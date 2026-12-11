@@ -88,30 +88,27 @@ class GroupDayTripsResultPlanner:
         planned = {name: request.metric if isinstance(request, RenderedRequest) else request
                    for name, request in requests.items()}
 
-        # A result batch owns its transient execution; it must not release
-        # unrelated values held by a surrounding asset-resolution context.
+        # Keep the resolver active while rendering: plots can read assets too.
         with asset_resolution_context() as resolver:
+            values_by_request = {}
             try:
                 values_by_request = SimulationRunner(
-                    requests=list(planned.values()),
-                    resolver=resolver,
+                    requests=list(planned.values()), resolver=resolver,
                 ).execute()
+                rendered = {
+                    name: (request.render(values_by_request[asset_graph_key(planned[name])])
+                           if isinstance(request, RenderedRequest)
+                           else values_by_request[asset_graph_key(planned[name])])
+                    for name, request in requests.items()
+                }
+                return publish_artifacts(rendered) if publish else rendered
+            except Exception:
+                for value in values_by_request.values():
+                    if isinstance(value, ResultTable):
+                        value.close()
+                raise
             finally:
                 resolver.release_transient_values()
-
-        try:
-            rendered = {
-                name: (request.render(values_by_request[asset_graph_key(planned[name])])
-                       if isinstance(request, RenderedRequest)
-                       else values_by_request[asset_graph_key(planned[name])])
-                for name, request in requests.items()
-            }
-            return publish_artifacts(rendered) if publish else rendered
-        except Exception:
-            for value in values_by_request.values():
-                if isinstance(value, ResultTable):
-                    value.close()
-            raise
 
     def _validate_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> None:
         """Check that all named requests belong to this result scope."""

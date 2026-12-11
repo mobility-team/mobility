@@ -8,10 +8,11 @@ import polars as pl
 
 from mobility.outputs import Output
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.cache_policy import CachePolicy, tracks_routing_cost_lifetime
 from mobility.runtime.assets.planning import PreviewRequiresExecution, asset_planning_context
-from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.runtime.assets.owned_path import OwnedPath
 from mobility.runtime.assets.graph import (
-    asset_graph_key, build_asset_graph, build_asset_graph_from_roots, is_file_asset, iter_asset_dependencies,
+    asset_graph_key, build_asset_graph, build_asset_graph_from_roots, iter_asset_dependencies,
 )
 from mobility.runtime.assets.resolver import asset_resolution_context
 from mobility.trips.group_day_trips.results.artifacts import publish_artifacts
@@ -35,6 +36,7 @@ class ExecutionPlan:
     tasks: tuple
     shared_assets: dict
     consumer_counts: dict
+    cache_actions: tuple
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,15 @@ def build_execution_plan(roots):
     # assets after their last standalone or simulation consumer.
     shared_assets = {asset_graph_key(asset): asset
                      for assets in standalone_assets.values() for _, asset in assets}
+    # State handoffs and routing tables have finer-grained lifetimes inside
+    # the simulation runner. Other temporary dependencies can use task counts.
+    shared_assets.update({
+        asset_graph_key(item): item for item in graph
+        if isinstance(item, Asset)
+        and getattr(item, "cache_policy", None) is not CachePolicy.PERSISTENT
+        and not getattr(item, "is_execution_state", False)
+        and not tracks_routing_cost_lifetime(item)
+    })
     canonical_by_key = {asset_graph_key(item): item for item in graph if isinstance(item, Asset)}
     tasks = []
     for planner, requests, outputs in groups:
@@ -230,24 +241,76 @@ def build_execution_plan(roots):
                             if isinstance(parent, Asset) and asset_graph_key(parent) in shared_assets)
         tasks.append(ExecutionTask(planner, requests, tuple(outputs), frozenset(keys)))
     consumer_counts = {key: sum(key in task.asset_keys for task in tasks) for key in shared_assets}
+    cache_actions = []
+    stale_dependencies = {}
+    for item in nx.topological_sort(graph):
+        upstream_stale = any(stale_dependencies[parent] for parent in graph.predecessors(item))
+        stale_dependencies[item] = upstream_stale
+        if not isinstance(item, Asset):
+            continue
+        policy = getattr(item, "cache_policy", CachePolicy.TRANSIENT)
+        if policy is CachePolicy.TRANSIENT:
+            action = "use temporary value"
+        else:
+            stale = upstream_stale or item.is_update_needed()
+            if not stale:
+                action = "read persistent artifact"
+            elif policy is CachePolicy.PERSISTENT:
+                action = "build and save persistent artifact"
+            else:
+                action = "build temporary value"
+            # A temporary handoff does not itself invalidate a durable output.
+            if policy is CachePolicy.PERSISTENT:
+                stale_dependencies[item] = stale
+        cache_actions.append({
+            "asset": item.__class__.__name__, "inputs_hash": item.inputs_hash,
+            "policy": policy.value, "action": action,
+        })
     return ExecutionPlan(dict(roots), nodes, simulation_requests, standalone_assets, graph, descriptions,
-                         tuple(pooled_runs), tuple(tasks), shared_assets, consumer_counts)
+                         tuple(pooled_runs), tuple(tasks), shared_assets, consumer_counts, tuple(cache_actions))
 
 
-def execute_plan(plan):
+def execute_plan(plan, resolver=None):
     """Execute a planned batch using one asset-resolution context."""
     values = {}
     opened_tables = []
+    opened_paths = []
+
+    def remember_owned_paths(value):
+        if isinstance(value, OwnedPath):
+            opened_paths.append(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                remember_owned_paths(item)
+        elif isinstance(value, (tuple, list)):
+            for item in value:
+                remember_owned_paths(item)
+
     try:
-        with asset_resolution_context() as resolver:
+        with asset_resolution_context(resolver) as resolver:
             shared_assets = plan.shared_assets
             remaining = dict(plan.consumer_counts)
-            in_memory_assets = [asset for asset in shared_assets.values() if isinstance(asset, InMemoryAsset)]
+            requested_keys = {asset_graph_key(asset)
+                              for assets in plan.standalone_assets.values() for _, asset in assets}
+            in_memory_assets = [asset for key, asset in shared_assets.items()
+                                if getattr(asset, "cache_policy", None) is not CachePolicy.PERSISTENT
+                                and (remaining[key] > 1 or key in requested_keys)]
             with resolver.pin_in_memory_assets(in_memory_assets):
                 for task in plan.tasks:
                     planner, requests = task.planner, task.requests
                     for node, assets in task.outputs:
                         value = node.resolve(assets)
+                        if isinstance(value, pl.LazyFrame):
+                            # A lazy scan can refer to execution-owned files.
+                            # Materialize it into a result-owned table before
+                            # the resolver releases those files.
+                            table = ResultTable()
+                            opened_tables.append(table)
+                            table._append(value)
+                            value = table
+                        else:
+                            value = resolver.own_returned_files(value)
+                            remember_owned_paths(value)
                         if isinstance(value, ResultTable):
                             opened_tables.append(value)
                         values[id(node)] = value
@@ -281,12 +344,11 @@ def execute_plan(plan):
                         remaining[key] -= 1
                         if remaining[key] == 0:
                             asset = shared_assets[key]
-                            if isinstance(asset, InMemoryAsset):
-                                resolver.pinned_asset_keys.discard(key)
-                                if getattr(asset, "is_execution_scoped_cost_asset", False):
-                                    resolver._discard_execution_cost_asset(key)
-                                else:
-                                    resolver.release_in_memory_asset(asset)
+                            resolver.pinned_asset_keys.discard(key)
+                            if tracks_routing_cost_lifetime(asset):
+                                resolver._discard_execution_cost_asset(key)
+                            elif getattr(asset, "cache_policy", None) is not CachePolicy.PERSISTENT:
+                                resolver.discard_transient_asset(asset)
             result = publish_artifacts({name: values[id(node)] for name, node in plan.roots.items()})
             returned_ids = set()
 
@@ -305,8 +367,10 @@ def execute_plan(plan):
                 if id(value._storage) not in returned_ids:
                     value.close()
             return result
-    except Exception:
+    except BaseException:
         for value in opened_tables:
+            value.close()
+        for value in opened_paths:
             value.close()
         raise
 
@@ -379,9 +443,21 @@ def _conservative_preview(outputs, reason):
                 "resume_step": None,
                 "computations": ["Use complete cohort execution until the required input is resolved"],
             })
+    metadata = {}
+    if len(models) == 1:
+        model = models[0]
+        metadata = {
+            "run_count": len(model.expanded_scenarios) * len(model.replications),
+            "replication_seeds": [
+                {"replication": replication, "seed": model.parameters.run.seed_for_replication(replication)}
+                for replication in model.replications
+            ],
+        }
     return {
+        **metadata,
         "outputs": {name: {"type": node.kind, "cache": "unknown until input is resolved"}
                     for name, node in outputs.items()},
+        "lanes": lanes,
         "simulation_plans": [{"lanes": lanes, "fallback_reason": reason}] if lanes else [],
         "pooled_runs": [], "asset_count": None, "shared_work": [],
         "schedule": [], "fallback_reason": reason,
@@ -431,29 +507,11 @@ class Batch:
         for name, node in plan.roots.items():
             detail = {"type": node.kind}
             if node.kind == "parameters":
-                detail.update({"cache": "execution-scoped", "simulation_steps": 0})
-            elif node.kind == "asset":
-                asset = node.options["asset"]
-                if is_file_asset(asset):
-                    dependencies = build_asset_graph(asset, file_assets_only=True, include_node_data=False)
-                    detail["cache"] = ("valid" if all(not item.is_update_needed() for item in dependencies)
-                                       else "needs computation")
-                else:
-                    detail["cache"] = "execution-scoped"
+                detail["simulation_steps"] = 0
             elif node.kind == "transport_costs":
-                dependencies = {}
-                for _, asset in plan.standalone_assets[node]:
-                    graph = build_asset_graph(asset, file_assets_only=True, include_node_data=False)
-                    dependencies.update({asset_graph_key(item): item for item in graph})
                 detail.update({
                     "scenario": node.options["scenario"],
                     "step": node.options["steps"],
-                    "cache": "execution-scoped",
-                    "upstream_cache": (
-                        "no file dependencies" if not dependencies else
-                        "valid" if all(not item.is_update_needed() for item in dependencies.values())
-                        else "needs computation"
-                    ),
                     "simulation_steps": 0,
                 })
             outputs[name] = detail
@@ -463,7 +521,7 @@ class Batch:
                     outputs[name].update(metadata)
         for name, node in plan.roots.items():
             if node.kind == "parameters":
-                outputs[name].update({"type": "parameters", "cache": "not cached",
+                outputs[name].update({"type": "parameters",
                                       "storage": "in memory", "recursive": node.options["recursive"]})
             elif node.kind == "transition_waterfall":
                 outputs[name]["event_capture"] = {
@@ -521,6 +579,7 @@ class Batch:
             "simulation_plans": descriptions,
             "pooled_runs": pooled_runs,
             "asset_count": len(plan.graph),
+            "cache_actions": list(plan.cache_actions),
             "shared_work": [
                 {"asset": item.__class__.__name__, "consumers": plan.graph.out_degree(item)}
                 for item in plan.graph
@@ -535,12 +594,15 @@ class Batch:
         }
 
     def compute(self):
-        plan = build_execution_plan(self.outputs)
-        for node in plan.nodes:
-            if (node.kind == "transition_waterfall" and
-                    not node.model.parameters.outputs.cache_step_events):
-                raise ValueError("Transition waterfalls require parameters.outputs.cache_step_events=True.")
-        return execute_plan(plan)
+        # Binding requests can resolve inputs, so it must share the same
+        # execution context and cleanup as the actual calculations.
+        with asset_resolution_context() as resolver:
+            plan = build_execution_plan(self.outputs)
+            for node in plan.nodes:
+                if (node.kind == "transition_waterfall" and
+                        not node.model.parameters.outputs.cache_step_events):
+                    raise ValueError("Transition waterfalls require parameters.outputs.cache_step_events=True.")
+            return execute_plan(plan, resolver=resolver)
 
 
 def batch(**outputs):

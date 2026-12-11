@@ -36,8 +36,8 @@ class RoutingEvaluation:
         """Calculate route geometries without writing an export."""
         graph = self.get_mode_graph(self.results.modes, "car")
         transport_zones = self.results.transport_zones
-        graph.get()
-        transport_zones.get()
+        graph._get()
+        transport_zones._get()
         
         graph_folder, graph_hash = self.get_graph_folder_and_hash(graph)
         
@@ -174,7 +174,7 @@ class RoutingEvaluation:
         """
     
         
-        transport_zones = transport_zones.get()
+        transport_zones = transport_zones._get()
         if transport_zones.crs is None:
             raise ValueError("Transport zones need a CRS to match route coordinates.")
         transport_zones = transport_zones.to_crs("EPSG:3035")

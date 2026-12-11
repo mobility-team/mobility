@@ -124,8 +124,8 @@ class CandidatePlanStepsAsset(FileAsset):
                 ]
             )
         )
-        mode_rows = mode_sequences.get()
-        destination_rows = destination_sequences.get()
+        mode_rows = mode_sequences._get()
+        destination_rows = destination_sequences._get()
         return cls._attach_candidates_to_demand_units(
             mode_rows=mode_rows,
             destination_rows=destination_rows,

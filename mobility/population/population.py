@@ -65,10 +65,10 @@ class Population(FileAsset):
         return self.cache_path
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        transport_zones = self.inputs["transport_zones"].get()
+        transport_zones = self.inputs["transport_zones"]._get()
         if "country" not in transport_zones.columns:
             if hasattr(self.inputs["transport_zones"], "study_area"):
-                study_area = self.inputs["transport_zones"].study_area.get()[["local_admin_unit_id", "country"]]
+                study_area = self.inputs["transport_zones"].study_area._get()[["local_admin_unit_id", "country"]]
                 transport_zones = transport_zones.merge(study_area, on="local_admin_unit_id", how="left")
             else:
                 raise ValueError("Population requires a transport_zones table with a country column.")
@@ -78,7 +78,7 @@ class Population(FileAsset):
         country_codes = normalize_country_codes(self.inputs["transport_zones"].countries)
         if not country_codes:
             raise ValueError("Population requires at least one country in the transport zones.")
-        legal_pop_by_city = CityLegalPopulation(country_codes).get()
+        legal_pop_by_city = CityLegalPopulation(country_codes)._get()
 
         lau_to_tz_coeff = (
             transport_zones[["transport_zone_id", "local_admin_unit_id", "weight"]]
@@ -150,7 +150,7 @@ class Population(FileAsset):
         if pop_groups is None:
             if lau_to_tz_coeff is None:
                 raise ValueError("pop_groups or lau_to_tz_coeff is required.")
-            legal_pop_by_city = CityLegalPopulation().get()
+            legal_pop_by_city = CityLegalPopulation()._get()
             population = pd.merge(
                 lau_to_tz_coeff,
                 legal_pop_by_city,

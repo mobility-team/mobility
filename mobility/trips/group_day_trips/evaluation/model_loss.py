@@ -39,7 +39,7 @@ class ModelLoss:
     def expected_marginals(self) -> pl.DataFrame:
         """Return the expected survey-derived calibration marginals."""
         if self._expected_marginals is None:
-            self._expected_marginals = self._aggregate(self.expected_plan_steps.get())
+            self._expected_marginals = self._aggregate(self.expected_plan_steps._get())
         return self._expected_marginals
 
     def observed_marginals(self) -> pl.DataFrame:

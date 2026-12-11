@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from types import SimpleNamespace
 
 import pandas as pd
@@ -16,7 +17,7 @@ class _PersonODFlowsAsset(InMemoryAsset):
         self.flows = flows
         super().__init__({"source_key": source_key})
 
-    def get(self):
+    def _resolve(self, resolver):
         return self.flows
 
 
@@ -41,7 +42,7 @@ def test_vehicle_flows_have_stable_values_and_order(project_dir):
             road_flow_parameters=[{"mode_name": "car", "vehicles_per_person": 1.0}],
         )
         with asset_resolution_context():
-            result.append(pl.read_parquet(vehicle_flows.get()))
+            result.append(pl.read_parquet(resolve_for_test(vehicle_flows)))
 
     assert result[0].equals(result[1])
     assert result[0].select("from", "to").rows() == [(1, 2), (2, 3)]
@@ -92,14 +93,14 @@ def test_vehicle_od_flows_reuse_file_after_value_is_released(project_dir, monkey
         road_flow_parameters=[{"mode_name": "car", "vehicles_per_person": 1.0}],
     )
     with asset_resolution_context() as resolver:
-        first_path = asset.get()
+        first_path = resolve_for_test(asset)
         resolver.release_in_memory_asset(asset)
 
         def unexpected_write(*args, **kwargs):
             raise AssertionError("Existing temporary flows should not be overwritten.")
 
         monkeypatch.setattr(pd.DataFrame, "to_parquet", unexpected_write)
-        assert asset.get() == first_path
+        assert resolve_for_test(asset) == first_path
         assert pl.read_parquet(first_path)["vehicle_volume"].to_list() == [10.0]
 
 
@@ -122,9 +123,9 @@ def test_vehicle_od_flows_retry_after_failed_write(project_dir, monkeypatch, lim
         with monkeypatch.context() as patch:
             patch.setattr(pd.DataFrame, "to_parquet", partial_write)
             with pytest.raises(OSError, match="write failed"):
-                asset.get()
+                resolve_for_test(asset)
         assert not asset.cache_path.exists()
-        assert pl.read_parquet(asset.get())["vehicle_volume"].to_list() == [10.0]
+        assert pl.read_parquet(resolve_for_test(asset))["vehicle_volume"].to_list() == [10.0]
 
 
 def test_vehicle_od_flows_do_not_share_by_flow_content_only(project_dir):
@@ -175,7 +176,7 @@ def test_road_flow_manager_uses_one_shared_road_flow_asset_for_car_and_carpool(
 
     with asset_resolution_context():
         road_flow_asset = RoadFlowManager(transport_costs).build(person_flows)
-        road_flows = pd.read_parquet(road_flow_asset.get())
+        road_flows = pd.read_parquet(resolve_for_test(road_flow_asset))
 
     assert road_flow_asset is not None
     assert road_flows["vehicle_volume"].tolist() == [12.0]

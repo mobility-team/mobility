@@ -23,6 +23,7 @@ def test_population_can_use_a_third_country_population_class(project_dir, determ
                     "legal_population": [100],
                 }
             )
+        _get = get
 
     monkeypatch.setattr(population_module, "CityLegalPopulation", FakeCityLegalPopulation)
     monkeypatch.setattr(pd.DataFrame, "to_parquet", fake_to_parquet, raising=True)
@@ -59,7 +60,15 @@ def test_population_can_use_a_third_country_population_class(project_dir, determ
             }
         ),
         countries=["de"],
-    )
+     _get=lambda: pd.DataFrame(
+            {
+                "transport_zone_id": ["tz-1"],
+                "local_admin_unit_id": ["de-001"],
+                "country": ["de"],
+                "weight": [1.0],
+                "geometry": [None],
+            }
+        ))
 
     population = population_module.Population(
         transport_zones=transport_zones,

@@ -92,7 +92,7 @@ class PopulationWeightedCalibrationPlanSteps(FileAsset):
 
     def create_and_get_asset(self) -> pl.LazyFrame:
         standardized = to_calibration_plan_steps(
-            self.population_weighted_plan_steps.get().rename({"travel_time": "time"})
+            self.population_weighted_plan_steps._get().rename({"travel_time": "time"})
         ).collect(engine="streaming")
         standardized.write_parquet(self.cache_path)
         return self.get_cached_asset()

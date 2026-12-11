@@ -53,7 +53,7 @@ class TripCountMetric(InMemoryAsset):
 
     def create_and_get_asset(self) -> pl.DataFrame:
         """Build the trip-count table."""
-        return self.reduce_tables(self.plan_steps.get(), self.demand_groups.get())
+        return self.reduce_tables(self.plan_steps._get(), self.demand_groups._get())
 
     def reduce_tables(
         self, plan_steps: pl.LazyFrame, demand_groups: pl.LazyFrame

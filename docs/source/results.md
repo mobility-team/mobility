@@ -40,6 +40,19 @@ Raw `plan_steps` and `transitions` tables own temporary files until closed.
 Use `mobility.outputs.transitions(day_trips, steps=1)` to select recorded
 transition events for a step; recording requires `cache_step_events=True`.
 
+You can also request one asset without running a trip simulation:
+
+```python
+batch = mobility.batch(zones=mobility.outputs.asset(transport_zones))
+transport_zone_data = batch.compute()["zones"]
+```
+
+An asset no longer has a public `.get()` method. Add each value you need to
+the batch; its dependencies are prepared automatically. Reusable files can be
+used by a later batch even when they were not returned by the first one.
+Returned tables backed by temporary files remain readable until you call
+`close()`. Returned temporary file paths also have a `close()` method.
+
 ## Planning results
 
 If you previously passed `outputs` to `PopulationGroupDayTrips`, create the

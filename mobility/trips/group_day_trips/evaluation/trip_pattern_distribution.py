@@ -16,7 +16,7 @@ def get_survey_immobility_probabilities(surveys, *, is_weekday: bool) -> pl.Data
     return (
         pl.concat(
             [
-                pl.DataFrame(survey.get()["p_immobility"].reset_index()).with_columns(
+                pl.DataFrame(survey._get()["p_immobility"].reset_index()).with_columns(
                     country=pl.lit(survey.inputs["parameters"].country, pl.String())
                 )
                 for survey in surveys
@@ -198,7 +198,7 @@ class PopulationWeightedTripPatternDistribution(FileAsset):
 
     def create_and_get_asset(self) -> pl.LazyFrame:
         distribution = build_trip_pattern_distribution(
-            self.survey_reference_plan_steps.get(),
+            self.survey_reference_plan_steps._get(),
             immobility_probabilities=get_survey_immobility_probabilities(
                 self.surveys,
                 is_weekday=self.is_weekday,

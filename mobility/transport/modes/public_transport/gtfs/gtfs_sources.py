@@ -141,7 +141,7 @@ class GTFSSources(FileAsset):
     ) -> None:
         """Build the temporary SQLite sources file before it replaces the cache."""
         if self.transport_zones is not None:
-            self.area_geometry = unary_union(self.transport_zones.get().to_crs(4326).geometry)
+            self.area_geometry = unary_union(self.transport_zones._get().to_crs(4326).geometry)
         with closing(sqlite3.connect(temp_path)) as connection:
             self.create_schema(connection)
             self.insert_country_sources(connection, reference_date, sources_created_at_utc)
@@ -231,7 +231,7 @@ class GTFSSources(FileAsset):
         if transport_zones is None:
             return None
         if hasattr(transport_zones, "get"):
-            transport_zones = transport_zones.get()
+            transport_zones = transport_zones._get()
         return FrenchGTFSAreaFilter.from_transport_zones(transport_zones)
 
     def get_gtfs_resources_for_area(self, transport_zones: gpd.GeoDataFrame) -> pd.DataFrame:
@@ -628,7 +628,7 @@ class GTFSSourceSelection(FileAsset):
         return pd.read_parquet(self.cache_path)
 
     def create_and_get_asset(self):
-        selected = self.sources.get_gtfs_resources_for_area(self.transport_zones.get())
+        selected = self.sources.get_gtfs_resources_for_area(self.transport_zones._get())
         temporary = self.cache_path.with_suffix(".parquet.part")
         selected.to_parquet(temporary, index=False)
         temporary.replace(self.cache_path)

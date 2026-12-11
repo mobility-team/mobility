@@ -15,6 +15,7 @@ from mobility.trips.group_day_trips.core.performance_trace import simulation_ste
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.graph import asset_graph_key
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.activities.activity import (
@@ -131,13 +132,17 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
             }
         )
 
-    def get(self, *args: Any, **kwargs: Any) -> PooledRunResult:
-        """Resolve every run in the cohort within the current execution."""
+
+    def _resolve(self, resolver, *args: Any, **kwargs: Any) -> PooledRunResult:
+        """Resolve the cohort inside its active execution context."""
+        return self._resolve_guarded(super()._resolve, resolver, *args, **kwargs)
+
+    def _resolve_guarded(self, resolve, *args: Any, **kwargs: Any) -> PooledRunResult:
         if self._is_running:
             raise RuntimeError("The coordinated scenario loop cannot call itself recursively.")
         self._is_running = True
         try:
-            return super().get(*args, **kwargs)
+            return resolve(*args, **kwargs)
         finally:
             self._scoring_context_cache.clear()
             self._section_structure_cache.clear()
@@ -276,7 +281,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                     replication=run.replication,
                     sensitivity_case=run.sensitivity_case_id,
                 ):
-                    next_states[run_key] = state_assets[run_key].get()
+                    next_states[run_key] = state_assets[run_key]._get()
                     state_assets[run_key].coordinated_evaluation = None
         finally:
             # Evaluations can contain large scoring tables. They are useful
@@ -315,7 +320,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
             for run_key, run in self.runs.items()
         }
         current_states = {
-            run_key: run.initial_iteration_state.get()
+            run_key: run.initial_iteration_state._get()
             for run_key, run in self.runs.items()
         }
         for run_key, state in current_states.items():
@@ -350,9 +355,9 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                 return None
             flows = {}
             for key, run in self.runs.items():
-                flow = run.iteration_transport_cost_assets[iteration - 1].congestion_flows.get()
+                flow = run.iteration_transport_cost_assets[iteration - 1].congestion_flows._get()
                 if flow is not None:
-                    flow.get()
+                    flow._get()
                 flows[key] = flow
             return flows
 
@@ -371,7 +376,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         run_key: run.iteration_state_assets[iteration - 1]
                         for run_key, run in self.runs.items()
                     }
-                    next_states = {run_key: asset.get() for run_key, asset in state_assets.items()}
+                    next_states = {run_key: asset._get() for run_key, asset in state_assets.items()}
                     if track_flow_change:
                         previous_activity_flows = {
                             run_key: represented_od_mode_flows(state.current_plan_steps, include_activity=True)
@@ -787,7 +792,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         if resolver is not None:
                             resolver.release_in_memory_asset(generated_asset)
                     rng_states[scenario] = (
-                        seeds_by_scenario[scenario].get()["rng_state_after_sampling"]
+                        seeds_by_scenario[scenario]._get()["rng_state_after_sampling"]
                         if generate_candidates else fixed_states[scenario].rng_state
                     )
 
@@ -1442,7 +1447,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
             run = self.runs[run_key]
             state_asset = state_assets[run_key]
             schedule_pool_asset = state_asset.activity_sequences.activity_schedule_pool
-            schedule_pool = schedule_pool_asset.get() if schedule_pool_asset is not None else None
+            schedule_pool = schedule_pool_asset._get() if schedule_pool_asset is not None else None
             transport_costs = (
                 cost_assets[run_key]
                 if cost_assets is not None

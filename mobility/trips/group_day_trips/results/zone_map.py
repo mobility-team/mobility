@@ -103,9 +103,9 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
             groups = ScopedRunTable(results=model, table_name="demand_groups", iterations="last")
 
             def calculate_population():
-                zones = model.transport_zones.get()
+                zones = model.transport_zones._get()
                 inner = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
-                return (groups.get().filter(pl.col("home_zone_id").cast(pl.String).is_in(inner))
+                return (groups._get().filter(pl.col("home_zone_id").cast(pl.String).is_in(inner))
                         .group_by(["scenario", "sensitivity_case", "day_type", "replication"])
                         .agg(pl.col("n_persons").sum().alias("population"))
                         .collect(engine="streaming"))
@@ -162,7 +162,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                         pl.lit(mode).alias("mode")
                     )
                 if inner_zones_only:
-                    zones = builder.results.transport_zones.get()
+                    zones = builder.results.transport_zones._get()
                     inner = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
                     global_rows = global_rows.filter(pl.col(zone_column).cast(pl.String).is_in(inner))
                 pair_keys = scope + ["replication"]
@@ -182,7 +182,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                          .otherwise(0.0)).alias("_global")
                     )
             elif global_from_zones:
-                zones = builder.results.transport_zones.get()
+                zones = builder.results.transport_zones._get()
                 inner = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
                 global_rows = global_rows.filter(pl.col(zone_column).cast(pl.String).is_in(inner))
                 pair_keys = scope + ["replication"]
@@ -263,7 +263,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
                                  max_labels=max_labels, simplify_tolerance=simplify_tolerance)
         inner_ids = None
         if inner_zones_only:
-            zones = builder.results.transport_zones.get()
+            zones = builder.results.transport_zones._get()
             inner_ids = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
         rendered = {}
         paths = set()
@@ -289,7 +289,7 @@ def zone_map(builder, *, metric="trip_count", by_zone="home_zone", mode=None,
             # Maps cover the entire modeled zone domain, including zones with
             # no trips in any replication. Preserve scope-level annotations and
             # pair counts on those zero-valued rows.
-            zone_ids = builder.results.transport_zones.get()["transport_zone_id"].astype(str).tolist()
+            zone_ids = builder.results.transport_zones._get()["transport_zone_id"].astype(str).tolist()
             domain = pl.DataFrame({zone_column: zone_ids})
             frame = frame.with_columns(pl.col(zone_column).cast(pl.String))
             scope_values = {column: frame[column].drop_nulls().first()

@@ -119,7 +119,7 @@ class ActivitySchedulePoolAsset(InMemoryAsset):
 
     def create_and_get_asset(self) -> dict[str, pl.DataFrame]:
         """Prepare schedule eligibility once from the initial run state."""
-        state = self.initial_state.get()
+        state = self.initial_state._get()
         tables = prepare_activity_schedule_pool(
             survey_plans=state.survey_plans,
             survey_plan_steps=state.survey_plan_steps,

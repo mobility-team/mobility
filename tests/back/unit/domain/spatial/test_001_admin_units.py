@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import pathlib
 import re
 
@@ -32,7 +33,7 @@ def test_001_admin_express_dataset_requires_expected_extracted_files(tmp_path, m
 
 def test_001_french_admin_units_prepare_communes_with_parent_codes(tmp_path, monkeypatch):
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
-    monkeypatch.setattr(AdminExpressDataset, "get", lambda self: pathlib.Path("admin-express"))
+    monkeypatch.setattr(AdminExpressDataset, "_get", lambda self: pathlib.Path("admin-express"))
 
     communes = gpd.GeoDataFrame(
         {
@@ -87,7 +88,7 @@ def test_001_french_admin_units_prepare_communes_with_parent_codes(tmp_path, mon
 
 def test_001_french_admin_units_fail_on_missing_commune_columns(tmp_path, monkeypatch):
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
-    monkeypatch.setattr(AdminExpressDataset, "get", lambda self: pathlib.Path("admin-express"))
+    monkeypatch.setattr(AdminExpressDataset, "_get", lambda self: pathlib.Path("admin-express"))
 
     incomplete_communes = gpd.GeoDataFrame(
         {"INSEE_COM": ["33063"], "NOM": ["Bordeaux"], "INSEE_CAN": ["01"]},
@@ -135,7 +136,7 @@ def test_001_local_admin_unit_categories_load_selected_ids(tmp_path, monkeypatch
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Selected local admin units should use get_by_ids.")
 
         def get_by_ids(self, local_admin_unit_ids):
@@ -156,7 +157,7 @@ def test_001_local_admin_unit_categories_load_selected_ids(tmp_path, monkeypatch
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Selected local admin units should use get_by_ids.")
 
         def get_by_ids(self, local_admin_unit_ids):
@@ -208,7 +209,7 @@ def test_001_swiss_local_admin_unit_categories_use_bfs_type_codes(tmp_path, monk
     monkeypatch.setattr("mobility.spatial.switzerland.download_file", fake_download_file)
     monkeypatch.setattr("mobility.spatial.switzerland.pd.read_excel", fake_read_excel)
 
-    categories = SwissLocalAdminUnitsCategories().get()
+    categories = resolve_for_test(SwissLocalAdminUnitsCategories())
 
     assert categories["urban_unit_category"].tolist() == [
         "C",
@@ -235,7 +236,7 @@ def test_001_local_admin_units_loads_selected_admin_units(tmp_path, monkeypatch)
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Explicit local admin unit lists should use get_by_ids.")
 
         def get_by_ids(self, admin_ids):
@@ -259,7 +260,7 @@ def test_001_local_admin_units_loads_selected_admin_units(tmp_path, monkeypatch)
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Explicit local admin unit lists should use get_by_ids.")
 
         def get_by_ids(self, admin_ids):
@@ -311,7 +312,7 @@ def test_001_local_admin_units_fails_when_selected_admin_unit_is_missing(tmp_pat
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Explicit local admin unit lists should use get_by_ids.")
 
         def get_by_ids(self, admin_ids):
@@ -352,7 +353,7 @@ def test_001_local_admin_units_warns_and_defaults_to_rural_when_category_is_miss
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Explicit local admin unit lists should use get_by_ids.")
 
         def get_by_ids(self, admin_ids):
@@ -395,7 +396,7 @@ def test_001_local_admin_units_loads_admin_units_near_bounds(tmp_path, monkeypat
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Bounds should be used before loading all admin units.")
 
         def get_within_bounds(self, bounds):
@@ -419,7 +420,7 @@ def test_001_local_admin_units_loads_admin_units_near_bounds(tmp_path, monkeypat
         def get_cached_hash(self):
             return self.inputs_hash
 
-        def get(self):
+        def _resolve(self, resolver):
             raise AssertionError("Bounds should be used before loading all admin units.")
 
         def get_within_bounds(self, bounds):
@@ -486,11 +487,12 @@ def test_001_population_commune_boundaries_use_admin_units(monkeypatch):
                 geometry=[box(2.3, 48.85, 2.36, 48.87)],
                 crs=3035,
             )
+        _get = get
 
     monkeypatch.setattr(
         FrenchAdminUnits,
-        "get",
-        lambda self: FakeFrenchAdminUnits("commune").get(),
+        "_get",
+        lambda self: resolve_for_test(FakeFrenchAdminUnits("commune")),
     )
 
     cities = FrenchAdminUnits.get_population_commune_boundaries()

@@ -7,6 +7,8 @@ import pandas as pd
 from importlib import resources
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
+from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
 from mobility.spatial.transport_zones import TransportZones
 from mobility.transport.graphs.core.graph_cache_cleanup import graph_cache_paths
@@ -37,6 +39,18 @@ class IntermodalTransportGraph(FileAsset):
             )
 
         public_transport_graph = PublicTransportGraph(transport_zones, parameters)
+        self._deferred_arguments = None
+        if getattr(public_transport_graph, "_deferred_sources", False):
+            self._deferred_arguments = dict(
+                transport_zones=transport_zones, parameters=parameters,
+                first_leg_travel_costs=first_leg_travel_costs,
+                last_leg_travel_costs=last_leg_travel_costs,
+                first_leg_mode_name=first_leg_mode_name,
+                last_leg_mode_name=last_leg_mode_name,
+                first_modal_transfer=first_modal_transfer,
+                last_modal_transfer=last_modal_transfer,
+                parkings_geofabrik_extract_date=parkings_geofabrik_extract_date,
+            )
 
         inputs = {
             "version": 3,
@@ -72,6 +86,21 @@ class IntermodalTransportGraph(FileAsset):
         cache_path = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"]) / file_name
 
         super().__init__(inputs, cache_path)
+
+    def bind_for_execution(self):
+        if self._deferred_arguments is None:
+            return self
+        if is_planning():
+            raise PreviewRequiresExecution("GTFS sources must be resolved to identify the intermodal graph.")
+        if get_current_asset_resolver() is None:
+            raise RuntimeError("The intermodal graph can only be bound during batch execution.")
+        return IntermodalTransportGraph(**self._deferred_arguments)
+
+    def _resolve(self, resolver, *args, **kwargs):
+        bound = self.bind_for_execution()
+        if bound is not self:
+            return bound._get(*args, **kwargs)
+        return super()._resolve(resolver, *args, **kwargs)
 
     def get_cached_asset(self) -> pd.DataFrame:
         """Return the persisted intermodal graph marker path."""
@@ -111,16 +140,16 @@ class IntermodalTransportGraph(FileAsset):
         script.run(
             args=[
                 str(transport_zones.cache_path),
-                str(public_transport_graph.get()),
-                str(first_leg_graph.get()),
+                str(public_transport_graph._get()),
+                str(first_leg_graph._get()),
                 first_leg_backend,
-                "" if first_leg_cch_graph is None else str(first_leg_cch_graph.get()),
-                str(last_leg_graph.get()),
+                "" if first_leg_cch_graph is None else str(first_leg_cch_graph._get()),
+                str(last_leg_graph._get()),
                 last_leg_backend,
-                "" if last_leg_cch_graph is None else str(last_leg_cch_graph.get()),
+                "" if last_leg_cch_graph is None else str(last_leg_cch_graph._get()),
                 json.dumps(first_modal_transfer.model_dump(mode="json")),
                 json.dumps(last_modal_transfer.model_dump(mode="json")),
-                "" if osm_parkings is None else str(osm_parkings.get()),
+                "" if osm_parkings is None else str(osm_parkings._get()),
                 json.dumps(parameters.model_dump(mode="json")),
                 str(self.cache_path)
             ]
@@ -131,8 +160,8 @@ class IntermodalTransportGraph(FileAsset):
 
     def update(self):
         """Refresh the persisted intermodal graph."""
-        self.get()
+        self._get()
 
-    def audit_gtfs(self):
+    def _audit_gtfs(self):
         """Expose GTFS audit information from the PT subgraph."""
-        return self.inputs["public_transport_graph"].audit_gtfs()
+        return self.inputs["public_transport_graph"]._audit_gtfs()

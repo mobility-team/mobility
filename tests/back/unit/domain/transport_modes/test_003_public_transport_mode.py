@@ -18,6 +18,49 @@ from mobility.transport.modes.public_transport.gtfs_builder import GTFSBuilder
 from mobility.trips.group_day_trips.core.run import _timetable_file_hashes
 
 
+def test_public_transport_declaration_defers_graph_and_preserves_bound_identity(tmp_path, monkeypatch):
+    import mobility
+    from mobility.runtime.assets.planning import PreviewRequiresExecution, asset_planning_context
+    from mobility.runtime.assets.resolver import asset_resolution_context
+    from mobility.transport.modes.public_transport.gtfs.gtfs_router import GTFSRouter
+    from mobility.transport.modes.public_transport.public_transport_travel_costs import (
+        DeferredPublicTransportTravelCosts,
+    )
+
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    feed = tmp_path / "feed.zip"
+    feed.write_bytes(b"feed identity")
+    zones = InMemoryAsset({"zones": "test"})
+    leg_costs = InMemoryAsset({"leg": "walk"})
+    leg_costs.active_routing_graph = InMemoryAsset({"graph": "walk"})
+    leg_costs.active_routing_backend = "dodgr"
+    leg_costs.active_cch_graph = None
+    leg = TransportMode(
+        name="walk", travel_costs=leg_costs,
+        generalized_cost=PathGeneralizedCost(leg_costs, GeneralizedCostParameters(), "walk"),
+        ghg_intensity=0.0,
+    )
+    parameters = pt_module.PublicTransportRoutingParameters(gtfs_source="files", gtfs_files=[feed])
+    before = set(tmp_path.rglob("*"))
+    declaration = pt_module.PublicTransportMode(zones, first_leg_mode=leg, last_leg_mode=leg,
+                                                routing_parameters=parameters)
+    assert isinstance(declaration.travel_costs, DeferredPublicTransportTravelCosts)
+    assert set(tmp_path.rglob("*")) == before
+    with asset_planning_context(), pytest.raises(PreviewRequiresExecution):
+        declaration.for_iteration(1)
+    assert set(tmp_path.rglob("*")) == before
+    audits = []
+    monkeypatch.setattr(GTFSRouter, "_audit_gtfs", lambda router: audits.append(router.inputs_hash))
+    assert mobility.batch(audit=mobility.outputs.gtfs_audit(declaration)).compute()["audit"] is None
+    assert len(audits) == 1
+    with asset_resolution_context():
+        bound = declaration.bind_for_execution()
+        direct = pt_module.PublicTransportMode(zones, first_leg_mode=leg, last_leg_mode=leg,
+                                               routing_parameters=parameters)
+        assert bound.travel_costs.inputs_hash == direct.travel_costs.inputs_hash
+        assert bound.travel_costs.cache_path == direct.travel_costs.cache_path
+
+
 def test_file_only_gtfs_does_not_discover_sources(tmp_path, monkeypatch):
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
     feed = tmp_path / "feed.zip"
@@ -32,6 +75,67 @@ def test_file_only_gtfs_does_not_discover_sources(tmp_path, monkeypatch):
     assert graph.gtfs_router.gtfs_sources is None
     assert graph.gtfs_router.inputs["gtfs_files"] == [feed]
     discovery.assert_not_called()
+
+
+def test_public_transport_graph_defers_source_selection_until_execution(tmp_path, monkeypatch):
+    import mobility
+    from mobility.runtime.assets.resolver import asset_resolution_context
+    from mobility.transport.modes.core.modal_transfer import WalkIntermodalTransfer
+    from mobility.transport.modes.public_transport.public_transport_travel_costs import PublicTransportTravelCosts
+
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    zones = InMemoryAsset({"zones": "test"})
+    zones.countries = ["fr"]
+    parameters = graph_module.PublicTransportRoutingParameters(
+        gtfs_source="auto", gtfs_reference_date="2026-09-01",
+        gtfs_sources_folder=tmp_path,
+    )
+    discovery = Mock(return_value=None)
+    monkeypatch.setattr(graph_module, "GTFSSources", discovery)
+    graph = graph_module.PublicTransportGraph(zones, parameters)
+    leg = InMemoryAsset({"leg": "walk"})
+    leg.active_routing_graph = InMemoryAsset({"graph": "walk"})
+    leg.active_routing_backend = "dodgr"
+    leg.active_cch_graph = None
+    arguments = dict(transport_zones=zones, parameters=parameters,
+                     first_leg_travel_costs=leg, last_leg_travel_costs=leg,
+                     first_leg_mode_name="walk", last_leg_mode_name="walk",
+                     first_modal_transfer=WalkIntermodalTransfer(),
+                     last_modal_transfer=WalkIntermodalTransfer())
+    costs = PublicTransportTravelCosts(**arguments)
+    request = mobility.batch(graph=mobility.outputs.asset(graph))
+    before = set(tmp_path.rglob("*"))
+    assert "must be resolved" in request.explain()["fallback_reason"]
+    assert set(tmp_path.rglob("*")) == before
+    discovery.assert_not_called()
+    assert "must be resolved" in mobility.batch(costs=mobility.outputs.asset(costs)).explain()["fallback_reason"]
+    with asset_resolution_context():
+        bound = graph.bind_for_execution()
+        direct = graph_module.PublicTransportGraph(zones, parameters)
+        assert bound.inputs_hash == direct.inputs_hash
+        assert bound.cache_path == direct.cache_path
+        bound_costs = costs.bind_for_execution()
+        direct_costs = PublicTransportTravelCosts(**arguments)
+        assert bound_costs.inputs_hash == direct_costs.inputs_hash
+        assert bound_costs.cache_path == direct_costs.cache_path
+
+
+def test_gtfs_audit_is_requested_in_a_batch():
+    import mobility
+    from mobility.runtime.assets.resolver import get_current_asset_resolver
+
+    calls = []
+
+    class AuditSource(InMemoryAsset):
+        def _audit_gtfs(self):
+            calls.append(get_current_asset_resolver() is not None)
+
+    source = AuditSource({"source": "fixture"})
+    request = mobility.batch(audit=mobility.outputs.gtfs_audit(source))
+    request.explain()
+    assert calls == []
+    assert request.compute()["audit"] is None
+    assert calls == [True]
 
 
 def test_old_gtfs_files_name_has_migration_message():
@@ -69,6 +173,7 @@ def test_run_timetable_identity_tracks_selected_file_contents(tmp_path):
 
 
 @pytest.mark.parametrize("generated", [False, True])
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_gtfs_files_are_selected_for_each_scenario_and_iteration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, generated: bool
 ) -> None:

@@ -74,9 +74,6 @@ class Metric(FileAsset):
         cache_path = project_folder / "group_day_trips" / "metrics" / f"{name}.parquet"
         super().__init__(inputs, cache_path)
 
-    def get(self):
-        """Resolve this metric as a single requested result."""
-        return self.results._execute_requests({"result": self})["result"]
 
     def get_cached_asset(self) -> pl.DataFrame | pl.LazyFrame:
         """Load the metric table previously computed for this exact query."""

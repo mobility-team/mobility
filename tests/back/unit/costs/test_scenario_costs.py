@@ -14,7 +14,7 @@ class SimpleGeneralizedCost(GeneralizedCost):
     def _from_resolved_inputs(self, inputs):
         return SimpleGeneralizedCost(inputs)
 
-    def get(self, metrics, **kwargs):
+    def _get(self, metrics, **kwargs):
         parameters = self.inputs["parameters"]
         return pd.DataFrame({
             "from": [1], "to": [2], "mode": ["walk"],
@@ -90,9 +90,9 @@ def test_pinned_transport_cost_survives_simulation_consumer_cleanup():
     equivalent = TransportCosts([mode]).for_iteration(1)
     resolver = AssetResolver()
     with asset_resolution_context(resolver), resolver.pin_in_memory_assets([first]):
-        value = first.get()
+        value = first._get()
         resolver._discard_execution_cost_asset(asset_graph_key(equivalent))
-        assert equivalent.get() is value
+        assert equivalent._get() is value
     resolver.close()
 
 
@@ -138,7 +138,8 @@ def test_batch_reuses_independent_asset():
 
     value = CountedAsset({"name": "independent"})
     batch = mobility.batch(first=mobility.outputs.asset(value), original=mobility.outputs.asset(value))
-    assert batch.explain()["outputs"]["original"]["cache"] == "execution-scoped"
+    actions = batch.explain()["cache_actions"]
+    assert next(item for item in actions if item["asset"] == "CountedAsset")["action"] == "use temporary value"
     assert builds == []
     assert batch.compute() == {"first": 7, "original": 7}
     assert len(builds) == 1
@@ -165,7 +166,7 @@ def test_batch_keeps_transport_costs_for_a_later_asset(monkeypatch):
 
     class CostConsumer(InMemoryAsset):
         def create_and_get_asset(self):
-            return self.inputs["costs"].get()["cost"].sum()
+            return self.inputs["costs"]._get()["cost"].sum()
 
     monkeypatch.setattr(TransportCosts, "create_and_get_asset", build)
     output = mobility.outputs.transport_costs(model, scenario="default")

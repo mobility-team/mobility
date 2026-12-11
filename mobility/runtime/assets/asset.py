@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 from pydantic import BaseModel
 
 from .input_hashing import hash_inputs
+from .context import current_resolver
+from .planning import PreviewRequiresExecution, is_planning
 
 P = TypeVar("P", bound=BaseModel)
 
@@ -23,7 +25,7 @@ class Asset(ABC):
     Methods:
         get_cached_asset: Abstract method to retrieve a cached Asset.
         create_and_get_asset: Abstract method to create and retrieve an Asset.
-        get: Retrieves the cached Asset or creates a new one if needed.
+        _get: Resolves the asset within an active batch execution.
         compute_inputs_hash: Computes a hash based on the inputs.
         is_update_needed: Checks if an update is needed based on the input hash.
         get_cached_hash: Retrieves the cached hash from the file system.
@@ -39,8 +41,20 @@ class Asset(ABC):
         for k, v in self.inputs.items():
             setattr(self, k, v)
     
+    def _get(self, *args, **kwargs):
+        """Resolve this asset through the active batch execution."""
+        if is_planning():
+            raise PreviewRequiresExecution(
+                f"{self.__class__.__name__} must be resolved to complete the plan."
+            )
+        resolver = current_resolver.get()
+        if resolver is None:
+            raise RuntimeError("Asset dependencies can only be resolved during batch execution.")
+        return self._resolve(resolver, *args, **kwargs)
+
     @abstractmethod
-    def get(self):
+    def _resolve(self, resolver, *args, **kwargs):
+        """Resolve this asset with an already validated execution context."""
         pass
         
     def compute_inputs_hash(self) -> str:

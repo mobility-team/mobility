@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import enum
 import json
 import pytest
@@ -65,7 +66,7 @@ def test_001_transport_zones_can_be_created(test_data, safe_json):
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
         radius=test_data["transport_zones_radius"],
     )
-    result = tz.get()
+    result = resolve_for_test(tz)
 
     # On s'assure qu'on a bien un DataFrame-like et qu'il y a des lignes
     assert hasattr(result, "shape"), f"Expected a DataFrame-like, got {type(result)}"

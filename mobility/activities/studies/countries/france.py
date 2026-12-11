@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import os
 import pathlib
 import zipfile
@@ -23,7 +23,7 @@ class FrenchStudyOpportunities(FileAsset):
 
     def filter_by_local_admin_unit_id(self, local_admin_unit_ids):
         """Keep rows in the selected local admin units."""
-        schools = self.get()
+        schools = self._get()
         if not local_admin_unit_ids:
             return schools
         return schools[schools["local_admin_unit_id"].isin(local_admin_unit_ids)].copy()
@@ -132,7 +132,7 @@ class FrenchStudyFlows(FileAsset):
 
     def filter_by_local_admin_unit_id(self, local_admin_unit_ids) -> pd.DataFrame:
         """Keep flows where origin or destination is in the selected local admin units."""
-        flows = self.get()
+        flows = self._get()
         if not local_admin_unit_ids:
             return flows
         selected_ids = set(local_admin_unit_ids)

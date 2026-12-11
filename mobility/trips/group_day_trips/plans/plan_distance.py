@@ -143,7 +143,7 @@ class PlanDistance:
         plans = plan_steps
         if has_spatial_info:
             zone_lookup = (
-                pl.DataFrame(transport_zones.get().drop("geometry", axis=1))
+                pl.DataFrame(transport_zones._get().drop("geometry", axis=1))
                 .select(["transport_zone_id", "x", "y"])
                 .with_columns(transport_zone_id=pl.col("transport_zone_id").cast(pl.Int32))
             )

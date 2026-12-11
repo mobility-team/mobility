@@ -44,8 +44,8 @@ def prominent_cities(plan_steps, transport_zones, *, n_cities=20, n_levels=3, di
     if isinstance(plan_steps, pl.LazyFrame):
         plan_steps = plan_steps.collect(engine="streaming")
     departures = plan_steps.to_pandas()
-    zones = transport_zones.get()
-    study_area = transport_zones.study_area.get()
+    zones = transport_zones._get()
+    study_area = transport_zones.study_area._get()
     flows = (departures.merge(zones, left_on="from", right_on="transport_zone_id")
              .groupby("local_admin_unit_id")["n_persons"].sum().reset_index()
              .merge(study_area).sort_values("n_persons", ascending=False)
@@ -773,7 +773,7 @@ def population_density_map(
     """Create a report map of population density by transport zone.
 
     The population asset should expose a ``population_groups`` parquet file
-    through ``population.get()``.
+    through ``population._get()``.
     """
     return TransportZoneMaps(
         transport_zones=transport_zones,
@@ -883,10 +883,10 @@ class _ZoneMapData:
 def _get_zones(transport_zones: Any) -> gpd.GeoDataFrame:
     if isinstance(transport_zones, gpd.GeoDataFrame):
         zones = transport_zones.copy()
-    elif callable(getattr(transport_zones, "get", None)):
-        zones = transport_zones.get()
+    elif callable(getattr(transport_zones, "_get", None)):
+        zones = transport_zones._get()
         if not isinstance(zones, gpd.GeoDataFrame):
-            raise TypeError("transport_zones.get() should return a GeoDataFrame.")
+            raise TypeError("transport_zones._get() should return a GeoDataFrame.")
         zones = zones.copy()
     else:
         raise TypeError("transport_zones should be a TransportZones asset or a GeoDataFrame.")
@@ -917,7 +917,7 @@ def _add_local_admin_unit_names(
     ):
         return zones
 
-    study_area = transport_zones.study_area.get()
+    study_area = transport_zones.study_area._get()
     return zones.merge(
         study_area[["local_admin_unit_id", "local_admin_unit_name"]].drop_duplicates(),
         on="local_admin_unit_id",
@@ -1794,7 +1794,7 @@ def _select_city_labels(
 
 
 def _population_by_zone(population: Any) -> pd.DataFrame:
-    population_groups = pd.read_parquet(population.get()["population_groups"])
+    population_groups = pd.read_parquet(population._get()["population_groups"])
     return (
         population_groups.groupby("transport_zone_id", as_index=False)["weight"]
         .sum()

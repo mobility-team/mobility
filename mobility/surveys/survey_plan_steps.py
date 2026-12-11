@@ -119,7 +119,7 @@ class MobilitySurveyPlanSteps(FileAsset):
 
     def _get_raw_tables(self) -> tuple[pl.DataFrame, pl.DataFrame]:
         """Load raw survey day and short-trip tables as Polars dataframes."""
-        cached = self.survey.get()
+        cached = self.survey._get()
         days_trips = pl.from_pandas(cached["days_trip"].reset_index())
         short_trips = pl.from_pandas(cached["short_trips"].reset_index())
         return days_trips, short_trips

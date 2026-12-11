@@ -8,7 +8,6 @@ import json
 import tempfile
 
 import polars as pl
-from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -19,7 +18,7 @@ from mobility.runtime.io.download_file import clean_path, download_file
 from .gtfs_feed import GTFSFeed
 
 class GTFSData(FileAsset):
-    """Cache a GTFS ZIP and its service dates; get() returns both output paths."""
+    """Cache a GTFS ZIP and its service dates as two output paths."""
 
     def __init__(
         self,
@@ -159,7 +158,7 @@ class GTFSData(FileAsset):
 
     @classmethod
     def download_gtfs_files(cls, sources: list[dict]) -> list[dict[str, pathlib.Path]]:
-        """Download selected GTFS sources in parallel and validate each file."""
+        """Download selected GTFS sources and validate each file."""
         gtfs_files = [
             cls(
                 provider=source["provider"],
@@ -174,8 +173,9 @@ class GTFSData(FileAsset):
             for source in sources
         ]
 
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            return list(executor.map(GTFSData.get, gtfs_files))
+        # Resolve under the batch's context. A resolver and its cache state
+        # are not safe to share between worker threads.
+        return [source._get() for source in gtfs_files]
 
 
     @staticmethod

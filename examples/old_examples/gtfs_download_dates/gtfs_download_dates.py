@@ -18,4 +18,4 @@ mobility.set_params(
 transport_zones = mobility.TransportZones("fr-24037", radius=21.0)
 gtfs_router = mobility.GTFSRouter(transport_zones)
 
-gtfs_router.get()
+mobility.batch(router=mobility.outputs.asset(gtfs_router)).compute()

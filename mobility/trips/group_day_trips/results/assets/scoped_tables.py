@@ -212,31 +212,17 @@ class ScopedRunTable(InMemoryAsset):
             for asset in output_assets
         )
 
-    def get(self):
-        """Return a transient result table, or an internal scan during execution."""
-        resolver = get_current_asset_resolver()
-        if resolver is not None:
-            coordinator = getattr(resolver, "result_coordinator", None)
-            if coordinator is not None:
-                # Lane-scoped reads must not reuse a table cached for another
-                # seed. The runner consumes these views before the step ends.
-                resolver.lane_scoped_tables.append(self)
-                return pl.concat([
-                    self.compute_iteration(iteration, coordinator=coordinator)
-                    for iteration in self.selected_iterations
-                ], how="vertical_relaxed")
-            return super().get()
-        if self.results is not None:
-            return self.results._execute_requests({"table": self})["table"]
-        from mobility.runtime.assets.graph import asset_graph_key
-        from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
+    def _resolve(self, resolver):
+        """Read a scoped table within the active execution and lane."""
+        coordinator = getattr(resolver, "result_coordinator", None)
+        if coordinator is not None:
+            resolver.lane_scoped_tables.append(self)
+            return pl.concat([
+                self.compute_iteration(iteration, coordinator=coordinator)
+                for iteration in self.selected_iterations
+            ], how="vertical_relaxed")
+        return super()._resolve(resolver)
 
-        with asset_resolution_context() as resolver:
-            try:
-                values = SimulationRunner(requests=[self], resolver=resolver).execute()
-                return values[asset_graph_key(self)]
-            finally:
-                resolver.release_transient_values()
 
     def compute_iteration(self, iteration: int, *, coordinator=None) -> pl.LazyFrame:
         """Build scoped rows for one step, optionally for one replication lane."""
@@ -306,7 +292,7 @@ class ScopedRunTable(InMemoryAsset):
                 if not self.uses_last_iteration:
                     table = table.filter(pl.col("step") == iteration)
             else:
-                table = output_asset.get().lazy()
+                table = output_asset._get().lazy()
             if empty_iteration:
                 table = table.limit(0)
             if self.table_name in {"iteration_metrics", "transitions"}:

@@ -175,11 +175,11 @@ class BorderCrossingSpeedModifier(SpeedModifier):
         }
         super().__init__(inputs)
 
-    def get(self):
+    def _resolve(self, resolver):
         """Return the plain values consumed by the graph modification script."""
         self._check_parameters_are_resolved()
         transport_zones = self.inputs["transport_zones"]
-        transport_zones.get()
+        transport_zones._get()
         boundary = gpd.read_file(transport_zones.inputs["study_area"].cache_path["boundary"]).geometry[0]
         
         if boundary.is_valid is False:
@@ -195,7 +195,7 @@ class BorderCrossingSpeedModifier(SpeedModifier):
 
         regions = GeofabrikRegions(
             extract_date=self.parameters.geofabrik_extract_date
-        ).get()
+        )._get()
         regions = regions[regions.intersects(boundary)]
 
         borders = []
@@ -204,7 +204,7 @@ class BorderCrossingSpeedModifier(SpeedModifier):
         for _index, region in regions.iterrows():
             extract = GeofabrikExtract(region.url)
             border = OSMCountryBorder(extract)
-            border_path = border.get()
+            border_path = border._get()
             border_geometry = gpd.read_file(border_path)
             border_intersects_boundary = bool(
                 not border_geometry.empty
@@ -252,7 +252,7 @@ class LimitedSpeedZonesModifier(SpeedModifier):
         )
         super().__init__({"parameters": parameters})
 
-    def get(self):
+    def _resolve(self, resolver):
         """Return the plain values consumed by the graph modification script."""
         self._check_parameters_are_resolved()
         return {
@@ -292,7 +292,7 @@ class RoadLaneNumberModifier(SpeedModifier):
         )
         super().__init__({"parameters": parameters})
 
-    def get(self):
+    def _resolve(self, resolver):
         """Return the plain values consumed by the graph modification script."""
         self._check_parameters_are_resolved()
         return {
@@ -341,7 +341,7 @@ class NewRoadModifier(SpeedModifier):
         )
         super().__init__({"parameters": parameters})
 
-    def get(self):
+    def _resolve(self, resolver):
         """Return the plain values consumed by the graph modification script."""
         self._check_parameters_are_resolved()
         return {

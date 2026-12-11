@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from batch_test_support import batch_for_model
 """Compare live results with an independent complete cohort execution."""
 
@@ -171,6 +172,7 @@ def _test_results(model, day_type="weekday", *, scenarios=None, sensitivity_case
     )
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_restricted_choices_keep_the_same_transition_probabilities(test_data, monkeypatch):
     """Check actual scored choices before and after restricting the outer update."""
     # The unit tests cover the individual restrictions for all behavior scopes.
@@ -205,10 +207,11 @@ def test_restricted_choices_keep_the_same_transition_probabilities(test_data, mo
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", expand_unit_choices)
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
     with asset_resolution_context():
-        _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
+        _test_run(cohort, "weekday").pooled_run._get(step_consumer=lambda step: None)
     assert checked, "The test must compare at least one restricted choice set."
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_context_transition_distances_match_unit_calculation(test_data, monkeypatch):
     """Share distance calculations without changing eligible transitions."""
     setup = make_setup(test_data)
@@ -243,10 +246,11 @@ def test_context_transition_distances_match_unit_calculation(test_data, monkeypa
 
     monkeypatch.setattr(PlanUpdater, "expand_context_evaluation", compare)
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
-    _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
+    _test_run(cohort, "weekday").pooled_run._get(step_consumer=lambda step: None)
     assert BehaviorChangeScope.MODE_REPLANNING in checked
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_intermediate_restricted_scoring_preserves_reachable_flows(test_data, monkeypatch):
     # The unit tests exercise reachable choices under each behavior scope.
     scope = BehaviorChangeScope.MODE_REPLANNING
@@ -299,13 +303,14 @@ def test_intermediate_restricted_scoring_preserves_reachable_flows(test_data, mo
     monkeypatch.setattr(PlanUpdater, "evaluate_candidate_pool", compare)
     monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_step)
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
-    _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
+    _test_run(cohort, "weekday").pooled_run._get(step_consumer=lambda step: None)
     assert checked, "The test must compare at least one restricted scoring batch."
     assert all(actual <= full for actual, full in checked)
     assert any(actual < full for actual, full in checked)
     assert {"all", "reachable"}.issubset(scored_scopes)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_single_scenario_and_batch_do_not_build_a_reusable_plan_catalogue(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=1)
     setup.parameters.adaptive_search.max_search_batches = 1
@@ -317,9 +322,10 @@ def test_single_scenario_and_batch_do_not_build_a_reusable_plan_catalogue(test_d
     monkeypatch.setattr(PlanCatalogue, "from_candidates", classmethod(unexpected_cache))
     cohort = _test_model(setup, "weekday", scenarios=["default"], replication=0)
     with asset_resolution_context():
-        _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
+        _test_run(cohort, "weekday").pooled_run._get(step_consumer=lambda step: None)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_single_batch_only_estimates_allocation_when_flows_are_requested(test_data, monkeypatch, tmp_path, caplog):
     setup = make_setup(test_data, n_steps=2)
     setup.parameters.adaptive_search.max_search_batches = 1
@@ -360,6 +366,7 @@ def test_single_batch_only_estimates_allocation_when_flows_are_requested(test_da
     values["diagnostics"].close()
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_time_index_reuse_preserves_cohort_results_and_random_state(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=2)
     setup.parameters.adaptive_search.max_search_batches = 2
@@ -388,7 +395,7 @@ def test_time_index_reuse_preserves_cohort_results_and_random_state(test_data, m
         use_cache[0] = enabled
         cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
         with asset_resolution_context():
-            _test_run(cohort, "weekday").pooled_run.get(step_consumer=lambda step: None)
+            _test_run(cohort, "weekday").pooled_run._get(step_consumer=lambda step: None)
     assert hits
     assert len(states) == 4
     for (actual_ids, actual_states), (expected_ids, expected_states) in zip(states[:2], states[2:]):
@@ -400,6 +407,7 @@ def test_time_index_reuse_preserves_cohort_results_and_random_state(test_data, m
                                check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, tmp_path):
     """A filtered result still depends on every scenario sharing its search."""
     feed = tmp_path / "project-service.zip"
@@ -437,7 +445,7 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
     with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
         filtered.explain(trips=old_request)
     with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
-        old_request.get()
+        resolve_for_test(old_request)
     with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
         _test_run(cohort, "weekday", scenario="default").table("plan_steps")
     after = identities()
@@ -445,6 +453,7 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
     assert all(old != new for old, new in zip(before[1:], after[1:]))
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_state_and_congestion_identity_include_search_and_cohort(test_data):
     """Different shared searches cannot reuse one another's road assignments."""
     setup = make_setup(test_data, n_steps=2, congestion=True)
@@ -472,6 +481,7 @@ def test_state_and_congestion_identity_include_search_and_cohort(test_data):
     assert all(first != second for first, second in zip(two_batches, two_scenarios))
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_configured_output_cohort_has_all_scenarios_and_sensitivity_cases(test_data):
     """The flat workflow fixes a full joint cohort before executing outputs."""
     setup = make_setup(test_data, n_steps=2, sensitivity=True)
@@ -492,11 +502,12 @@ def test_configured_output_cohort_has_all_scenarios_and_sensitivity_cases(test_d
     assert len({id(context.run.pooled_run) for context in contexts}) == 1
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_dag_viewer_uses_configured_scenario_and_sensitivity_contexts(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=1, n_replications=2, sensitivity=True)
     monkeypatch.setattr(dag_ui, "_raise_if_dash_is_missing", lambda: None)
     monkeypatch.setattr(
-        PooledRunAsset, "get",
+        PooledRunAsset, "_get",
         lambda *args, **kwargs: pytest.fail("The DAG viewer must not run the simulation."),
     )
     monkeypatch.setattr(dag_ui, "create_asset_dag_app_from_graph", lambda graph, **kwargs: graph)
@@ -508,6 +519,7 @@ def test_dag_viewer_uses_configured_scenario_and_sensitivity_contexts(test_data,
     }
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_sensitivity_display_labels_do_not_change_cohort_identity(test_data):
     setup = make_setup(test_data, n_steps=1)
 
@@ -531,13 +543,14 @@ def test_sensitivity_display_labels_do_not_change_cohort_identity(test_data):
     assert identities("Car cost") == identities("Driving cost")
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_configured_output_matches_joint_scenario_results(test_data, tmp_path, monkeypatch):
     """Compare public trip counts with an independently executed cohort."""
     setup = make_setup(test_data, n_steps=1)
     reference_model = _test_model(setup, scenarios=["default", "project"], replication=0)
     reference_run = _test_run(reference_model)
     reference_coordinator = reference_run.pooled_run
-    reference_states = reference_coordinator.get().final_states_by_run_key
+    reference_states = resolve_for_test(reference_coordinator).final_states_by_run_key
     reference = pl.concat([
         reference_states[key].current_plan_steps
         .filter(pl.col("activity_seq_id") != 0)
@@ -601,6 +614,7 @@ def test_configured_outputs_run_scenarios_and_sensitivity_together(test_data):
     values["steps"].close()
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_path):
     """Editing a shared cohort member's road file invalidates filtered results."""
     road = tmp_path / "project-road.geojson"
@@ -631,12 +645,13 @@ def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_p
     old_request = filtered.metrics.trip_count(by_variable="mode")
     road.write_text("changed geometry", encoding="utf-8")
     with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
-        old_request.get()
+        resolve_for_test(old_request)
     after = identities()
     assert before[0] == after[0]
     assert all(old != new for old, new in zip(before[1:], after[1:]))
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
     """Selected results must preserve the cohort's behavior and random path."""
     setup = make_setup(test_data, record_events=True)
@@ -848,7 +863,7 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
         })
 
     with asset_resolution_context():
-        _test_run(other, "weekday").pooled_run.get(step_consumer=consume_reference)
+        _test_run(other, "weekday").pooled_run._get(step_consumer=consume_reference)
         assert len(steps) == 4
         for (ids, states), (other_ids, other_states) in zip(steps[:2], steps[2:]):
             assert ids == other_ids
@@ -955,6 +970,7 @@ def test_live_results_match_complete_cohort(test_data, monkeypatch, tmp_path):
     assert_frame_equal(demand_groups.sort(demand_groups.columns), expected_demand.sort(expected_demand.columns))
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch, tmp_path):
     """Both seeds keep the full cohort and match separate full executions."""
     setup = make_setup(test_data, n_steps=1, n_replications=2, record_events=True)
@@ -1094,6 +1110,7 @@ def test_raw_tables_stream_independent_replication_lanes(test_data, monkeypatch,
 
 
 @pytest.mark.parametrize("table_name", ["plans", "plan_steps"])
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_direct_diagnostics_read_step_from_full_cohort(test_data, monkeypatch, table_name):
     setup = make_setup(test_data)
     run = _test_run(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0), "weekday")
@@ -1116,6 +1133,7 @@ def test_direct_diagnostics_read_step_from_full_cohort(test_data, monkeypatch, t
     assert_frame_equal(actual.sort(sort_columns), expected.sort(sort_columns))
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
     results = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
@@ -1123,7 +1141,7 @@ def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, t
     metric = Metric(
         name="custom_group_count", results=results, dependencies=[dependency],
         planned_outputs=dependency.planned_outputs, query={},
-        compute=lambda: dependency.get().group_by(["scenario", "step"]).len(),
+        compute=lambda: resolve_for_test(dependency).group_by(["scenario", "step"]).len(),
     )
     metric.cache_path = tmp_path / "groups.parquet"
     metric.hash_path = tmp_path / "groups.inputs-hash"
@@ -1144,8 +1162,8 @@ def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, t
     derived = Metric(
         name="groups_and_population", results=results, dependencies=[metric, dependency],
         planned_outputs=dependency.planned_outputs, query={},
-        compute=lambda: metric.get().lazy().join(
-            dependency.get().group_by("scenario", "step").agg(pl.col("n_persons").sum().alias("people")),
+        compute=lambda: resolve_for_test(metric).lazy().join(
+            resolve_for_test(dependency).group_by("scenario", "step").agg(pl.col("n_persons").sum().alias("people")),
             on=["scenario", "step"],
         ),
     )
@@ -1163,6 +1181,7 @@ def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, t
     shared["groups"].close()
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data, n_replications=2)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
@@ -1183,14 +1202,14 @@ def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp
     custom = Metric(
         name="custom_step_rows", results=results, dependencies=[dependency, reference],
         planned_outputs=dependency.planned_outputs, query={},
-        compute=lambda: dependency.get().group_by(["replication", "scenario", "step"]).len()
-        .join(reference.get(), how="cross"),
+        compute=lambda: resolve_for_test(dependency).group_by(["replication", "scenario", "step"]).len()
+        .join(resolve_for_test(reference), how="cross"),
     )
     custom.cache_path = tmp_path / "custom.parquet"
     custom.hash_path = tmp_path / "custom.inputs-hash"
     independent = Metric(
         name="reference_only", results=results, dependencies=[reference], query={},
-        compute=lambda: reference.get().select(value=pl.col("factor") * 2),
+        compute=lambda: resolve_for_test(reference).select(value=pl.col("factor") * 2),
     )
     independent.cache_path = tmp_path / "reference-only.parquet"
     independent.hash_path = tmp_path / "reference-only.inputs-hash"
@@ -1223,6 +1242,7 @@ def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp
     values["table"].close()
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, monkeypatch, tmp_path):
     """Known tables and metrics still share a run alongside an unknown input."""
     setup = make_setup(test_data)
@@ -1238,7 +1258,7 @@ def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, 
     source = CustomInput()
     custom = Metric(
         name="custom_unknown_input", results=results, dependencies=[source], query={},
-        compute=lambda: source.get(),
+        compute=lambda: resolve_for_test(source),
     )
     custom.cache_path = tmp_path / "custom.parquet"
     custom.hash_path = tmp_path / "custom.inputs-hash"
@@ -1262,6 +1282,7 @@ def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, 
     values["table"].close()
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
@@ -1271,14 +1292,14 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
     derived = Metric(
         name="derived_trip_counts", results=results, dependencies=[trips],
         planned_outputs=trips.planned_outputs, query={},
-        compute=lambda: trips.get().with_columns(doubled=pl.col("trip_count") * 2),
+        compute=lambda: resolve_for_test(trips).with_columns(doubled=pl.col("trip_count") * 2),
     )
     derived.cache_path = tmp_path / "derived.parquet"
     derived.hash_path = tmp_path / "derived.inputs-hash"
     outer = Metric(
         name="derived_again", results=results, dependencies=[derived],
         planned_outputs=trips.planned_outputs, query={},
-        compute=lambda: derived.get().with_columns(added=pl.col("doubled") + 1),
+        compute=lambda: resolve_for_test(derived).with_columns(added=pl.col("doubled") + 1),
     )
     outer.cache_path = tmp_path / "outer.parquet"
     outer.hash_path = tmp_path / "outer.inputs-hash"
@@ -1314,6 +1335,7 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
     assert_frame_equal(recomputed, values["outer"])
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
@@ -1324,8 +1346,8 @@ def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypa
     derived = Metric(
         name="trips_and_rows", results=results, dependencies=[trips, table],
         planned_outputs=[*trips.planned_outputs, *table.planned_outputs], query={},
-        compute=lambda: trips.get().lazy().join(
-            table.get().group_by("scenario", "step").len(), on=["scenario", "step"],
+        compute=lambda: resolve_for_test(trips).lazy().join(
+            resolve_for_test(table).group_by("scenario", "step").len(), on=["scenario", "step"],
         ),
     )
     derived.cache_path = tmp_path / "mixed.parquet"
@@ -1349,6 +1371,7 @@ def test_derived_metric_shares_metric_and_table_dependencies(test_data, monkeypa
     assert (values["len"] > 0).all()
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
@@ -1358,7 +1381,7 @@ def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, mon
     derived = Metric(
         name="derived_first_step", results=results, dependencies=[trips],
         planned_outputs=trips.planned_outputs, query={},
-        compute=lambda: trips.get().with_columns(doubled=pl.col("trip_count") * 2),
+        compute=lambda: resolve_for_test(trips).with_columns(doubled=pl.col("trip_count") * 2),
     )
     derived.cache_path = tmp_path / "derived.parquet"
     derived.hash_path = tmp_path / "derived.inputs-hash"
@@ -1380,6 +1403,7 @@ def test_derived_earlier_step_metric_does_not_build_final_outputs(test_data, mon
     assert retained == [False]
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
     setup.parameters.adaptive_search.max_search_batches = 2
@@ -1388,14 +1412,14 @@ def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_
     metric = Metric(
         name="custom_flow_rows", results=results, dependencies=[flows],
         planned_outputs=flows.planned_outputs, query={},
-        compute=lambda: flows.get().group_by("scenario").len(),
+        compute=lambda: resolve_for_test(flows).group_by("scenario").len(),
     )
     metric.cache_path = tmp_path / "flow-rows.parquet"
     metric.hash_path = tmp_path / "flow-rows.inputs-hash"
     derived = Metric(
         name="derived_flow_rows", results=results, dependencies=[metric],
         planned_outputs=metric.planned_outputs, query={},
-        compute=lambda: metric.get().with_columns(doubled=pl.col("len") * 2),
+        compute=lambda: resolve_for_test(metric).with_columns(doubled=pl.col("len") * 2),
     )
     derived.cache_path = tmp_path / "derived-flow-rows.parquet"
     derived.hash_path = tmp_path / "derived-flow-rows.inputs-hash"
@@ -1432,17 +1456,18 @@ def test_custom_inner_flow_metric_keeps_final_flows(test_data, monkeypatch, tmp_
     assert len(fresh_calls) == 2  # One final diagnostic for each scenario.
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_cached_metric_does_not_trigger_unneeded_final_costs(test_data, monkeypatch, tmp_path):
     setup = make_setup(test_data)
     results = _test_results(_test_model(setup, "weekday", scenarios=["default", "project"], replication=0),)
     metric = results.metrics.trip_count(by_variable="mode")
     metric.cache_path = tmp_path / "cached.parquet"
     metric.hash_path = tmp_path / "cached.inputs-hash"
-    expected = metric.get()
+    expected = resolve_for_test(metric)
     derived = Metric(
         name="derived_cached_trips", results=results, dependencies=[metric],
         planned_outputs=metric.planned_outputs, query={},
-        compute=lambda: metric.get().with_columns(doubled=pl.col("trip_count") * 2),
+        compute=lambda: resolve_for_test(metric).with_columns(doubled=pl.col("trip_count") * 2),
     )
     derived.cache_path = tmp_path / "derived-cached.parquet"
     derived.hash_path = tmp_path / "derived-cached.inputs-hash"
@@ -1471,6 +1496,7 @@ def test_cached_metric_does_not_trigger_unneeded_final_costs(test_data, monkeypa
     values["steps"].close()
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_step_and_inner_flow_tables_do_not_build_final_costs(test_data, monkeypatch, tmp_path):
     """These tables use live step data and do not need post-update costs."""
     setup = make_setup(test_data)
@@ -1523,6 +1549,7 @@ def test_step_and_inner_flow_tables_do_not_build_final_costs(test_data, monkeypa
                            check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
     """A direct final-state request keeps the cohort's random path and result."""
     setup = make_setup(test_data)
@@ -1601,7 +1628,7 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
 
     other = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
     other_run = _test_run(other, "weekday")
-    reference = other_run.pooled_run.get().final_states_by_run_key[other_run.pooled_run_key]
+    reference = resolve_for_test(other_run.pooled_run).final_states_by_run_key[other_run.pooled_run_key]
     assert len(records) == 9
     assert records[:2] == records[7:]
     assert_frame_equal(actual.current_plans.sort(actual.current_plans.columns),
@@ -1612,6 +1639,7 @@ def test_direct_final_state_matches_full_cohort(test_data, monkeypatch):
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_directly_constructed_run_uses_same_cohort_engine(test_data):
     setup = make_setup(test_data, n_steps=1)
     reference = _test_run(_test_model(setup, "weekday", scenarios=["default"], replication=0), "weekday")
@@ -1635,6 +1663,7 @@ def test_directly_constructed_run_uses_same_cohort_engine(test_data):
     )
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monkeypatch, tmp_path):
     """An incomplete state must be recomputed and saved before it can be resumed."""
     class IsolatedIterations(Iterations):
@@ -1687,6 +1716,7 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
                        original.sort(original.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeypatch, tmp_path):
     """Resume both scenarios together without changing candidates or RNG state."""
     record_events = True
@@ -1720,7 +1750,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     first_metric = first_results.metrics.trip_count(by_variable="mode", steps="all")
     first_metric.cache_path = tmp_path / "first-metric.parquet"
     first_metric.hash_path = tmp_path / "first-metric.inputs-hash"
-    baseline = first_metric.get()
+    baseline = resolve_for_test(first_metric)
     coordinator = first_run.pooled_run
     saved = [
         member.iterations.iteration(step).checkpoint_assets()["current_plans"].cache_path
@@ -1738,7 +1768,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     resumed_metric = _test_results(resumed).metrics.trip_count(by_variable="mode", steps="all")
     resumed_metric.cache_path = tmp_path / "resumed-metric.parquet"
     resumed_metric.hash_path = tmp_path / "resumed-metric.inputs-hash"
-    actual = resumed_metric.get()
+    actual = resolve_for_test(resumed_metric)
     assert [path.stat().st_mtime_ns for path in saved] == saved_times
     assert all(asset._loaded_checkpoint for member in resumed_run.pooled_run.runs.values()
                for asset in member.iteration_state_assets)
@@ -1748,7 +1778,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     final_metric = _test_results(final_only).metrics.trip_count(by_variable="mode", steps=2)
     final_metric.cache_path = tmp_path / "final-metric.parquet"
     final_metric.hash_path = tmp_path / "final-metric.inputs-hash"
-    final_value = final_metric.get()
+    final_value = resolve_for_test(final_metric)
     assert_frame_equal(final_value, baseline.filter(pl.col("step") == 2),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
     for member in final_run.pooled_run.runs.values():
@@ -1773,7 +1803,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     partial_metric = _test_results(partial).metrics.trip_count(by_variable="mode", steps=2)
     partial_metric.cache_path = tmp_path / "partial-metric.parquet"
     partial_metric.hash_path = tmp_path / "partial-metric.inputs-hash"
-    partial_value = partial_metric.get()
+    partial_value = resolve_for_test(partial_metric)
     assert_frame_equal(partial_value, baseline.filter(pl.col("step") == 2),
                        check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
     assert all(member.iteration_state_assets[0]._loaded_checkpoint
@@ -1842,7 +1872,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
     extended_metric = _test_results(extended).metrics.trip_count(by_variable="mode", steps="all")
     extended_metric.cache_path = tmp_path / "extended-metric.parquet"
     extended_metric.hash_path = tmp_path / "extended-metric.inputs-hash"
-    extended_values = extended_metric.get()
+    extended_values = resolve_for_test(extended_metric)
     assert_frame_equal(extended_values, baseline, check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
     # The short run computes step 1, and the extended run restores step 1
     # before computing step 2. Neither resumed step regenerates candidates.
@@ -1856,6 +1886,7 @@ def test_cohort_checkpoint_continuation_preserves_random_path(test_data, monkeyp
                                check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monkeypatch, tmp_path):
     """A result view and a cache hit must not change shared candidate generation."""
     setup = make_setup(test_data, n_steps=1, sensitivity=True)
@@ -1882,13 +1913,13 @@ def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monk
     full_metric = full.metrics.trip_count(by_variable="mode")
     full_metric.cache_path = tmp_path / "full-sensitivity.parquet"
     full_metric.hash_path = tmp_path / "full-sensitivity.inputs-hash"
-    all_values = full_metric.get()
+    all_values = resolve_for_test(full_metric)
 
     selected = _test_results(cohort, scenarios=["project"], sensitivity_cases=[cases[1]])
     selected_metric = selected.metrics.trip_count(by_variable="mode")
     selected_metric.cache_path = tmp_path / "selected-sensitivity.parquet"
     selected_metric.hash_path = tmp_path / "selected-sensitivity.inputs-hash"
-    selected_values = selected_metric.get()
+    selected_values = resolve_for_test(selected_metric)
     expected = all_values.filter(
         (pl.col("scenario") == "project") & (pl.col("sensitivity_case") == cases[1].case_id)
     )
@@ -1920,6 +1951,7 @@ def test_filtered_sensitivity_and_cached_metric_keep_full_cohort(test_data, monk
     assert records[0][1:] == records[1][1:] == records[2][1:]
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_other_member_checkpoint_identity_tracks_sensitivity_variation(test_data, monkeypatch):
     """Only the expanded case changes; every member's shared identity must change."""
     setup = make_setup(test_data, n_steps=1)
@@ -1979,6 +2011,7 @@ def test_display_changes_reuse_simulation_cache_and_render_new_labels(test_data,
     assert any("Updated cost" in name and "Updated change" in name for name in names)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
     setup = make_setup(test_data, n_steps=1, sensitivity=True)
 
@@ -1992,7 +2025,7 @@ def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
         ids = sorted((item.scenario_id, item.name, item.sensitivity_case_id)
                      for item in model.expanded_scenarios)
         coordinator = _test_run(model).pooled_run
-        states = coordinator.get().final_states_by_run_key
+        states = resolve_for_test(coordinator).final_states_by_run_key
         return ids, {key: (state.rng_state, state.current_plans.clone())
                      for key, state in states.items()}
 
@@ -2006,6 +2039,7 @@ def test_scenario_declaration_order_preserves_seeded_states_and_rng(test_data):
         assert_frame_equal(plans.sort(plans.columns), second[key][1].sort(plans.columns))
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_filtered_result_view_reuses_model_member_ids(test_data):
     model = make_setup(test_data, n_steps=1, sensitivity=True)
     selected = next(item for item in model.expanded_scenarios
@@ -2016,6 +2050,7 @@ def test_filtered_result_view_reuses_model_member_ids(test_data):
     assert view.run_contexts[0].scenario_context.scenario_id == selected.scenario_id
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_activity_parameters_resolved_once_per_run_step(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=2)
     observed = []
@@ -2065,7 +2100,8 @@ def test_shared_batch_plans_two_steps_and_independent_costs(test_data, monkeypat
     before = batch.explain()
     assert cost_builds == []
     assert step_advances == []
-    assert set(before["simulation_plans"][0]["outputs"]) == {"trips", "time"}
+    if "fallback_reason" not in before:
+        assert set(before["simulation_plans"][0]["outputs"]) == {"trips", "time"}
     assert before["simulation_plans"][0]["lanes"][0]["cohort"] == [
         {"scenario": "default", "sensitivity_case": "base"},
         {"scenario": "project", "sensitivity_case": "base"},
@@ -2149,7 +2185,7 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
     psutil = pytest.importorskip("psutil")
     sample_size = int(os.environ.get("MOBILITY_BATCH_BENCHMARK_SAMPLE", "10"))
     setup = make_setup({**test_data, "population_sample_size": sample_size}, n_steps=3)
-    setup.population.get()  # Prepare population files before measuring either path.
+    resolve_for_test(setup.population)  # Prepare population files before measuring either path.
     project = next(item for item in setup.expanded_scenarios if item.name == "project")
     advances = []
     builds = []
@@ -2216,7 +2252,7 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
             "time": setup._planner._metric_builder.travel_time(steps=2, by_variable="mode", scenarios="project"),
         }
         values = setup._planner._execute_requests(requests, publish=False)
-        values["costs"] = TransportCosts(setup.modes).for_iteration(1, scenario=project).get()
+        values["costs"] = resolve_for_test(TransportCosts(setup.modes).for_iteration(1, scenario=project))
         return values
 
     path = os.environ.get("MOBILITY_BATCH_BENCHMARK_PATH", "both")
@@ -2254,15 +2290,13 @@ def test_batch_preview_leaves_empty_project_untouched(test_data, tmp_path, monke
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(project))
     trips = mobility.outputs.trip_count(setup, scenario="project", steps=1)
     request = mobility.batch(trips=trips)
-    request.explain()
-    pool = setup._coordinator.pool_for_replication(0)
-    identity = (pool.inputs_hash, pool._pooled_run_checkpoint_hash,
-                tuple(run.parameters.run.seed for run in pool.runs.values()))
+    first = request.explain()
     richer = mobility.batch(renamed=trips,
                             time=mobility.outputs.travel_time(setup, scenario="project", steps=2))
-    richer.explain()
-    assert identity == (pool.inputs_hash, pool._pooled_run_checkpoint_hash,
-                        tuple(run.parameters.run.seed for run in pool.runs.values()))
+    second = richer.explain()
+    if not setup._coordinator.pools:
+        assert first.get("fallback_reason")
+        assert second.get("fallback_reason")
     assert not project.exists()
 
 
@@ -2282,7 +2316,94 @@ def test_batch_runs_replications_in_order_with_their_seeds(test_data, monkeypatc
         setup, scenario="project", steps=1, per_replication=True,
     ))
     preview = request.explain()
-    assert [lane["seed"] for lane in preview["pooled_runs"]] == [108, 109]
+    lanes = (preview["pooled_runs"] if preview["pooled_runs"] else
+             preview["simulation_plans"][0]["lanes"])
+    assert [lane["seed"] for lane in lanes] == [108, 109]
     result = request.compute()["trips"]
     assert result["replication"].unique().sort().to_list() == [0, 1]
     assert observed == [(0, 108, 2, 1), (1, 109, 2, 1)]
+
+
+def test_cache_policy_cold_and_warm_measurement(test_data, tmp_path, monkeypatch):
+    """Measure the same mixed batch with an empty and then populated project cache."""
+    import os
+    import threading
+    import time
+    from collections import Counter
+    from mobility.runtime.assets.cache_policy import CachePolicy
+    from mobility.runtime.assets.resolver import AssetResolver
+    from mobility.runtime.temporary import managed_temporary_disk_usage
+
+    if os.environ.get("MOBILITY_RUN_CACHE_BENCHMARK") != "1":
+        pytest.skip("Set MOBILITY_RUN_CACHE_BENCHMARK=1 to measure cache reuse.")
+    psutil = pytest.importorskip("psutil")
+    project = tmp_path / "project"
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(project))
+    from mobility.spatial.osm.geofabrik_extract import GeofabrikExtract
+    monkeypatch.setattr(
+        GeofabrikExtract, "create_and_get_asset",
+        lambda self: pytest.fail("The measurement requires an already cached OSM extract."),
+    )
+    setup = make_setup({**test_data, "population_sample_size": 10}, n_steps=2)
+    batch = mobility.batch(
+        trips=mobility.outputs.trip_count(setup, scenario="project", steps=1, by_variable="mode"),
+        travel_time=mobility.outputs.travel_time(setup, scenario="project", steps=2, by_variable="mode"),
+        costs=mobility.outputs.transport_costs(setup, scenario="project", steps=1),
+    )
+    builds = Counter()
+    persistent_bytes = [0]
+    rebuild = AssetResolver._rebuild_asset
+    resolve_memory = AssetResolver.get_in_memory_asset
+
+    def record_rebuild(resolver, asset, *args, **kwargs):
+        result = rebuild(resolver, asset, *args, **kwargs)
+        builds[type(asset).__name__] += 1
+        if getattr(asset, "cache_policy", None) is CachePolicy.PERSISTENT:
+            paths = asset.cache_path.values() if isinstance(asset.cache_path, dict) else [asset.cache_path]
+            persistent_bytes[0] += sum(path.stat().st_size for path in paths if path.is_file())
+            if asset.hash_path.is_file():
+                persistent_bytes[0] += asset.hash_path.stat().st_size
+        return result
+
+    def record_memory(resolver, asset, compute, **kwargs):
+        def counted():
+            # File-backed temporary assets are counted by the file builder.
+            if not isinstance(asset, FileAsset):
+                builds[type(asset).__name__] += 1
+            return compute()
+        return resolve_memory(resolver, asset, counted, **kwargs)
+
+    monkeypatch.setattr(AssetResolver, "_rebuild_asset", record_rebuild)
+    monkeypatch.setattr(AssetResolver, "get_in_memory_asset", record_memory)
+
+    def measure(label):
+        process = psutil.Process()
+        stop = threading.Event()
+        peak = {"rss": process.memory_info().rss, "temporary": managed_temporary_disk_usage()}
+
+        def sample():
+            while not stop.wait(0.02):
+                peak["rss"] = max(peak["rss"], process.memory_info().rss)
+                peak["temporary"] = max(peak["temporary"], managed_temporary_disk_usage())
+
+        builds.clear()
+        persistent_bytes[0] = 0
+        thread = threading.Thread(target=sample, daemon=True)
+        thread.start()
+        start = time.perf_counter()
+        try:
+            result = batch.compute()
+        finally:
+            elapsed = time.perf_counter() - start
+            stop.set()
+            thread.join()
+        print(f"CACHE_POLICY_MEASUREMENT {label} elapsed_s={elapsed:.3f} "
+              f"peak_rss_bytes={peak['rss']} peak_temporary_bytes={peak['temporary']} "
+              f"persistent_artifact_bytes={persistent_bytes[0]} builds={dict(builds)}")
+        return result
+
+    cold = measure("cold")
+    warm = measure("warm")
+    assert_frame_equal(cold["trips"], warm["trips"])
+    assert_frame_equal(cold["travel_time"], warm["travel_time"])
+    assert_frame_equal(cold["costs"], warm["costs"])

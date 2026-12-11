@@ -30,8 +30,8 @@ def test_get_prominent_cities_accepts_small_study_area():
     )
     zones = SimpleNamespace(
         get=lambda: transport_zones,
-        study_area=SimpleNamespace(get=lambda: study_area),
-    )
+        study_area=SimpleNamespace(get=lambda: study_area, _get=lambda: study_area),
+     _get=lambda: transport_zones)
 
     labels = prominent_cities(plan_steps, zones, n_cities=20)
 

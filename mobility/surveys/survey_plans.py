@@ -56,7 +56,7 @@ class MobilitySurveyPlans(FileAsset):
             A plan-level dataframe with one row per survey plan and segment,
             including both raw weight mass and segment-specific ``p_plan``.
         """
-        plan_steps = self.plan_steps.get()
+        plan_steps = self.plan_steps._get()
         survey_name = self.plan_steps.survey.inputs["parameters"].survey_name
         country = self.plan_steps.survey.inputs["parameters"].country
 

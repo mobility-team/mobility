@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import pandas as pd
 
 import mobility.population.population as population_module
@@ -13,7 +14,7 @@ def test_get_sample_sizes_happy_path(fake_transport_zones):
         switzerland_census=None,
     )
 
-    transport_zones_geo_data_frame = fake_transport_zones.get()
+    transport_zones_geo_data_frame = resolve_for_test(fake_transport_zones)
     lau_to_transport_zone_coefficients = (
         transport_zones_geo_data_frame[["transport_zone_id", "local_admin_unit_id", "weight"]]
         .rename(columns={"weight": "lau_to_tz_coeff"})

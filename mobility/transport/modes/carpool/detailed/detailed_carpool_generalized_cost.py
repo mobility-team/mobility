@@ -32,8 +32,8 @@ class DetailedCarpoolGeneralizedCost(GeneralizedCost):
         )
         
         
-    def get(
-        self,
+    def _resolve(
+        self, resolver,
         metrics=["cost"],
         congestion: bool = False,
         detail_distances: bool = False,
@@ -41,13 +41,13 @@ class DetailedCarpoolGeneralizedCost(GeneralizedCost):
     ) -> pd.DataFrame:
         
         metrics = list(metrics)
-        costs = self.inputs["travel_costs"].get(
+        costs = self.inputs["travel_costs"]._get(
             congestion=congestion,
             road_flow_asset=road_flow_asset,
         )
         
-        study_area = self.inputs["travel_costs"].inputs["car_travel_costs"].inputs["transport_zones"].study_area.get()
-        transport_zones = self.inputs["travel_costs"].inputs["car_travel_costs"].inputs["transport_zones"].get()
+        study_area = self.inputs["travel_costs"].inputs["car_travel_costs"].inputs["transport_zones"].study_area._get()
+        transport_zones = self.inputs["travel_costs"].inputs["car_travel_costs"].inputs["transport_zones"]._get()
         
         transport_zones = pd.merge(transport_zones, study_area[["local_admin_unit_id", "country"]], on="local_admin_unit_id")
         

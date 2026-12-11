@@ -71,7 +71,7 @@ REFERENCE_DIMENSIONS = {"mode", "activity", "distance_bin", "time_bin"}
 
 def _mask_zone_outliers(values, *, transport_zones, zone_column, metric, groups):
     """Apply the map's IQR filter over the full zone domain for each facet."""
-    zones = pl.DataFrame(transport_zones.get().drop("geometry", axis=1, errors="ignore"))
+    zones = pl.DataFrame(transport_zones._get().drop("geometry", axis=1, errors="ignore"))
     zones = zones.select(pl.col("transport_zone_id").cast(pl.String).alias(zone_column))
     values = values.with_columns(pl.col(zone_column).cast(pl.String))
     values = (values.select(groups).unique().join(zones, how="cross")
@@ -830,14 +830,14 @@ class GroupDayTripsResultMetrics:
                 transport_zones=self.results.transport_zones,
                 survey_immobility=survey_immobility,
             )
-            return iteration_calculation.get()
+            return iteration_calculation._get()
 
         metric = self._metric_asset(
             name="immobility",
             dependencies=[calculation],
             planned_outputs=self._planned_outputs(plan_steps + demand_groups),
             query={"reference": reference, "iterations": steps},
-            compute=calculation.get,
+            compute=calculation._get,
             compute_iteration=compute_iteration,
         )
 
@@ -852,7 +852,7 @@ class GroupDayTripsResultMetrics:
         def finish_lanes(parts):
             values = calculation.combine_replications(pl.concat([part.values for part in parts]))
             if survey_immobility is not None:
-                values = calculation._with_survey_reference(values, survey_immobility.get())
+                values = calculation._with_survey_reference(values, survey_immobility._get())
             return values
 
         metric.compute_lane = compute_lane
@@ -974,14 +974,14 @@ class GroupDayTripsResultMetrics:
                 ),
                 inner_transport_zones=inner_transport_zones,
             )
-            return iteration_calculation.get()
+            return iteration_calculation._get()
 
         metric = self._metric_asset(
             name="trip_count_by_demand_group",
             dependencies=[calculation],
             planned_outputs=self._planned_outputs(plan_steps + demand_groups),
             query={"iterations": steps, "inner_zone_residents_only": inner_zone_residents_only},
-            compute=calculation.get,
+            compute=calculation._get,
             compute_iteration=compute_iteration,
         )
 
@@ -1083,7 +1083,7 @@ class GroupDayTripsResultMetrics:
                 replications=self.results.replications,
                 bin_width_minutes=bin_width_minutes,
             )
-            return iteration_calculation.get()
+            return iteration_calculation._get()
 
         metric = self._metric_asset(
             name="activity_duration_distribution",
@@ -1095,7 +1095,7 @@ class GroupDayTripsResultMetrics:
                 "bin_width_minutes": bin_width_minutes,
                 "inner_zone_residents_only": inner_zone_residents_only,
             },
-            compute=calculation.get,
+            compute=calculation._get,
             compute_iteration=compute_iteration,
         )
 
@@ -1205,7 +1205,7 @@ class GroupDayTripsResultMetrics:
                 replications=self.results.replications,
                 interval_minutes=interval_minutes,
             )
-            return iteration_calculation.get()
+            return iteration_calculation._get()
 
         metric = self._metric_asset(
             name="activity_time_series",
@@ -1217,7 +1217,7 @@ class GroupDayTripsResultMetrics:
                 "interval_minutes": interval_minutes,
                 "inner_zone_residents_only": inner_zone_residents_only,
             },
-            compute=calculation.get,
+            compute=calculation._get,
             compute_iteration=compute_iteration,
         )
 
@@ -1320,9 +1320,9 @@ class GroupDayTripsResultMetrics:
         def compute_lane(iteration):
             selected_step = "last" if self.results.uses_last_iteration(steps) else iteration
             values = self._opportunity_occupation_by_replication(
-                opportunities=self._table("opportunities").get(),
-                plan_steps=self._table("plan_steps", iterations=selected_step).get(),
-                demand_groups=(self._table("demand_groups", iterations=selected_step).get()
+                opportunities=self._table("opportunities")._get(),
+                plan_steps=self._table("plan_steps", iterations=selected_step)._get(),
+                demand_groups=(self._table("demand_groups", iterations=selected_step)._get()
                                if inner_zone_residents_only else None),
                 iteration=iteration, inner_zone_residents_only=inner_zone_residents_only,
             )
@@ -1383,7 +1383,7 @@ class GroupDayTripsResultMetrics:
         iterations: IterationSelector,
     ) -> pl.DataFrame:
         """Return opportunity occupation by selected iteration and replication."""
-        opportunities = self._table("opportunities").get()
+        opportunities = self._table("opportunities")._get()
         plan_steps_assets = self._tables_by_step(
             "plan_steps",
             iterations=iterations,
@@ -1397,10 +1397,10 @@ class GroupDayTripsResultMetrics:
                 values.append(
                     self._opportunity_occupation_iteration(
                         opportunities=opportunities,
-                        plan_steps=plan_steps_asset.get(),
+                        plan_steps=plan_steps_asset._get(),
                         demand_groups=(self._table(
                             "demand_groups", iterations="last" if self.results.uses_last_iteration(iterations) else iteration,
-                        ).get() if inner_zone_residents_only else None),
+                        )._get() if inner_zone_residents_only else None),
                         iteration=iteration,
                         inner_zone_residents_only=inner_zone_residents_only,
                     )
@@ -1446,7 +1446,7 @@ class GroupDayTripsResultMetrics:
             plan_steps = plan_steps.filter(pl.col("activity_seq_id") != 0)
 
         transport_zones = pl.DataFrame(
-            self.results.transport_zones.get().drop("geometry", axis=1, errors="ignore")
+            self.results.transport_zones._get().drop("geometry", axis=1, errors="ignore")
         ).with_columns(pl.col("transport_zone_id").cast(pl.String))
         destination_flags = transport_zones.select(
             pl.col("transport_zone_id").alias("to"),
@@ -1664,7 +1664,7 @@ class GroupDayTripsResultMetrics:
         if by_variable is None:
             comparison = (
                 self._survey_reference_marginal([], iterations=iterations)
-                .get()
+                ._get()
                 .filter(pl.col("indicator") == indicator)
                 .group_by(RESULT_COLUMNS + ["reference_source"])
                 .agg(reference_value=pl.col("reference_value").sum())
@@ -1675,7 +1675,7 @@ class GroupDayTripsResultMetrics:
             group_column = self._variable_column(by_variable)
             comparison = (
                 self._survey_reference_marginal([group_column], iterations=iterations)
-                .get()
+                ._get()
                 .filter(pl.col("indicator") == indicator)
                 .group_by(RESULT_COLUMNS + ["reference_source", group_column])
                 .agg(reference_value=pl.col("reference_value").sum())
@@ -1718,14 +1718,14 @@ class GroupDayTripsResultMetrics:
         iterations: IterationSelector,
     ) -> pl.DataFrame:
         """Return the population represented by the natural external reference."""
-        reference_plan_steps = self.results.survey_reference_plan_steps.get()
+        reference_plan_steps = self.results.survey_reference_plan_steps._get()
         reference_schema = reference_plan_steps.collect_schema().names()
         if "home_zone_id" not in reference_schema or "n_persons" not in reference_schema:
             raise ValueError(
                 "External references need reference plan steps with home_zone_id and n_persons."
             )
 
-        zones = self.results.transport_zones.get()
+        zones = self.results.transport_zones._get()
         if "geometry" in zones.columns:
             zones = zones.drop(columns="geometry")
         inner_zones = (
@@ -1761,7 +1761,7 @@ class GroupDayTripsResultMetrics:
         )
         scope = (
             self._table("plan_steps", iterations=iterations)
-            .get()
+            ._get()
             .select(RESULT_COLUMNS)
             .unique()
             .collect(engine="streaming")
@@ -1939,7 +1939,7 @@ class GroupDayTripsResultMetrics:
         )
         plan_steps = self._table(
             "plan_steps", iterations=iterations, columns=plan_columns,
-        ).get()
+        )._get()
         needed_demand_columns = [
             column
             for column in group_columns
@@ -1958,7 +1958,7 @@ class GroupDayTripsResultMetrics:
                     "demand_groups",
                     iterations=iterations,
                     columns=self._demand_group_columns(needed_demand_columns),
-                ).get(),
+                )._get(),
                 needed_demand_columns,
             )
         plan_steps = self._filter_demand_group_rows(
@@ -2027,7 +2027,7 @@ class GroupDayTripsResultMetrics:
                 iterations=iterations,
                 columns=join_columns + [quantity_column],
             )
-            .get()
+            ._get()
             .with_columns(pl.col(column).cast(pl.String) for column in route_columns)
             .select(join_columns + [quantity_column])
         )
@@ -2277,7 +2277,7 @@ class GroupDayTripsResultMetrics:
         csp: DemandGroupSelector = None,
     ) -> pl.DataFrame:
         """Return resident population for the requested result scope."""
-        demand_groups = self._table("demand_groups", iterations=iterations).get()
+        demand_groups = self._table("demand_groups", iterations=iterations)._get()
         demand_groups = self._filter_demand_group_rows(
             demand_groups,
             home_zone_ids=home_zone_ids,

@@ -4,6 +4,7 @@ from typing import Any
 import networkx as nx
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 
 def build_asset_graph(
@@ -179,7 +180,8 @@ def iter_asset_dependencies(
         # invalidate downstream assets.
         if (
             file_assets_only
-            and getattr(value, "is_execution_scoped_cost_asset", False)
+            and is_file_asset(value)
+            and getattr(value, "cache_policy", CachePolicy.PERSISTENT) is not CachePolicy.PERSISTENT
         ):
             for nested in value.inputs.values():
                 yield from iter_asset_dependencies(

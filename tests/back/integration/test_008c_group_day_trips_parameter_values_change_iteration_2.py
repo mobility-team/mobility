@@ -23,6 +23,7 @@ from mobility.surveys.france import EMPMobilitySurvey
     ],
     scope="session",
 )
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, gtfs_sources_folder):
     transport_zones = mobility.TransportZones(
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],

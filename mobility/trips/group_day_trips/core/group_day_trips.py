@@ -38,31 +38,34 @@ def _shared_search_inputs_hash(scenario_inputs, activities, modes):
 def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     """Build all expanded scenario members sharing one seed."""
     expanded_scenarios_identity = tuple(scenario.computational_identity() for scenario in scenarios)
+    modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+             for mode in setup.modes]
     scenario_inputs = tuple(
         (
             scenario,
-            _timetable_file_hashes(setup.modes, scenario, parameters.run.n_steps),
-            _road_geometry_hashes(setup.modes, scenario, parameters.run.n_steps),
+            _timetable_file_hashes(modes, scenario, parameters.run.n_steps),
+            _road_geometry_hashes(modes, scenario, parameters.run.n_steps),
         )
         for scenario in scenarios
     )
     shared_search_inputs_hash = _shared_search_inputs_hash(
         tuple((scenario.computational_identity(), timetable, road)
               for scenario, timetable, road in scenario_inputs),
-        setup.activities, setup.modes,
+        setup.activities, modes,
     )
     logging.info(
         "Pooled run | day_type=%s | scenarios=%s | replication=%s | seed=%s | steps=%s",
         day_type.value, [(item.name, item.sensitivity_case_id) for item in scenarios],
         replication, parameters.run.seed_for_replication(replication), parameters.run.n_steps,
     )
-    survey_assets = SurveyPlanAssets(surveys=setup.surveys, activities=setup.activities, modes=setup.modes)
-    costs = setup._transport_costs
+    selected_surveys = setup._prepare_surveys(setup.population, setup.surveys)
+    survey_assets = SurveyPlanAssets(surveys=selected_surveys, activities=setup.activities, modes=modes)
+    costs = setup._transport_costs if all(a is b for a, b in zip(modes, setup.modes)) else TransportCosts(modes)
     runs = {}
     for scenario, timetable_hashes, road_hashes in scenario_inputs:
         run = Run(
             population=setup.population, transport_costs=costs, activities=setup.activities,
-            modes=setup.modes, surveys=setup.surveys, survey_plan_assets=survey_assets,
+            modes=modes, surveys=selected_surveys, survey_plan_assets=survey_assets,
             parameters=parameters.with_replication(replication), is_weekday=day_type is DayType.WEEKDAY,
             enabled=True, scenario=scenario,
             replication=replication, expanded_scenarios_identity=expanded_scenarios_identity,
@@ -119,7 +122,7 @@ class PopulationGroupDayTrips:
                 incorrect type.
         """
         self.population = population
-        self.surveys = self._prepare_surveys(population, surveys)
+        self.surveys = self._validate_surveys(surveys)
         self.modes = self._prepare_modes(modes)
         self._transport_costs_asset = None
         self.activities = self._prepare_activities(activities)
@@ -193,7 +196,7 @@ class PopulationGroupDayTrips:
 
     @property
     def surveys(self):
-        """Surveys selected for the population."""
+        """Surveys declared for the population."""
         return self._surveys
 
     @surveys.setter
@@ -209,18 +212,21 @@ class PopulationGroupDayTrips:
         """Remove restart checkpoints belonging to these pooled runs."""
         self._coordinator.remove()
 
-    def _prepare_surveys(self, population: Population, surveys: list[MobilitySurvey] | None) -> list[MobilitySurvey]:
-        """Validate surveys and select those covering the population countries."""
+    @staticmethod
+    def _validate_surveys(surveys: list[MobilitySurvey] | None) -> list[MobilitySurvey]:
+        """Check declarations without resolving the population study area."""
         if not surveys:
             raise ValueError("PopulationGroupDayTrips needs at least one survey in `surveys`.")
-
         for survey in surveys:
             if not isinstance(survey, MobilitySurvey):
                 raise TypeError(
                     "PopulationGroupDayTrips surveys argument should be a list of `MobilitySurvey` "
                     f"instances, but received one object of class {type(survey)}."
                 )
+        return list(surveys)
 
+    def _prepare_surveys(self, population: Population, surveys: list[MobilitySurvey]) -> list[MobilitySurvey]:
+        """Select survey countries after the study-area inputs are resolved."""
         zones = population.transport_zones
         countries = normalize_country_codes(getattr(zones, "countries", None))
         if not countries and hasattr(zones, "study_area"):

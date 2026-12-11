@@ -152,9 +152,13 @@ class GroupDayTripsSensitivityAnalysis:
             raise ValueError("Sensitivity analysis must use the configured day type and scenarios.")
         if list(self.cases) != list(results.sensitivity_cases):
             raise ValueError("Sensitivity analysis must use the configured sensitivity cases.")
-        per_replication_values = results._metric_builder.metric(
+        request = results._metric_builder.metric(
             name, output="table", per_replication=True, _require_completed_steps=True, **kwargs
-        ).get()
+        )
+        # Keep the legacy analysis helper on the same batch execution path.
+        from mobility.batch import batch
+        from mobility.outputs import asset
+        per_replication_values = batch(sensitivity=asset(request)).compute()["sensitivity"]
         table = self._with_base_gap(per_replication_values, metric_column=metric_column)
         result = SensitivityResult(table, metric_column=metric_column)
         if output == "tornado":

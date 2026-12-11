@@ -103,7 +103,7 @@ def _make_population(*countries: str):
         }
         for country in countries
     ]
-    study_area = SimpleNamespace(get=lambda: pd.DataFrame(rows), countries=sorted(countries))
+    study_area = SimpleNamespace(get=lambda: pd.DataFrame(rows), countries=sorted(countries), _get=lambda: pd.DataFrame(rows))
     transport_zones = SimpleNamespace(
         study_area=study_area,
         countries=sorted(countries),
@@ -125,6 +125,22 @@ def test_group_day_trips_allows_outputs_to_be_declared_later(monkeypatch):
     assert model._coordinator.pools == {}
     with pytest.raises(TypeError, match="outputs"):
         PopulationGroupDayTrips(**inputs, outputs={})
+
+
+def test_model_declaration_does_not_resolve_study_area(monkeypatch):
+    _patch_group_day_trips_wrapper(monkeypatch)
+
+    class Zones:
+        @property
+        def countries(self):
+            raise AssertionError("Declaring the model must not resolve the study area")
+
+    model = PopulationGroupDayTrips(
+        population=SimpleNamespace(transport_zones=Zones()),
+        modes=[object()], activities=[object()], surveys=[_FakeSurvey("fr")],
+    )
+    assert len(model.surveys) == 1
+    assert model._coordinator.pools == {}
 
 
 def test_weekend_day_type_enables_weekend_run(monkeypatch):
@@ -245,14 +261,12 @@ def test_group_day_trips_wrapper_raises_when_population_country_has_no_matching_
     monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
+    wrapper = PopulationGroupDayTrips(
+        population=_make_population("fr", "be"),
+        modes=[object()], activities=[object()], surveys=[_FakeSurvey("fr")],
+    )
     with pytest.raises(ValueError, match="Missing survey coverage for: be"):
-        PopulationGroupDayTrips(
-
-            population=_make_population("fr", "be"),
-            modes=[object()],
-            activities=[object()],
-            surveys=[_FakeSurvey("fr")],
-        )
+        wrapper._run_for_scenario("weekday")
 
 
 def test_group_day_trips_wrapper_warns_when_some_surveys_will_not_be_used(monkeypatch):
@@ -272,10 +286,10 @@ def test_group_day_trips_wrapper_warns_when_some_surveys_will_not_be_used(monkey
             activities=[object()],
             surveys=[_FakeSurvey("fr"), _FakeSurvey("be")],
         )
+        weekday_run = wrapper._run_for_scenario("weekday")
 
     assert len(caught) == 1
     assert "will not be used" in str(caught[0].message)
-    weekday_run = wrapper._run_for_scenario("weekday")
     assert [survey.inputs["parameters"].country for survey in weekday_run.survey_plan_assets.surveys] == ["fr"]
 
 

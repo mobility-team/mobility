@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 
 from batch_test_support import output_templates
 _test_output_declaration = output_templates.parameters
@@ -26,6 +27,7 @@ from mobility.trips.group_day_trips import (
     ],
     scope="session",
 )
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
     transport_zones = mobility.TransportZones(
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
@@ -77,12 +79,12 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
     weekday_run = pop_trips._run_for_scenario("weekday")
     weekday_plan_steps = weekday_run.table("plan_steps")
     weekday_transitions = weekday_run.table("transitions")
-    destination_sequences_1 = weekday_run.iteration_state_assets[0].destination_sequences.get()
-    destination_sequences_2 = weekday_run.iteration_state_assets[1].destination_sequences.get()
-    destination_sequences_3 = weekday_run.iteration_state_assets[2].destination_sequences.get()
+    destination_sequences_1 = resolve_for_test(weekday_run.iteration_state_assets[0].destination_sequences)
+    destination_sequences_2 = resolve_for_test(weekday_run.iteration_state_assets[1].destination_sequences)
+    destination_sequences_3 = resolve_for_test(weekday_run.iteration_state_assets[2].destination_sequences)
     destination_sequence_index_3 = weekday_run.iteration_state_assets[2].destination_sequences.get_index()
     mode_sequence_index_3 = weekday_run.iteration_state_assets[2].mode_sequences.get_index()
-    plan_id_index_3 = weekday_run.final_iteration_state.get().plan_id_index
+    plan_id_index_3 = resolve_for_test(weekday_run.final_iteration_state).plan_id_index
 
     assert weekday_plan_steps.height > 0
     assert weekday_transitions.height > 0

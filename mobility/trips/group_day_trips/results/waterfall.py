@@ -71,8 +71,8 @@ def transition_waterfall(
     planned_outputs = transitions.planned_outputs + demand_groups.planned_outputs
 
     def calculate():
-        transition_rows = transitions.get().collect(engine="streaming")
-        demand_rows = demand_groups.get().collect(engine="streaming")
+        transition_rows = transitions._get().collect(engine="streaming")
+        demand_rows = demand_groups._get().collect(engine="streaming")
         rows = []
         for context in results.run_contexts:
             condition = (

@@ -1,4 +1,5 @@
 """Frozen GTFS inputs must survive provider updates and empty local caches."""
+from batch_test_support import resolve_for_test
 
 import csv
 import datetime as dt
@@ -16,6 +17,7 @@ from shapely.geometry import box
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.resolver import asset_resolution_context
 from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
 from mobility.transport.modes.public_transport.gtfs.gtfs_feed import GTFSFeed
 from mobility.transport.modes.public_transport.gtfs.gtfs_router import GTFSRouter
@@ -293,22 +295,47 @@ def source_run(tmp_path, monkeypatch):
     monkeypatch.setattr(sources_module, "available_gtfs_sources", lambda: {"fr": Provider})
     monkeypatch.setattr(GTFSSources, "build_french_area_filter", lambda self: None)
     zones = InMemoryAsset({"zones": "Rennes"})
-    monkeypatch.setattr(zones, "get", lambda: gpd.GeoDataFrame(geometry=[coverage], crs=4326))
+    monkeypatch.setattr(zones, "_get", lambda: gpd.GeoDataFrame(geometry=[coverage], crs=4326))
     state.update({"zones": zones, "upstream": upstream})
     return state
+
+
+def test_gtfs_router_batch_defers_selection_and_reuses_bound_cache(tmp_path, source_run):
+    import mobility
+
+    sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"],
+                          transport_zones=source_run["zones"])
+    router = GTFSRouter(source_run["zones"], sources)
+    assert source_run["discoveries"] == 0
+    assert not sources.cache_path.exists()
+    request = mobility.batch(router=mobility.outputs.asset(router))
+    preview = request.explain()
+    assert "GTFS sources" in preview["fallback_reason"]
+    assert source_run["discoveries"] == 0
+    assert not sources.cache_path.exists()
+    first = request.compute()["router"]
+    assert first["stops_and_lines"].exists()
+    assert source_run["discoveries"] == 1
+    repeated = GTFSRouter(source_run["zones"], sources)
+    second = mobility.batch(router=mobility.outputs.asset(repeated)).compute()["router"]
+    assert second == first
+    assert source_run["discoveries"] == 1
+    assert len(source_run["downloads"]) == 2
 
 
 def test_repeated_run_reuses_sqlite_zip_and_router(tmp_path, source_run):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"], transport_zones=source_run["zones"])
     router = GTFSRouter(source_run["zones"], sources)
-    first_paths = router.get()
+    first_paths = resolve_for_test(router)
     before = sources.cache_path.read_bytes()
     assert len(source_run["downloads"]) == 2
     repeated_sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"], transport_zones=source_run["zones"])
     repeated = GTFSRouter(source_run["zones"], repeated_sources)
-    assert repeated.cache_path == first_paths
-    assert not repeated.is_update_needed()
-    assert repeated.get() == first_paths
+    with asset_resolution_context():
+        bound = repeated.bind_for_execution()
+        assert bound.cache_path == first_paths
+        assert not bound.is_update_needed()
+    assert resolve_for_test(repeated) == first_paths
     assert source_run["discoveries"] == 1
     assert len(source_run["downloads"]) == 2
     assert sources.cache_path.read_bytes() == before
@@ -316,13 +343,13 @@ def test_repeated_run_reuses_sqlite_zip_and_router(tmp_path, source_run):
 
 def test_fresh_clone_downloads_pinned_urls_without_discovery(tmp_path, source_run, monkeypatch):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
-    sources.get()
+    resolve_for_test(sources)
     clone = GTFSSources("2026-09-01", tmp_path / "clone", ["fr"])
     clone.cache_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(sources.cache_path, clone.cache_path)
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path / "fresh-downloads"))
     router = GTFSRouter(source_run["zones"], clone)
-    paths = router.get()
+    paths = resolve_for_test(router)
     assert paths["stops_and_lines"].exists()
     assert source_run["discoveries"] == 1
     assert len(source_run["downloads"]) == 4
@@ -333,12 +360,12 @@ def test_missing_feeds_fail_until_explicitly_excluded(tmp_path, source_run, stat
     source_run["status"] = status
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
     with pytest.raises(ValueError, match=r"excluded_gtfs_sources=\['fixture:tram'\]"):
-        sources.get()
+        resolve_for_test(sources)
     assert not sources.cache_path.exists()
     excluded = GTFSSources(
         "2026-09-01", tmp_path / "sources", ["fr"], excluded_gtfs_sources=["fixture:tram"],
     )
-    excluded.get()
+    resolve_for_test(excluded)
     assert excluded.cache_path != sources.cache_path
     assert excluded.validate_metadata()["excluded_gtfs_sources"] == ["fixture:tram"]
     with sqlite3.connect(excluded.cache_path) as connection:
@@ -347,13 +374,13 @@ def test_missing_feeds_fail_until_explicitly_excluded(tmp_path, source_run, stat
 
 def test_zip_sidecar_is_reused_and_rebuilt_without_download(tmp_path, source_run, monkeypatch):
     data = GTFSData("fixture", "city", "bus", "https://example.com/bus.zip", "2026-09-01", "archived", "first")
-    outputs = data.get()
+    outputs = resolve_for_test(data)
     metadata = json.loads(outputs["metadata"].read_text())
     assert metadata["service_start_date"] == metadata["service_end_date"] == "2026-09-08"
     assert metadata["sha256"] == GTFSData.file_sha256(outputs["zip"])
     before = outputs["zip"].stat().st_mtime_ns
     outputs["metadata"].unlink()
-    assert data.get() == outputs
+    assert resolve_for_test(data) == outputs
     assert outputs["zip"].stat().st_mtime_ns == before
     assert source_run["downloads"] == ["https://example.com/bus.zip"]
 
@@ -362,25 +389,29 @@ def test_zip_sidecar_is_reused_and_rebuilt_without_download(tmp_path, source_run
 
     monkeypatch.setattr(GTFSFeed, "read_calendars", unexpected_read)
     repeated = GTFSData("fixture", "city", "bus", "https://example.com/bus.zip", "2026-09-01", "archived", "later")
-    assert repeated.get() == outputs
+    assert resolve_for_test(repeated) == outputs
     pinned = GTFSData("fixture", "city", "bus", "https://example.com/bus.zip", "2026-09-01", "archived", "later", metadata["sha256"])
-    assert json.loads(pinned.get()["metadata"].read_text()) == metadata
+    assert json.loads(resolve_for_test(pinned)["metadata"].read_text()) == metadata
     # A new reference date starts with unpinned assets; reuse the pinned sidecar too.
     outputs["metadata"].unlink()
-    assert json.loads(repeated.get()["metadata"].read_text()) == metadata
+    assert json.loads(resolve_for_test(repeated)["metadata"].read_text()) == metadata
     assert source_run["downloads"] == ["https://example.com/bus.zip"]
 
 
 def test_snapshot_filters_expired_feeds_before_attaching_dependencies(tmp_path, source_run):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
-    sources.get()
+    resolve_for_test(sources)
     with sqlite3.connect(sources.cache_path) as connection:
         connection.execute("UPDATE gtfs_files SET service_start_date='2025-01-01', service_end_date='2025-12-31' WHERE resource_id='tram'")
     router = GTFSRouter(source_run["zones"], sources)
+    with asset_resolution_context():
+        router = router.bind_for_execution()
     assert [feed.resource_id for feed in router.gtfs_data] == ["bus"]
     with sqlite3.connect(sources.cache_path) as connection:
         connection.execute("UPDATE gtfs_files SET service_start_date=NULL, service_end_date=NULL WHERE resource_id='tram'")
     router = GTFSRouter(source_run["zones"], sources)
+    with asset_resolution_context():
+        router = router.bind_for_execution()
     assert {feed.resource_id for feed in router.gtfs_data} == {"bus", "tram"}
 
 
@@ -398,6 +429,8 @@ def test_sidecar_keeps_added_service_and_unknown_dates(tmp_path, source_run, exc
             archive.writestr(name, data)
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
     router = GTFSRouter(source_run["zones"], sources)
+    with asset_resolution_context():
+        router = router.bind_for_execution()
     assert len(router.gtfs_data) == 2
     with sqlite3.connect(sources.cache_path) as connection:
         assert connection.execute("SELECT DISTINCT service_end_date FROM gtfs_files").fetchall() == [
@@ -407,14 +440,14 @@ def test_sidecar_keeps_added_service_and_unknown_dates(tmp_path, source_run, exc
 
 def test_previous_snapshot_is_enriched_without_rediscovery(tmp_path, source_run):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
-    sources.get()
+    resolve_for_test(sources)
     sources.cache_path.replace(sources.previous_path)
     with sqlite3.connect(sources.previous_path) as connection:
         connection.execute("UPDATE metadata SET schema_version='3'")
         connection.execute("ALTER TABLE gtfs_files DROP COLUMN service_start_date")
         connection.execute("ALTER TABLE gtfs_files DROP COLUMN service_end_date")
     before = sources.previous_path.read_bytes()
-    sources.get()
+    resolve_for_test(sources)
     assert sources.previous_path.read_bytes() == before
     assert source_run["discoveries"] == 1
     assert len(source_run["downloads"]) == 2
@@ -424,24 +457,69 @@ def test_previous_snapshot_is_enriched_without_rediscovery(tmp_path, source_run)
 
 def test_changed_archive_fails_without_replacing_snapshot(tmp_path, source_run, monkeypatch):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
-    sources.get()
+    resolve_for_test(sources)
     before = sources.cache_path.read_bytes()
     with zipfile.ZipFile(source_run["upstream"], "a") as archive:
         archive.writestr("changed.txt", "provider changed the frozen URL")
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path / "fresh-downloads"))
     router = GTFSRouter(source_run["zones"], sources)
     with pytest.raises(ValueError, match="SHA-256 differs"):
-        router.get()
+        resolve_for_test(router)
     assert source_run["discoveries"] == 1
     assert sources.cache_path.read_bytes() == before
 
 
+def test_bound_run_rejects_changed_frozen_gtfs_source(tmp_path, source_run):
+    from types import SimpleNamespace
+    from mobility.runtime.scenarios import Scenario
+    from mobility.trips.group_day_trips.core.run import Run
+
+    sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
+    with asset_resolution_context():
+        router = GTFSRouter(source_run["zones"], sources).bind_for_execution()
+    run = object.__new__(Run)
+    run.modes = [InMemoryAsset({"router": router})]
+    run.scenario_context = Scenario(name="default")
+    run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1))
+    run._timetable_hashes = {}
+    run._geometry_hashes = {}
+    run._validate_external_inputs()
+    with sqlite3.connect(sources.cache_path) as connection:
+        connection.execute("UPDATE gtfs_files SET title='Changed after planning' WHERE resource_id='bus'")
+    with pytest.raises(RuntimeError, match="GTFS source.*changed"):
+        run._validate_external_inputs()
+
+
+def test_bound_run_rejects_changed_pinned_gtfs_archive(tmp_path, source_run):
+    from types import SimpleNamespace
+    from mobility.runtime.scenarios import Scenario
+    from mobility.trips.group_day_trips.core.run import Run
+
+    sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
+    with asset_resolution_context():
+        router = GTFSRouter(source_run["zones"], sources).bind_for_execution()
+        router._get()
+    run = object.__new__(Run)
+    run.modes = [InMemoryAsset({"router": router})]
+    run.scenario_context = Scenario(name="default")
+    run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1))
+    run._timetable_hashes = {}
+    run._geometry_hashes = {}
+    run._validate_external_inputs()
+    archive = router.gtfs_data[0].cache_path["zip"]
+    archive.write_bytes(archive.read_bytes() + b"changed")
+    with pytest.raises(RuntimeError, match="GTFS source.*changed"):
+        run._validate_external_inputs()
+
+
 def test_sqlite_content_change_changes_downstream_hash(tmp_path, source_run):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
-    first = GTFSRouter(source_run["zones"], sources)
+    with asset_resolution_context():
+        first = GTFSRouter(source_run["zones"], sources).bind_for_execution()
     with sqlite3.connect(sources.cache_path) as connection:
         connection.execute("UPDATE gtfs_files SET title='Reviewed operator name' WHERE resource_id='bus'")
-    second = GTFSRouter(source_run["zones"], sources)
+    with asset_resolution_context():
+        second = GTFSRouter(source_run["zones"], sources).bind_for_execution()
     assert first.cache_path != second.cache_path
     assert InMemoryAsset({"router": first}).inputs_hash != InMemoryAsset({"router": second}).inputs_hash
     assert source_run["discoveries"] == 1
@@ -457,34 +535,36 @@ def test_scenario_routers_share_selection_but_observe_snapshot_edits(tmp_path, s
         return select(asset, zones)
 
     monkeypatch.setattr(GTFSSources, "get_gtfs_resources_for_area", count_selection)
-    first = GTFSRouter(source_run["zones"], sources)
     second_sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
-    variant = GTFSRouter(source_run["zones"], second_sources, expected_agencies=["Fixture"])
-    repeated = GTFSRouter(source_run["zones"], second_sources)
+    with asset_resolution_context():
+        first = GTFSRouter(source_run["zones"], sources).bind_for_execution()
+        variant = GTFSRouter(source_run["zones"], second_sources, expected_agencies=["Fixture"]).bind_for_execution()
+        repeated = GTFSRouter(source_run["zones"], second_sources).bind_for_execution()
     assert len(selections) == 1
     assert [feed.cache_path for feed in first.gtfs_data] == [feed.cache_path for feed in variant.gtfs_data]
     assert first.cache_path == repeated.cache_path
 
     with sqlite3.connect(sources.cache_path) as connection:
         connection.execute("UPDATE gtfs_files SET title='Changed' WHERE resource_id='bus'")
-    changed = GTFSRouter(source_run["zones"], sources)
+    with asset_resolution_context():
+        changed = GTFSRouter(source_run["zones"], sources).bind_for_execution()
     assert len(selections) == 2
     assert changed.cache_path != first.cache_path
 
 
 def test_new_date_creates_separate_snapshot_and_legacy_is_preserved(tmp_path, source_run):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
-    sources.get()
+    resolve_for_test(sources)
     before = sources.cache_path.read_bytes()
     next_date = GTFSSources("2026-09-02", tmp_path / "sources", ["fr"])
-    next_date.get()
+    resolve_for_test(next_date)
     assert next_date.cache_path != sources.cache_path
     assert source_run["discoveries"] == 2
     later = GTFSSources("2027-03-01", tmp_path / "sources", ["fr"])
     assert later.cache_path != sources.cache_path
     later.legacy_path.write_bytes(b"old snapshot")
     with pytest.raises(ValueError, match="Legacy GTFS snapshot"):
-        later.get()
+        resolve_for_test(later)
     assert later.legacy_path.read_bytes() == b"old snapshot"
     assert not later.cache_path.exists()
     assert sources.cache_path.read_bytes() == before
@@ -500,14 +580,14 @@ def test_missing_zone_cache_does_not_reselect_frozen_sources(tmp_path, source_ru
             return self.get_cached_asset()
 
         def get_cached_asset(self):
-            return source_run["zones"].get()
+            return resolve_for_test(source_run["zones"])
 
     zones = Zones()
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"], transport_zones=zones)
-    sources.get()
+    resolve_for_test(sources)
     before = sources.cache_path.read_bytes()
     zones.cache_path.unlink()
-    sources.get()
+    resolve_for_test(sources)
     sources.create_and_get_asset()
     assert not zones.cache_path.exists()
     assert source_run["discoveries"] == 1
@@ -519,7 +599,7 @@ def test_unknown_exclusion_does_not_publish_a_snapshot(tmp_path, source_run):
         "2026-09-01", tmp_path / "sources", ["fr"], excluded_gtfs_sources=["fixture:typo"],
     )
     with pytest.raises(ValueError, match="Unknown excluded_gtfs_sources"):
-        sources.get()
+        resolve_for_test(sources)
     assert not sources.cache_path.exists()
 
 
@@ -527,7 +607,7 @@ def test_invalid_zip_does_not_publish_a_snapshot(tmp_path, source_run):
     source_run["upstream"].write_bytes(b"provider returned an HTML error page")
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
     with pytest.raises(ValueError, match="Invalid GTFS archive"):
-        sources.get()
+        resolve_for_test(sources)
     assert not sources.cache_path.exists()
     assert not sources.cache_path.with_name(sources.cache_path.name + ".part").exists()
 
@@ -549,7 +629,7 @@ def test_gtfs_router_preview_does_not_resolve_sources(tmp_path):
 
     source = Sources({"name": "sources"}, tmp_path / "sources.parquet")
     before = set(tmp_path.rglob("*"))
-    with asset_planning_context(), pytest.raises(PreviewRequiresExecution, match="Sources"):
+    with asset_planning_context(), pytest.raises(PreviewRequiresExecution, match="GTFS sources"):
         GTFSRouter(transport_zones=object(), gtfs_sources=source)
     assert builds == []
     assert set(tmp_path.rglob("*")) == before

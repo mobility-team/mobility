@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
 from mobility.runtime.scenarios import Scenario
 from mobility.trips.group_day_trips.results.results import ResultRun
@@ -137,8 +138,11 @@ class GroupDayTripsCoordinator:
     def remove(self):
         """Remove checkpoints for every replication, including unbuilt pools."""
         self.validate()
-        for replication in self.model.replications:
-            for run in self.pool_for_replication(replication).runs.values():
-                run.remove()
+        # Building not-yet-created pools can require study-area metadata.
+        # Give those private dependency reads the same resolver for removal.
+        with asset_resolution_context(get_current_asset_resolver()):
+            for replication in self.model.replications:
+                for run in self.pool_for_replication(replication).runs.values():
+                    run.remove()
         self.pools.clear()
         self._run_contexts = None

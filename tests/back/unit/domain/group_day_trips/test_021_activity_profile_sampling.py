@@ -1,4 +1,5 @@
 """Give every activity profile its configured schedule draws in each zone."""
+from batch_test_support import resolve_for_test
 
 import polars as pl
 from polars.testing import assert_frame_equal
@@ -166,7 +167,7 @@ def test_survey_pool_and_sampler_return_complete_profile_schedules():
         survey_plans=surveys, survey_plan_steps=steps, demand_groups=demand,
         parameters=GroupDayTripsParameters(activity_sequences={"k_activity_sequences": 2}),
     )
-    sampled = sampler.get()
+    sampled = resolve_for_test(sampler)
     assert sampled.height == 8
     assert sampled["activity_draw_id"].n_unique() == 4
     assert sampled.group_by("time_seq_id").len()["len"].to_list() == [4, 4]

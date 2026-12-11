@@ -330,7 +330,7 @@ class SimulationRunner:
         self.resolver.release_in_memory_asset(coordinator)
         requirements = self._simulation_requirements(coordinator, required_iterations=set(),
                                                       needs_mnl_flows_override=False)
-        result = coordinator.get(requirements=requirements)
+        result = coordinator._get(requirements=requirements)
         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
         self.resolver.release_in_memory_asset(coordinator)
         return result.final_states_by_run_key[run.pooled_run_key]
@@ -571,7 +571,7 @@ class SimulationRunner:
                         if pool_plan is None:
                             # Cache state may have changed since the batch was planned.
                             pool_plan = self.plan_pooled_run(coordinator, coordinator_requests)
-                        coordinator.get(step_consumer=consume_lane_step, requirements=pool_plan.requirements)
+                        coordinator._get(step_consumer=consume_lane_step, requirements=pool_plan.requirements)
                         strict_steps = {
                             iteration for request in coordinator_requests
                             if asset_graph_key(request) in strict_inputs

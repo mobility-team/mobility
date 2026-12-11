@@ -11,7 +11,7 @@ class _FakeCarTravelCosts:
     def __init__(self):
         self.inputs = {
             "transport_zones": SimpleNamespace(
-                get=lambda: pd.DataFrame(
+                _get=lambda: pd.DataFrame(
                     {
                         "transport_zone_id": [1, 10, 2, 20],
                         "local_admin_unit_id": ["fr-1", "de-10", "de-2", "fr-20"],
@@ -21,7 +21,7 @@ class _FakeCarTravelCosts:
             )
         }
 
-    def get(self):
+    def _get(self):
         return pd.DataFrame(
             {
                 "from": [1, 2],
@@ -36,7 +36,7 @@ def test_simple_carpool_country_coefficients_use_lookup_map(tmp_path, monkeypatc
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
 
     class _TestSimpleCarpoolTravelCosts(SimpleCarpoolTravelCosts):
-        def get(self):
+        def _resolve(self, resolver):
             return self.compute_travel_costs()
 
     travel_costs = _TestSimpleCarpoolTravelCosts(
