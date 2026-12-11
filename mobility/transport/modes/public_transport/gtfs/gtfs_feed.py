@@ -164,6 +164,8 @@ class GTFSFeed:
 
         # Read only fields used by the preparation code. Optional fields are
         # selected when present, so valid GTFS variants remain supported.
+        # A small local test needed about five rereads to repay a Parquet write,
+        # so keep parsing here until real feeds show a benefit from caching.
         with path.open("r", encoding="utf-8-sig") as source:
             available = next(csv.reader(source), [])
         if not available and not required:
