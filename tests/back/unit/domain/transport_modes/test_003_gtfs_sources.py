@@ -619,7 +619,8 @@ def test_003_gtfs_data_cache_identity_uses_source_metadata():
 
 
 @pytest.mark.usefixtures("internal_asset_execution")
-def test_003_gtfs_data_downloads_selected_sources_in_parallel(monkeypatch):
+def test_003_gtfs_data_downloads_selected_sources_in_parallel(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
     source = {
         "provider": "provider",
         "dataset_id": "dataset",
@@ -633,6 +634,7 @@ def test_003_gtfs_data_downloads_selected_sources_in_parallel(monkeypatch):
 
     def fake_download_file(url, path, **kwargs):
         downloaded_pairs.append((url, path))
+        path.write_bytes(b"mock downloaded file")
         return path
 
     monkeypatch.setattr(gtfs_data_module, "download_file", fake_download_file)

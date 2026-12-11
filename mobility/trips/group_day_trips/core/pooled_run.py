@@ -107,7 +107,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         "scenario": run.scenario,
                         "sensitivity_case": run.sensitivity_case_id,
                         "replication": run.replication,
-                        "run_context_hash": run.run_context.inputs_hash,
+                        "run_context": run.run_context,
                     }
                     for run_key, run in self.runs.items()
                 ],
@@ -131,6 +131,14 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                 ),
             }
         )
+        self._checkpoint_hashes = {}
+        if all(hasattr(run.iterations, "checkpoint_hash_for_step") for run in self.runs.values()):
+            for step in range(1, self.parameters.run.n_steps + 1):
+                self._checkpoint_hashes[step] = hash_inputs({
+                    "version": 1,
+                    "runs": tuple((run_key, run.iterations.checkpoint_hash_for_step(step))
+                                  for run_key, run in self.runs.items()),
+                })
 
 
     def _resolve(self, resolver, *args: Any, **kwargs: Any) -> PooledRunResult:
@@ -144,6 +152,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         try:
             return resolve(*args, **kwargs)
         finally:
+            self._abort_checkpoint_stage()
             self._scoring_context_cache.clear()
             self._section_structure_cache.clear()
             for run in self.runs.values():
@@ -431,9 +440,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                             resolver.simulation_step_result = previous_step_result
                     continue
                 if self.parameters.outputs.checkpoint_each_step:
-                    # Later states depend on this step. Invalidate their
-                    # markers before any files can be rewritten.
-                    self._invalidate_checkpoint_manifests_from(iteration)
+                    self._begin_checkpoint_stage(iteration)
                 state_assets, next_states, inner_result = self._advance_pooled_run_step(
                     iteration, current_states,
                     keep_inner_flows=iteration == configured_last_step and (needs_mnl_flows or self.parameters.outputs.checkpoint_each_step),

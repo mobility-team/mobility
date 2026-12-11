@@ -549,6 +549,27 @@ def resolve_parameter_values(
     return resolve(value)
 
 
+def iter_parameter_alternatives(value: Any):
+    """Yield leaf values from scenario, sensitivity and collection declarations."""
+    if isinstance(value, ParameterValue):
+        for points in value.values_by_scenario.values():
+            for item in points.values():
+                yield from iter_parameter_alternatives(item)
+    elif isinstance(value, SensitivityValue):
+        yield from iter_parameter_alternatives(value.value)
+        if value.variation_type == "values":
+            for item in value.variation_values:
+                yield from iter_parameter_alternatives(item)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from iter_parameter_alternatives(item)
+    elif isinstance(value, (tuple, list, set)):
+        for item in value:
+            yield from iter_parameter_alternatives(item)
+    else:
+        yield value
+
+
 def collect_parameter_value_scenarios(value: Any) -> set[str]:
     """Return scenario names used by ParameterValue objects inside a value."""
     seen = set()

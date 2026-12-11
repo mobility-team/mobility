@@ -15,7 +15,6 @@ from mobility.transport.modes.core.transport_mode import TransportMode
 from mobility.transport.modes.public_transport import public_transport as pt_module
 from mobility.transport.modes.public_transport import public_transport_graph as graph_module
 from mobility.transport.modes.public_transport.gtfs_builder import GTFSBuilder
-from mobility.trips.group_day_trips.core.run import _timetable_file_hashes
 
 
 def test_public_transport_declaration_defers_graph_and_preserves_bound_identity(tmp_path, monkeypatch):
@@ -41,13 +40,15 @@ def test_public_transport_declaration_defers_graph_and_preserves_bound_identity(
         ghg_intensity=0.0,
     )
     parameters = pt_module.PublicTransportRoutingParameters(gtfs_source="files", gtfs_files=[feed])
-    before = set(tmp_path.rglob("*"))
     declaration = pt_module.PublicTransportMode(zones, first_leg_mode=leg, last_leg_mode=leg,
                                                 routing_parameters=parameters)
     assert isinstance(declaration.travel_costs, DeferredPublicTransportTravelCosts)
-    assert set(tmp_path.rglob("*")) == before
-    with asset_planning_context(), pytest.raises(PreviewRequiresExecution):
-        declaration.for_iteration(1)
+    from mobility.runtime.project_cache import ProjectCache
+    assert feed in ProjectCache().protected_paths()
+    before = set(tmp_path.rglob("*"))
+    with asset_planning_context():
+        preview = declaration.for_iteration(1)
+    assert preview.travel_costs is not declaration.travel_costs
     assert set(tmp_path.rglob("*")) == before
     audits = []
     def audit(router):
@@ -140,24 +141,35 @@ def test_gtfs_source_rejects_ambiguous_inputs(options):
         graph_module.PublicTransportRoutingParameters(**options)
 
 
-def test_run_timetable_identity_tracks_selected_file_contents(tmp_path):
+def test_cost_graph_tracks_the_selected_timetable_at_each_step(tmp_path):
+    from mobility.runtime.assets.external_file import ExternalFile
+    from mobility.runtime.assets.external_file import bound_sources
+    from mobility.runtime.parameter_values import resolve_parameter_values
+    from mobility.transport.costs.transport_costs import TransportCosts
+
     feed = tmp_path / "service.zip"
     feed.write_bytes(b"first")
     missing = tmp_path / "not-selected.zip"
-    mode = SimpleNamespace(routing_parameters=SimpleNamespace(
+    paths = ParameterValue.by_scenario_and_step(
+        default=None, project={1: None, 2: [str(feed)]}, other=[str(missing)],
+    )
 
-        gtfs_files=ParameterValue.by_scenario_and_step(
-            default=None, project={1: None, 2: [str(feed)]},
-            other=[str(missing)],
-        )
-    ))
-    assert _timetable_file_hashes([mode], "default", 2) == {}
-    first = _timetable_file_hashes([mode], "project", 2)
-    assert list(first) == [str(feed)]
-    feed.write_bytes(b"other")
-    assert _timetable_file_hashes([mode], "project", 2) != first
+    class Costs:
+        for_iterations = TransportCosts.for_iterations
+
+        def for_iteration(self, iteration, scenario):
+            selected = resolve_parameter_values(paths, iteration=iteration, scenario=scenario)
+            return InMemoryAsset({"sources": [ExternalFile(path).bind_for_execution()
+                                              for path in selected or []]})
+
+    assert bound_sources(Costs().for_iterations(("default",), range(1, 4))) == ()
+    first = bound_sources(Costs().for_iterations(("project",), range(1, 4)))
+    assert [source.path for source in first] == [feed]
+    feed.write_bytes(b"changed contents")
+    changed = bound_sources(Costs().for_iterations(("project",), range(1, 4)))
+    assert changed[0].inputs_hash != first[0].inputs_hash
     # Final costs may use the timetable selected just after the last step.
-    assert _timetable_file_hashes([mode], "project", 1) != {}
+    assert bound_sources(Costs().for_iterations(("project",), range(1, 3)))
 
 
 @pytest.mark.parametrize("generated", [False, True])
@@ -229,16 +241,21 @@ def test_gtfs_files_are_selected_for_each_scenario_and_iteration(
             assert [source.inputs_hash for source in sources] == [additional_source.inputs_hash]
         else:
             assert sources == expected
-        assert bool(graph.gtfs_router.inputs["additional_gtfs_hashes"]) == (bool(expected) and not generated)
+        assert bool(graph.gtfs_router.inputs["gtfs_file_sources"]) == (bool(expected) and not generated)
 
     assert graphs["default", 5].cache_path == graphs["serm", 4].cache_path
     assert graphs["serm", 5].cache_path == graphs["serm", 6].cache_path
     assert graphs["serm", 4].cache_path != graphs["serm", 5].cache_path
 
+    from mobility.runtime.assets.external_file import bound_sources
+    from mobility.transport.costs.transport_costs import TransportCosts
+    cohort_costs = TransportCosts([mode]).for_iterations(("default", "serm"), range(1, 7))
+    cohort_sources = bound_sources(cohort_costs)
+    assert [source.path for source in cohort_sources] == ([] if generated else [extra_feed])
+
     if generated:
         # Generated feeds are identified by their asset inputs; requesting a
         # run identity must not require creating their archive first.
-        assert _timetable_file_hashes([mode], "serm", 5) == {}
         # Recreating an unchanged service must reuse the graph.
         parameters = mode.routing_parameters
         parameters.gtfs_files = ParameterValue.by_scenario_and_step(

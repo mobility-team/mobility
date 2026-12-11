@@ -105,6 +105,18 @@ def test_run_inputs_keep_context_objects_out_of_direct_dependencies(tmp_path, mo
     assert run.survey_plan_assets is survey_plan_assets
     assert not isinstance(run, Asset)
     assert run.final_iteration_state is final_state
+    cache_parameters = parameters.model_dump(mode="python", context={"asset_hash": True})
+    cache_parameters["outputs"].pop("checkpoint_each_step", None)
+    cache_parameters["outputs"].pop("record_step_metrics", None)
+    assert run.run_context.inputs_hash == hash_inputs({
+        "version": 65 if parameters.destination_sequences.sampling_method == "utility" else 60,
+        "population": population, "activities": [activity], "modes": [mode.inputs_hash],
+        "surveys": [survey], "survey_plan_assets": survey_plan_assets,
+        "iteration_cost_inputs": (transport_costs,),
+        "parameters": cache_parameters, "is_weekday": True, "enabled": True,
+        "scenario_member": run.scenario_context.computational_identity(),
+        "expanded_scenarios_identity": None,
+    })
     assert run.inputs_hash == hash_inputs({
         "version": 23,
         "run_context_hash": run.run_context.inputs_hash,

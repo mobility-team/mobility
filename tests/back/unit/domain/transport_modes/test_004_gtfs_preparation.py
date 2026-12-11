@@ -682,7 +682,7 @@ def test_version_changes_invalidate_timetable_graph_and_downstream_assets(
         zones, parameters.model_copy(update={"gtfs_feed_priority": [str(tmp_path / "feed.zip")]})
     )
     assert graph.inputs["version"] == "5"
-    assert graph.gtfs_router.inputs["version"] == "14"
+    assert graph.gtfs_router.inputs["version"] == "15"
     assert graph.gtfs_router.cache_path != changed_priority.gtfs_router.cache_path
     assert graph.cache_path != old_graph.cache_path
     assert graph.gtfs_router.cache_path != old_graph.gtfs_router.cache_path

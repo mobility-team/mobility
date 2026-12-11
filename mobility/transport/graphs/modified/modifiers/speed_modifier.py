@@ -3,13 +3,14 @@ from __future__ import annotations
 from mobility.runtime.scenarios import Scenario
 
 import geopandas as gpd
-import hashlib
 import pathlib
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.runtime.assets.binding import rebind_in_memory_asset
+from mobility.runtime.assets.external_file import declare_external_files, select_external_file
 from mobility.runtime.parameter_values import (
     ParameterValue,
     SensitivityValue,
@@ -23,22 +24,6 @@ VariableFloat = float | ParameterValue | SensitivityValue
 VariableInt = int | ParameterValue | SensitivityValue
 VariablePath = pathlib.Path | str | ParameterValue | SensitivityValue
 VariableString = str | ParameterValue | SensitivityValue
-
-
-def geometry_file_hashes(path):
-    """Fingerprint a GIS file and the sidecars belonging to a shapefile."""
-    path = pathlib.Path(path)
-    paths = sorted(path.parent.glob(f"{path.stem}.*")) if path.suffix.lower() == ".shp" else [path]
-    if path not in paths:
-        paths.append(path)
-    hashes = {}
-    for item in paths:
-        if not item.is_file():
-            hashes[str(item)] = None
-            continue
-        with item.open("rb") as file:
-            hashes[str(item)] = hashlib.file_digest(file, "sha256").hexdigest()
-    return hashes
 
 
 class BorderCrossingSpeedModifierParameters(BaseModel):
@@ -87,8 +72,7 @@ class SpeedModifier(InMemoryAsset):
     def __init__(self, inputs: dict):
         parameters = inputs["parameters"]
         path = getattr(parameters, "zones_geometry_file_path", None)
-        if isinstance(path, (str, pathlib.Path)):
-            inputs = {**inputs, "geometry_file_hashes": geometry_file_hashes(path)}
+        self._geometry_sources = declare_external_files(path)
         super().__init__(inputs)
         for field_name in parameters.__class__.model_fields:
             setattr(self, field_name, getattr(parameters, field_name))
@@ -106,22 +90,20 @@ class SpeedModifier(InMemoryAsset):
             iteration=iteration,
         )
         path = getattr(resolved_parameters, "zones_geometry_file_path", None)
-        geometry_unchanged = (
-            not isinstance(path, (str, pathlib.Path))
-            or self.inputs.get("geometry_file_hashes") == geometry_file_hashes(path)
-        )
-        if resolved_parameters == parameters and geometry_unchanged:
+        source = None
+        if isinstance(path, (str, pathlib.Path)):
+            source = select_external_file(path, self._geometry_sources,
+                                          self.inputs.get("geometry_source"))
+        if source is None and resolved_parameters == parameters:
             return self
-
-        constructor_inputs = {
-            name: value
-            for name, value in self.inputs.items()
-            if name not in {"parameters", "geometry_file_hashes"}
-        }
-        return self.__class__(
-            **constructor_inputs,
-            parameters=resolved_parameters,
-        )
+        inputs = {name: value for name, value in self.inputs.items()
+                  if name not in {"parameters", "geometry_sources", "geometry_source"}}
+        inputs["parameters"] = resolved_parameters
+        if source is not None:
+            inputs["geometry_source"] = source
+        attributes = {field: getattr(resolved_parameters, field)
+                      for field in resolved_parameters.__class__.model_fields}
+        return rebind_in_memory_asset(self, inputs, attributes=attributes)
 
     def _check_parameters_are_resolved(self) -> None:
         """Fail clearly when a modifier is used before selecting run values."""

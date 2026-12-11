@@ -161,4 +161,4 @@ custom_gtfs = builder.build_asset()
 
 Pass the result as `gtfs_files=[custom_gtfs]` with `gtfs_source="files"` or `"both"`. The generated service runs daily from 2000 through 2100, and its ZIP is cached from the builder's inputs. Later edits to the builder do not change an existing asset.
 
-You can also pass paths to external ZIPs. After editing one of those files, recreate the mode so Mobility can hash the new contents. The builder's `write_zip()` and `write_project_zip()` methods remain available when you need to write a ZIP directly.
+You can also pass paths to external ZIPs. After saving an edit, run the same batch again; Mobility checks file size and modification time to identify changes. An edit that preserves both may be missed. The builder's `write_zip()` and `write_project_zip()` methods remain available when you need to write a ZIP directly.

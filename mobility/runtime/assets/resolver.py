@@ -18,6 +18,7 @@ from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planni
 from mobility.runtime.assets.graph import (
     asset_graph_key,
     build_asset_graph,
+    live_dependencies,
     is_file_asset,
 )
 from mobility.runtime.assets.owned_path import OwnedPath
@@ -54,8 +55,9 @@ class AssetResolver:
         self.prepared_asset_keys = set()
         # A later requested output must still see that an ancestor changed.
         self.rebuilt_asset_keys = set()
-        self.validated_run_ids = set()
-        self.external_file_fingerprints = {}
+        self.validated_dependencies = {}
+        self._validation_nodes = {}
+        self._publication_dependencies = []
 
         # Dependency graphs already built during this context. These graphs are
         # pure structure, so they can be reused safely while the same execution
@@ -258,6 +260,16 @@ class AssetResolver:
             yield
         finally:
             self.pinned_asset_keys.difference_update(added)
+
+    @contextmanager
+    def publication_dependencies(self, assets: list[Asset]) -> Iterator[None]:
+        """Include shared computation inputs in cache-publication checks."""
+        start = len(self._publication_dependencies)
+        self._publication_dependencies.extend(assets)
+        try:
+            yield
+        finally:
+            del self._publication_dependencies[start:]
 
     def release_transient_values(self) -> None:
         """Release resolved values, keeping only shared values that could not spill."""
@@ -747,6 +759,9 @@ class AssetResolver:
         if getattr(asset, "cache_policy", None) is CachePolicy.PERSISTENT:
             pathlib.Path(asset.hash_path).unlink(missing_ok=True)
         value = asset.create_and_get_asset(*args, **kwargs)
+        self.validate_dependencies(asset)
+        for dependency in self._publication_dependencies:
+            self.validate_dependencies(dependency)
         asset.update_hash(asset.inputs_hash)
         logging.debug(
             "Asset %s (%s) is ready.",
@@ -754,6 +769,18 @@ class AssetResolver:
             asset.inputs_hash,
         )
         return value
+
+    def validate_dependencies(self, asset: Asset, *, checked=None) -> None:
+        """Validate the live inputs in an asset graph before reuse or publication."""
+        key = asset_graph_key(asset)
+        if key not in self._validation_nodes:
+            self._validation_nodes[key] = live_dependencies((asset,))
+        for node in self._validation_nodes[key]:
+            node_key = asset_graph_key(node)
+            if checked is None or node_key not in checked:
+                node.validate_for_reuse()
+                if checked is not None:
+                    checked[node_key] = True
 
 
 def get_current_asset_resolver() -> AssetResolver | None:

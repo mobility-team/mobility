@@ -157,6 +157,12 @@ def build_upstream_file_asset_graph(root_asset: Asset) -> nx.DiGraph:
     )
 
 
+def live_dependencies(roots):
+    """Find graph nodes that validate live inputs before reuse."""
+    graph = build_asset_graph_from_roots(list(roots), include_node_data=False)
+    return tuple(node for node in graph if callable(getattr(node, "validate_for_reuse", None)))
+
+
 def iter_asset_dependencies(
     value: Any,
     *,
@@ -173,6 +179,11 @@ def iter_asset_dependencies(
         if asset_id in visited_assets:
             return
         visited_assets.add(asset_id)
+
+        # Some nodes describe possible work without requiring every input to
+        # be built. Their consumers schedule the inputs they actually use.
+        if file_assets_only and getattr(value, "lazy_dependencies", False):
+            return
 
         # Execution-scoped files are scratch handoffs, not reusable cache
         # outputs. Their absence must not invalidate a durable result. Keep

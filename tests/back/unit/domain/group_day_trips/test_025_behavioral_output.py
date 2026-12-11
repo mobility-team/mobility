@@ -3,6 +3,7 @@ from batch_test_support import resolve_for_test
 
 from types import SimpleNamespace
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 import json
 import gc
 import weakref
@@ -235,6 +236,7 @@ def test_checkpoint_manifest_must_match_complete_cohort(tmp_path, contents, expe
 
 def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
     coordinator = object.__new__(PooledRunAsset)
+    InMemoryAsset.__init__(coordinator, {})
     coordinator.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False))
     coordinator._pooled_run_checkpoint_hash = "cohort"
     target = tmp_path / "manifest.json"
@@ -258,7 +260,7 @@ def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="publication failed"):
         coordinator._write_checkpoint_manifest(1)
     assert target.read_bytes() == original
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["manifest.json", "manifest_mnl_0.parquet"]
+    assert {path.name for path in tmp_path.iterdir()} == {"manifest.json", Path(saved["mnl_flows"]["0"]["path"]).name}
 
 
 def test_recomputing_a_step_invalidates_later_cohort_markers(tmp_path):
@@ -332,6 +334,7 @@ def test_interrupted_checkpoint_rewrite_removes_old_input_marker(tmp_path, monke
 
 def test_missing_transition_events_disable_resume_for_the_whole_cohort(tmp_path):
     coordinator = object.__new__(PooledRunAsset)
+    InMemoryAsset.__init__(coordinator, {})
     coordinator.parameters = SimpleNamespace(
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=True),
         run=SimpleNamespace(n_steps=1),
@@ -462,6 +465,7 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
     coordinator._clear_step_inputs = lambda asset: None
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"{step}.json"
     coordinator._invalidate_checkpoint_manifests_from = lambda step: None
+    coordinator._begin_checkpoint_stage = lambda step: None
     calls = []
 
     def advance(step, states, **kwargs):
@@ -538,6 +542,7 @@ def test_resume_loads_only_requested_states_and_restart_state(
     coordinator._log_plan_distribution = lambda **kwargs: None
     coordinator._clear_step_inputs = lambda asset: None
     coordinator._invalidate_checkpoint_manifests_from = lambda step: None
+    coordinator._begin_checkpoint_stage = lambda step: None
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"{step}.json"
     for step in range(1, resume_step + 1):
         coordinator._checkpoint_manifest_path(step).write_text(json.dumps({
@@ -705,7 +710,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
         state_assets.append(asset)
 
     run = SimpleNamespace(
-        parameters=parameters, run_context=SimpleNamespace(inputs_hash="behavior-test"),
+        parameters=parameters, run_context=InMemoryAsset({"name": "behavior-test"}),
         scenario="default", sensitivity_case_id="default", replication=1,
         iterations=Iterations(run_inputs_hash="behavior-test", is_weekday=True, base_folder=tmp_path),
         initial_iteration_state=SimpleNamespace(get=lambda: initial, _get=lambda: initial),
@@ -882,7 +887,7 @@ def test_stable_replications_complete_the_configured_outer_iterations(monkeypatc
         for asset in states:
             asset._get = asset.get = lambda asset=asset: behavioral_state(20 + increment * asset.iteration)
         run = SimpleNamespace(
-            parameters=parameters, run_context=SimpleNamespace(inputs_hash=str(replication)),
+            parameters=parameters, run_context=InMemoryAsset({"replication": replication}),
             scenario="default", sensitivity_case_id="base", replication=replication,
             iterations=Iterations(run_inputs_hash=str(replication), is_weekday=True, base_folder=tmp_path),
             initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20), _get=lambda: behavioral_state(20)),

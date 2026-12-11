@@ -12,6 +12,8 @@ import pyogrio
 from shapely import linestrings
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.external_file import declare_external_files, select_external_file
+from mobility.runtime.assets.verified_file import VerifiedFile
 from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
@@ -49,7 +51,9 @@ class GTFSRouter(FileAsset):
         service_end_date: str | None = None,
     ) -> None:
         """Reuse saved timetables only when sources and additional files are unchanged."""
-        additional_hashes = {}
+        declarations = declare_external_files(gtfs_files)
+        additional_sources = []
+        source_selection = None
         gtfs_data = []
         sources_hash = None
         self._deferred_sources = gtfs_sources is not None and get_current_asset_resolver() is None
@@ -58,8 +62,11 @@ class GTFSRouter(FileAsset):
         if gtfs_sources is not None and not self._deferred_sources:
             # Resolve the frozen inputs before naming any downstream cache files.
             sources_path = gtfs_sources._get()
-            sources_hash = GTFSData.file_sha256(sources_path)
-            selected_sources = GTFSSourceSelection(gtfs_sources, transport_zones, sources_hash)._get()
+            sources_hash = VerifiedFile.managed_snapshot(sources_path).identify(
+                lambda: GTFSData.file_sha256(sources_path)
+            )
+            source_selection = GTFSSourceSelection(gtfs_sources, transport_zones, sources_hash)
+            selected_sources = source_selection._get()
             gtfs_data = [
                 GTFSData(
                     provider=source["provider"],
@@ -73,8 +80,7 @@ class GTFSRouter(FileAsset):
                 )
                 for source in selected_sources.to_dict("records")
             ]
-        # Modes are first defined for all scenarios. Read file contents only after
-        # for_iteration() has selected the additional timetables for one iteration.
+        # A selected user file is an ordinary source node in the timetable graph.
         if gtfs_files is not None and not isinstance(
             gtfs_files, (ParameterValue, SensitivityValue)
         ):
@@ -82,9 +88,9 @@ class GTFSRouter(FileAsset):
                 # Generated feeds are already identified by their service inputs.
                 if isinstance(path, CustomGTFS):
                     continue
-                additional_hashes[path] = GTFSData.file_sha256(path)
+                additional_sources.append(select_external_file(path, declarations))
         inputs = {
-            "version": "14",
+            "version": "15",
             "transport_zones": transport_zones,
             "gtfs_sources": gtfs_sources,
             "gtfs_sources_sha256": sources_hash,
@@ -94,7 +100,8 @@ class GTFSRouter(FileAsset):
             "gtfs_feed_priority": gtfs_feed_priority or [],
             "service_start_date": service_start_date,
             "service_end_date": service_end_date,
-            "additional_gtfs_hashes": additional_hashes,
+            "gtfs_file_sources": additional_sources,
+            "gtfs_source_selection": source_selection,
         }
 
         folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])

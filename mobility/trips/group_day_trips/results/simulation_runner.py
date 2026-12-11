@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.resolver import asset_resolution_context
 from mobility.runtime.assets.context import current_resolver
 from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
 from mobility.trips.group_day_trips.core.pooled_run_result import SimulationRequirements
@@ -47,28 +49,19 @@ class SimulationRunner:
         self.pooled_plans = tuple(pooled_plans)
 
     @staticmethod
-    def validate_external_inputs(runs) -> None:
-        """Check every member of the cohort, even for filtered results."""
-        resolver = current_resolver.get()
-        checked = set()
-        fingerprints = {} if resolver is None else resolver.external_file_fingerprints
-        for run in runs:
-            coordinator = getattr(run, "pooled_run", None)
-            members = getattr(coordinator, "runs", {}).values() if coordinator else [run]
-            for member in members:
-                if id(member) in checked:
-                    continue
-                checked.add(id(member))
-                if resolver is not None and id(member) in resolver.validated_run_ids:
-                    continue
-                validate = getattr(member, "_validate_external_inputs", None)
-                if callable(validate):
-                    if hasattr(member, "_timetable_hashes"):
-                        validate(fingerprints=fingerprints)
-                    else:
-                        validate()
-                    if resolver is not None:
-                        resolver.validated_run_ids.add(id(member))
+    def validate_dependencies(runs) -> None:
+        """Validate each complete cohort's dependency graph before reuse."""
+        with asset_resolution_context(current_resolver.get()) as resolver:
+            for run in runs:
+                pool = getattr(run, "pooled_run", None)
+                if isinstance(pool, Asset):
+                    roots = (pool,)
+                else:
+                    members = getattr(pool, "runs", {}).values() if pool else (run,)
+                    roots = tuple(asset for member in members
+                                  for asset in getattr(member, "iteration_cost_inputs", ()))
+                for root in roots:
+                    resolver.validate_dependencies(root, checked=resolver.validated_dependencies)
 
     @staticmethod
     def _unique_requests(
@@ -335,7 +328,7 @@ class SimulationRunner:
     def execute_final_state(self, run):
         """Run the complete cohort while retaining the requested final state."""
         coordinator = run.pooled_run
-        self.validate_external_inputs([run])
+        self.validate_dependencies([run])
         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
         self.resolver.release_in_memory_asset(coordinator)
         requirements = self._simulation_requirements(coordinator, required_iterations=set(),
@@ -347,7 +340,7 @@ class SimulationRunner:
 
     def execute(self) -> dict[tuple, pl.DataFrame | pl.LazyFrame | ResultTable]:
         """Cache-check result assets, run shared iteration work, and return values."""
-        self.validate_external_inputs(
+        self.validate_dependencies(
             context.run for request in self.requests
             if not (isinstance(request, Metric) and any(
                 isinstance(dependency, Metric) for dependency in request.inputs["dependencies"]

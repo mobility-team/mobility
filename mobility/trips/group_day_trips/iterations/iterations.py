@@ -53,6 +53,10 @@ class Iteration:
         self.iterations = iterations
         self.iteration = iteration
 
+    @property
+    def checkpoint_run_key(self):
+        return self.iterations.checkpoint_hash_for_step(self.iteration)
+
 
     def activity_sequences(
         self,
@@ -133,8 +137,8 @@ class Iteration:
 
     def checkpoint_assets(self) -> dict[str, Any]:
         """Return the small file assets that make this iteration resumable."""
-        iteration_state_folder = self.iterations.folder_paths["iteration-state"]
-        run_key = self.iterations.run_inputs_hash
+        iteration_state_folder = self.iterations.checkpoint_directory(self.iteration)
+        run_key = self.checkpoint_run_key
         is_weekday = self.iterations.is_weekday
         iteration = self.iteration
         base_folder = iteration_state_folder
@@ -203,7 +207,7 @@ class Iteration:
     @trace_simulation_step("checkpoint save_state")
     def save_state(self, state: RunState, rng_state: object) -> None:
         """Persist the run state for this completed iteration."""
-        iteration_state_folder = self.iterations.folder_paths["iteration-state"]
+        iteration_state_folder = self.iterations.checkpoint_directory(self.iteration)
         try:
             # A rejected checkpoint can still have individually valid cache
             # markers. Force every newly computed table to replace its old
@@ -214,42 +218,42 @@ class Iteration:
                 if resolver is not None:
                     resolver.prepared_asset_keys.discard(asset_graph_key(asset))
             CurrentPlansAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 current_plans=state.current_plans,
             )._get()
             CurrentPlanStepsAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 current_plan_steps=state.current_plan_steps,
             )._get()
             CandidateCheckpointAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 candidate_plan_steps=state.candidate_plan_steps,
             )._get()
             PlanIdIndexAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 plan_id_index=state.plan_id_index,
             )._get()
             RemainingOpportunitiesAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 destination_saturation=state.destination_saturation,
             )._get()
             SequenceIndexAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 sequence_name="destination_sequence_index",
@@ -257,7 +261,7 @@ class Iteration:
                 sequence_index=state.destination_sequence_index,
             )._get()
             SequenceIndexAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 sequence_name="mode_sequence_index",
@@ -265,14 +269,14 @@ class Iteration:
                 sequence_index=state.mode_sequence_index,
             )._get()
             RngStateAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 rng_state=rng_state,
             )._get()
             SequenceIndexAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 sequence_name="time_sequence_steps",
@@ -280,7 +284,7 @@ class Iteration:
                 sequence_index=state.schedule_steps,
             )._get()
             SequenceIndexAsset(
-                run_key=self.iterations.run_inputs_hash,
+                run_key=self.checkpoint_run_key,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 sequence_name="checkpoint_costs",
@@ -299,7 +303,7 @@ class Iteration:
     def cache_transition_events(self, transition_events: pl.LazyFrame) -> None:
         """Cache transition events produced during this iteration."""
         TransitionEventsAsset(
-            run_key=self.iterations.run_inputs_hash,
+            run_key=self.checkpoint_run_key,
             is_weekday=self.iterations.is_weekday,
             iteration=self.iteration,
             base_folder=self.iterations.folder_paths["transitions"],
@@ -318,6 +322,8 @@ class Iterations:
         base_folder: pathlib.Path,
     ) -> None:
         self.run_inputs_hash = run_inputs_hash
+        self.checkpoint_hashes = {}
+        self.checkpoint_directories = {}
         self.is_weekday = is_weekday
         self.base_folder = pathlib.Path(base_folder)
         self.folder_paths = self._build_folder_paths()
@@ -350,8 +356,17 @@ class Iterations:
         """Return the persisted object for one iteration."""
         return Iteration(self, iteration)
 
+    def checkpoint_hash_for_step(self, iteration: int) -> str:
+        return self.checkpoint_hashes.get(iteration, self.run_inputs_hash)
+
+    def checkpoint_directory(self, iteration: int) -> pathlib.Path:
+        return self.checkpoint_directories.get(iteration, self.folder_paths["iteration-state"])
+
     def diagnostic_path(self, iteration: int) -> pathlib.Path:
-        return self.base_folder / "iteration-diagnostics" / f"{self.run_inputs_hash}_{int(self.is_weekday)}_{iteration}.json"
+        key = self.checkpoint_hash_for_step(iteration)
+        folder = (self.checkpoint_directories[iteration] / "diagnostics"
+                  if iteration in self.checkpoint_directories else self.base_folder / "iteration-diagnostics")
+        return folder / f"{key}_{int(self.is_weekday)}_{iteration}.json"
 
     def read_diagnostic(self, iteration: int) -> dict | None:
         path = self.diagnostic_path(iteration)

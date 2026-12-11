@@ -412,15 +412,22 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
     """A filtered result still depends on every scenario sharing its search."""
     feed = tmp_path / "project-service.zip"
     feed.write_bytes(b"first timetable")
+    default_feed = tmp_path / "default-service.zip"
+    default_feed.write_bytes(b"default timetable")
     setup = make_setup(test_data, congestion=True)
     setup.parameters.run.n_steps_per_cost_update = 1
     # The file is an identity input only: constructing these requests does not
     # open it as a timetable or run the simulation.
-    setup.modes[0].routing_parameters = SimpleNamespace(
-        gtfs_files=mobility.ParameterValue.by_scenario(
-            default=None, project=[str(feed)]
-        )
-    )
+    zones = setup.population.inputs["transport_zones"]
+    walk = mobility.WalkMode(zones)
+    setup.modes.append(mobility.PublicTransportMode(
+        zones, first_leg_mode=walk, last_leg_mode=walk,
+        routing_parameters=mobility.PublicTransportRoutingParameters(
+            gtfs_source="files", gtfs_files=mobility.ParameterValue.by_scenario(
+                default=[str(default_feed)], project=[str(feed)]
+            ),
+        ),
+    ))
 
     def identities():
         cohort = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
@@ -442,11 +449,11 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
     filtered = _test_results(cohort, scenarios=["default"])
     old_request = filtered.metrics.trip_count(by_variable="mode")
     feed.write_bytes(b"revised timetable")
-    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
+    with pytest.raises(RuntimeError, match="changed during execution"):
         filtered.explain(trips=old_request)
-    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
+    with pytest.raises(RuntimeError, match="changed during execution"):
         resolve_for_test(old_request)
-    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
+    with pytest.raises(RuntimeError, match="changed during execution"):
         _test_run(cohort, "weekday", scenario="default").table("plan_steps")
     after = identities()
     assert before[0] == after[0]
@@ -644,7 +651,7 @@ def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_p
     filtered = _test_results(cohort, scenarios=["default"])
     old_request = filtered.metrics.trip_count(by_variable="mode")
     road.write_text("changed geometry", encoding="utf-8")
-    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
+    with pytest.raises(RuntimeError, match="changed during execution"):
         resolve_for_test(old_request)
     after = identities()
     assert before[0] == after[0]
@@ -1686,6 +1693,8 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     # Reusing the same cohort is still a new execution. It must not keep
     # the previous execution's checkpoint-saved flags.
     run._execute()
+    asset = run.iterations.iteration(1).checkpoint_assets()["current_plans"]
+    event_path = run.iteration_state_assets[0].transition_events_asset.cache_path
     assert_frame_equal(pl.read_parquet(asset.cache_path).sort(original.columns),
                        original.sort(original.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
     assert pl.read_parquet(event_path).height == original_events.height
@@ -1697,6 +1706,8 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is None
                for member in second_run.pooled_run.runs.values())
     second_run._execute()
+    asset = second_run.iterations.iteration(1).checkpoint_assets()["current_plans"]
+    event_path = second_run.iteration_state_assets[0].transition_events_asset.cache_path
     assert_frame_equal(pl.read_parquet(asset.cache_path).sort(original.columns),
                        original.sort(original.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
     rewritten_events = pl.read_parquet(event_path)
@@ -1710,10 +1721,83 @@ def test_rejected_checkpoint_is_rewritten_from_recomputed_state(test_data, monke
     # Recheck files when execution starts, not just when the cohort is built.
     asset.hash_path.unlink()
     third_run._execute()
+    asset = third_run.iterations.iteration(1).checkpoint_assets()["current_plans"]
     assert all(member.iteration_state_assets[0].resume_checkpoint_loader is None
                for member in third_run.pooled_run.runs.values())
     assert_frame_equal(pl.read_parquet(asset.cache_path).sort(original.columns),
                        original.sort(original.columns), check_exact=False, rel_tol=1e-12, abs_tol=1e-9)
+
+
+@pytest.mark.usefixtures("internal_asset_execution")
+@pytest.mark.parametrize("record_events", [False, True])
+def test_extended_run_reuses_checkpoint_before_a_future_cost_change(test_data, record_events, tmp_path, monkeypatch):
+    class IsolatedIterations(Iterations):
+        def __init__(self, *, run_inputs_hash, is_weekday, base_folder):
+            super().__init__(run_inputs_hash=run_inputs_hash, is_weekday=is_weekday, base_folder=tmp_path)
+
+    monkeypatch.setattr("mobility.trips.group_day_trips.core.run.Iterations", IsolatedIterations)
+    setup = make_setup(test_data, n_steps=1, record_events=record_events)
+    setup.parameters.outputs.checkpoint_each_step = True
+    zones = setup.population.inputs["transport_zones"]
+    setup.modes[0] = mobility.CarMode(
+        zones, generalized_cost_parameters=mobility.GeneralizedCostParameters(
+            cost_of_distance=mobility.ParameterValue.by_step({1: 0.1, 3: 0.2}),
+        ),
+    )
+    short = _test_model(setup, scenarios=["default", "project"])
+    first = mobility.batch(rows=mobility.outputs.plan_steps(short, scenario="default", steps=1)).compute()["rows"]
+    expected = first.collect()
+    first.close()
+
+    setup.parameters.run.n_steps = 2
+    extended = _test_model(setup, scenarios=["default", "project"])
+    batch = mobility.batch(rows=mobility.outputs.plan_steps(extended, scenario="default", steps=1))
+    if record_events:
+        pool = extended._coordinator.pool_for_replication(0)
+        manifest_path = pool._checkpoint_manifest_path(1)
+        manifest = json.loads(manifest_path.read_text())
+        with pool._using_checkpoint_locations(manifest, 1):
+            for run in pool.runs.values():
+                event = run.iteration_state_assets[0].transition_events_asset
+                assert not event.is_update_needed(), (event.cache_path, event.cache_path.exists(), event.inputs_hash, event.get_cached_hash())
+    assert batch.explain()["pooled_runs"][0]["resume_step"] == 1
+    result = batch.compute()["rows"]
+    try:
+        assert_frame_equal(result.collect(), expected)
+    finally:
+        result.close()
+
+
+@pytest.mark.usefixtures("internal_asset_execution")
+def test_failed_checkpoint_replacement_preserves_previous_cohort(test_data, monkeypatch, tmp_path):
+    class IsolatedIterations(Iterations):
+        def __init__(self, *, run_inputs_hash, is_weekday, base_folder):
+            super().__init__(run_inputs_hash=run_inputs_hash, is_weekday=is_weekday, base_folder=tmp_path)
+
+    monkeypatch.setattr("mobility.trips.group_day_trips.core.run.Iterations", IsolatedIterations)
+    setup = make_setup(test_data, n_steps=1)
+    setup.parameters.outputs.checkpoint_each_step = True
+    original = _test_run(_test_model(setup, scenarios=["default", "project"]), scenario="default")
+    original._execute()
+    pool = original.pooled_run
+    manifest_path = pool._checkpoint_manifest_path(1)
+    manifest = manifest_path.read_bytes()
+    state_paths = [path for run in pool.runs.values()
+                   for asset in run.iterations.iteration(1).checkpoint_assets().values()
+                   for path in ([asset.cache_path] if isinstance(asset.cache_path, Path)
+                                else asset.cache_path.values())]
+    old_files = {path: path.read_bytes() for path in state_paths}
+
+    replacement = _test_run(_test_model(setup, scenarios=["default", "project"]), scenario="default")
+    monkeypatch.setattr(replacement.pooled_run, "_find_checkpoint_resume", lambda **kwargs: 0)
+    monkeypatch.setattr(replacement.pooled_run, "_write_checkpoint_manifest",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("publication failed")))
+    with pytest.raises(RuntimeError, match="publication failed"):
+        replacement._execute()
+    assert manifest_path.read_bytes() == manifest
+    assert all(path.read_bytes() == content for path, content in old_files.items())
+    restored = _test_run(_test_model(setup, scenarios=["default", "project"]), scenario="default")
+    assert restored.pooled_run._prepare_checkpoint_resume() == 1
 
 
 @pytest.mark.usefixtures("internal_asset_execution")
@@ -2269,19 +2353,125 @@ def test_shared_batch_benchmark(test_data, monkeypatch):
         raise ValueError("MOBILITY_BATCH_BENCHMARK_PATH must be existing, batch or both.")
 
 
-def test_batch_rejects_changed_external_input_from_unselected_scenario(test_data, tmp_path):
-    feed = tmp_path / "project-service.zip"
-    feed.write_bytes(b"first timetable")
-    setup = make_setup(test_data, n_steps=1)
-    setup.modes[0].routing_parameters = SimpleNamespace(
-        gtfs_files=mobility.ParameterValue.by_scenario(default=None, project=[str(feed)])
+def test_batch_rebinds_changed_input_from_unselected_scenario(test_data, tmp_path):
+    def write_road(path, end):
+        path.write_text(json.dumps({
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "properties": {},
+                          "geometry": {"type": "LineString", "coordinates": [[1.25, 45.83], end]}}],
+        }), encoding="utf-8")
+
+    baseline = tmp_path / "baseline.geojson"
+    project = tmp_path / "project.geojson"
+    write_road(baseline, [1.251, 45.831])
+    write_road(project, [1.252, 45.832])
+    setup = make_setup(test_data, n_steps=1, n_replications=2)
+    setup.modes[0].inputs["travel_costs"].inputs["speed_modifiers"].append(
+        NewRoadModifier(mobility.ParameterValue.by_scenario(
+            default=str(baseline), project=str(project),
+        ))
     )
     model = _test_model(setup, scenarios=["default", "project"])
+    batch = mobility.batch(trips=mobility.outputs.trip_count(model, scenario="default", steps=1,
+                                                             per_replication=True))
+    batch.compute()
+    old_pools = dict(model._coordinator.pools)
+    old_default_cost = old_pools[0].runs[0].iteration_transport_cost_assets[0].transport_costs.inputs_hash
+    write_road(project, [1.254, 45.834])
+    preview = batch.explain()
+    assert next(item for item in preview["external_sources"] if item["path"] == str(project))["changed"]
+    assert model._coordinator.pools == old_pools
+    result = batch.compute()["trips"]
+    assert result["replication"].unique().sort().to_list() == [0, 1]
+    assert all(model._coordinator.pools[index] is not old_pools[index] for index in (0, 1))
+    assert [model._coordinator.pools[index].runs[0].parameters.run.seed for index in (0, 1)] == [108, 109]
+    assert model._coordinator.pools[0].runs[0].iteration_transport_cost_assets[0].transport_costs.inputs_hash == old_default_cost
+    new_pools = dict(model._coordinator.pools)
+    assert_frame_equal(batch.compute()["trips"], result)
+    assert model._coordinator.pools == new_pools
+
+
+def test_batch_rebinds_future_gtfs_input_from_unselected_scenario(test_data, tmp_path, monkeypatch):
+    from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
+    from mobility.transport.modes.public_transport.gtfs.gtfs_router import GTFSRouter
+
+    def service(name, destination):
+        builder = mobility.GTFSBuilder(name, name, name, name, "bus", name)
+        builder.add_stops({"a": [1.25, 45.83], "b": destination})
+        builder.add_line([("a", "b", 300)], start_time=6 * 3600,
+                         end_time=9 * 3600, period=900)
+        return builder
+
+    baseline = tmp_path / "baseline.zip"
+    project = tmp_path / "project.zip"
+    service("base", [1.27, 45.84]).write_zip(baseline)
+    project_service = service("project", [1.28, 45.85])
+    project_service.write_zip(project)
+    setup = make_setup(test_data, n_steps=1, n_replications=2)
+    zones = setup.population.inputs["transport_zones"]
+    walk = mobility.WalkMode(zones)
+    public_transport = mobility.PublicTransportMode(
+        zones, first_leg_mode=walk, last_leg_mode=walk,
+        routing_parameters=mobility.PublicTransportRoutingParameters(
+            gtfs_source="files", gtfs_files=mobility.ParameterValue.by_scenario_and_step(
+                default=[str(baseline)], project={1: [str(baseline)], 2: [str(baseline), str(project)]},
+            ),
+        ),
+    )
+    setup.modes.extend([walk, public_transport])
+    model = _test_model(setup, scenarios=["default", "project"])
+    batch = mobility.batch(trips=mobility.outputs.trip_count(model, scenario="default", steps=1,
+                                                             per_replication=True))
+    original_hash = GTFSData.file_sha256
+
+    def reject_user_file_hash(path):
+        assert Path(path) not in {baseline, project}
+        return original_hash(path)
+
+    monkeypatch.setattr(GTFSData, "file_sha256", reject_user_file_hash)
+    built_timetables = []
+    original_build = GTFSRouter.create_and_get_asset
+
+    def record_timetable(router):
+        built_timetables.append(router.inputs["gtfs_files"])
+        return original_build(router)
+
+    monkeypatch.setattr(GTFSRouter, "create_and_get_asset", record_timetable)
+    batch.compute()
+    assert all(str(project) not in (paths or []) for paths in built_timetables)
+    old_pools = dict(model._coordinator.pools)
+    project_service.add_line([("a", "b", 240)], start_time=10 * 3600,
+                             end_time=11 * 3600, period=600)
+    project_service.write_zip(project)
+    preview = batch.explain()
+    assert next(item for item in preview["external_sources"] if item["path"] == str(project))["changed"]
+    assert model._coordinator.pools == old_pools
+    result = batch.compute()["trips"]
+    assert result["replication"].unique().sort().to_list() == [0, 1]
+    assert all(model._coordinator.pools[index] is not old_pools[index] for index in (0, 1))
+
+
+@pytest.mark.parametrize("pt_first", [False, True])
+def test_fresh_preview_reports_local_files_when_other_inputs_are_unresolved(test_data, tmp_path, pt_first):
+    road = tmp_path / "project.geojson"
+    road.write_text("geometry", encoding="utf-8")
+    setup = make_setup(test_data, n_steps=1)
+    setup.modes[0].inputs["travel_costs"].inputs["speed_modifiers"].append(NewRoadModifier(str(road)))
+    zones = setup.population.inputs["transport_zones"]
+    walk = mobility.WalkMode(zones)
+    public_transport = mobility.PublicTransportMode(
+        zones, first_leg_mode=walk, last_leg_mode=walk,
+        routing_parameters=mobility.PublicTransportRoutingParameters(
+            gtfs_reference_date="2026-01-01", gtfs_sources_folder=tmp_path / "gtfs",
+        ),
+    )
+    setup.modes.insert(0 if pt_first else len(setup.modes), public_transport)
+    model = _test_model(setup, scenarios=["default", "project"])
     batch = mobility.batch(trips=mobility.outputs.trip_count(model, scenario="default", steps=1))
-    batch.compute()  # Persist the selected result before changing the other member.
-    feed.write_bytes(b"different timetable")
-    with pytest.raises(RuntimeError, match="Create a new PopulationGroupDayTrips"):
-        batch.compute()
+    before = set(tmp_path.rglob("*"))
+    preview = batch.explain()
+    assert str(road) in {item["path"] for item in preview["external_sources"]}
+    assert set(tmp_path.rglob("*")) == before
 
 
 def test_batch_preview_leaves_empty_project_untouched(test_data, tmp_path, monkeypatch):
@@ -2324,42 +2514,28 @@ def test_batch_runs_replications_in_order_with_their_seeds(test_data, monkeypatc
     assert observed == [(0, 108, 2, 1), (1, 109, 2, 1)]
 
 
-def test_warm_batch_inspects_each_replication_checkpoint_once(test_data, monkeypatch, tmp_path):
-    from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
-
+def test_warm_batch_inspects_each_replication_checkpoint_once(test_data, monkeypatch):
     setup = make_setup(test_data, n_steps=1, n_replications=2)
     setup.parameters.outputs.checkpoint_each_step = True
-    archive = tmp_path / "service.zip"
-    archive.write_bytes(b"shared timetable")
-    setup.modes[0].routing_parameters = SimpleNamespace(gtfs_files=[str(archive)])
     model = _test_model(setup)
     batch = mobility.batch(rows=mobility.outputs.plan_steps(model, steps=1))
     first = batch.compute()["rows"]
     first.close()
     checks = []
-    hashes = []
     original = PooledRunAsset._find_checkpoint_resume
-    original_hash = GTFSData.file_sha256
 
     def count(pool, **kwargs):
         checks.append(next(iter(pool.runs.values())).replication)
         return original(pool, **kwargs)
 
     monkeypatch.setattr(PooledRunAsset, "_find_checkpoint_resume", count)
-    def count_hash(path):
-        hashes.append(str(path))
-        return original_hash(path)
-    monkeypatch.setattr(GTFSData, "file_sha256", count_hash)
     batch.explain()
     assert sorted(checks) == [0, 1]
-    assert hashes.count(str(archive)) == 1
     checks.clear()
-    hashes.clear()
     result = batch.compute()["rows"]
     try:
         assert result.collect().height > 0
         assert sorted(checks) == [0, 1]
-        assert hashes.count(str(archive)) == 1
     finally:
         result.close()
 

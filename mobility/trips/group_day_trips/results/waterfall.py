@@ -38,9 +38,10 @@ class _WaterfallMetric(Metric):
                 except (OSError, ValueError):
                     continue
                 if (isinstance(manifest, dict) and manifest.get("version") == 6
-                        and manifest.get("pooled_run_hash") == coordinator._pooled_run_checkpoint_hash
-                        and state.transition_events_asset.is_update_needed()):
-                    missing.add(step)
+                        and manifest.get("pooled_run_hash") == coordinator._checkpoint_hash(step)):
+                    with coordinator._using_checkpoint_locations(manifest, step):
+                        if state.transition_events_asset.is_update_needed():
+                            missing.add(step)
         if missing:
             raise ValueError(
                 "Transition waterfall is missing captured transition events for steps "

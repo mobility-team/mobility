@@ -13,9 +13,10 @@ from mobility.transport.modes.public_transport.public_transport_travel_costs imp
     DeferredPublicTransportTravelCosts, PublicTransportTravelCosts,
 )
 from mobility.runtime.assets.resolver import get_current_asset_resolver
+from mobility.runtime.assets.external_file import declare_external_files
+from mobility.runtime.assets.binding import bind_asset_graph
 from mobility.runtime.assets.planning import is_planning
 from mobility.transport.modes.public_transport.public_transport_generalized_cost import PublicTransportGeneralizedCost
-from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
 from mobility.transport.modes.core.modal_transfer import (
     IntermodalTransfer,
     default_intermodal_transfer_for_mode,
@@ -100,8 +101,11 @@ class PublicTransportMode(TransportMode):
             f'{last_leg_mode.inputs["parameters"].name}'
         )
         routing_parameters = bind_sensitivity_names(routing_parameters, f"{mode_name}.routing")
+        # Protect all declared scenario files before the first batch runs.
+        self._gtfs_source_declarations = declare_external_files(routing_parameters.gtfs_files)
 
-        costs_class = (PublicTransportTravelCosts if get_current_asset_resolver() is not None
+        costs_class = (PublicTransportTravelCosts if (get_current_asset_resolver() is not None
+                       or (is_planning() and routing_parameters.gtfs_source == "files"))
                        else DeferredPublicTransportTravelCosts)
         travel_costs = _bound_travel_costs if _bound_travel_costs is not None else costs_class(
             transport_zones=transport_zones,
@@ -223,12 +227,7 @@ class PublicTransportMode(TransportMode):
         ):
             if deferred:
                 return self
-            router = (self.inputs["travel_costs"].inputs["intermodal_graph"]
-                      .inputs["public_transport_graph"].inputs["gtfs_router"])
-            if all(
-                GTFSData.file_sha256(path) == fingerprint
-                for path, fingerprint in router.inputs["additional_gtfs_hashes"].items()
-            ):
+            if bind_asset_graph(self) is self:
                 return self
 
         travel_costs = self.inputs["travel_costs"]

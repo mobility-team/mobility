@@ -4053,7 +4053,6 @@ def test_direct_run_table_requests_use_explicit_contexts(tmp_path):
     run.parameters = fake.parameters
     run.pooled_run = None
     run._ensure_pooled_run = lambda: None
-    run._validate_external_inputs = lambda: None
     run._table_asset = fake._table_asset
 
     values = run._resolve_run_tables({"plan_steps": None, "demand_groups": None})

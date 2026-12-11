@@ -8,6 +8,8 @@ import polars as pl
 
 from mobility.outputs import Output
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.external_file import ExternalFile, bound_sources
+from mobility.runtime.assets.context import asset_binding_context
 from mobility.runtime.assets.cache_policy import CachePolicy, tracks_routing_cost_lifetime
 from mobility.runtime.assets.planning import PreviewRequiresExecution, asset_planning_context
 from mobility.runtime.assets.owned_path import OwnedPath
@@ -110,7 +112,7 @@ def build_execution_plan(roots, *, include_descriptions=True):
         planner._validate_requests(requests)
     planned = [getattr(request, "metric", request)
                for requests in simulation_requests.values() for request in requests.values()]
-    SimulationRunner.validate_external_inputs(
+    SimulationRunner.validate_dependencies(
         context.run for request in planned
         for context in (request.run_contexts if isinstance(request, ScopedRunTable)
                         else request.results.run_contexts)
@@ -488,35 +490,88 @@ class Batch:
         if any(not name for name in outputs):
             raise ValueError("Batch output names must be non-empty strings.")
         self.outputs = dict(outputs)
+        self._source_versions = None
+
+    def _coordinators(self):
+        coordinators = {}
+        for node in self.outputs.values():
+            if not isinstance(node, Output):
+                raise TypeError("Batch values must be Mobility output declarations.")
+            for model in _simulation_models(node):
+                coordinator = getattr(model, "_coordinator", None)
+                if coordinator is not None:
+                    coordinators[id(coordinator)] = coordinator
+        return tuple(coordinators.values())
+
+    @staticmethod
+    def _coordinator_state(coordinators):
+        return [(item, dict(item.pools), item._run_contexts, item._bound_input_identity,
+                 getattr(item, "_bound_costs", None))
+                for item in coordinators]
+
+    @staticmethod
+    def _restore_coordinators(states):
+        for coordinator, pools, contexts, versions, costs in states:
+            coordinator.pools.clear()
+            coordinator.pools.update(pools)
+            coordinator._run_contexts = contexts
+            coordinator._bound_input_identity = versions
+            coordinator._bound_costs = costs
+
+    @staticmethod
+    def _bind_sources(coordinators):
+        versions = {}
+        for coordinator in coordinators:
+            for source in bound_sources(coordinator.bind_inputs()):
+                versions[str(source.path)] = source.snapshot
+        return versions
+
+    def _describe_sources(self, versions):
+        return [
+            {"path": path, "version": version,
+             **({"changed": self._source_versions.get(path) != version}
+                if self._source_versions is not None else {})}
+            for path, version in versions.items()
+        ]
 
     def explain(self):
         # A failed preview must not leave a partially constructed cohort to
         # be reused later when its inputs can actually be resolved.
-        coordinators = {}
-        pending = list(self.outputs.values())
-        seen = set()
-        while pending:
-            node = pending.pop()
-            if not isinstance(node, Output):
-                raise TypeError("Batch values must be Mobility output declarations.")
-            if id(node) in seen:
-                continue
-            seen.add(id(node))
-            for model in _simulation_models(node):
-                coordinator = getattr(model, "_coordinator", None)
-                if coordinator is not None and id(coordinator) not in coordinators:
-                    coordinators[id(coordinator)] = (
-                        coordinator, dict(coordinator.pools), coordinator._run_contexts,
-                    )
+        coordinators = self._coordinators()
+        states = self._coordinator_state(coordinators)
+        source_versions = None
+        preview_succeeded = False
         try:
-            with asset_planning_context():
+            with asset_planning_context(), asset_binding_context():
+                source_versions = self._bind_sources(coordinators)
                 plan = build_execution_plan(self.outputs)
+                source_versions.update({str(item.path): item.snapshot for item in plan.graph
+                                        if isinstance(item, ExternalFile)})
+                preview_succeeded = True
         except PreviewRequiresExecution as exc:
-            for coordinator, pools, contexts in coordinators.values():
-                coordinator.pools.clear()
-                coordinator.pools.update(pools)
-                coordinator._run_contexts = contexts
-            return _conservative_preview(self.outputs, str(exc))
+            # Existing pools can still identify local inputs even when a
+            # different dependency needs execution before an exact plan.
+            roots = [pool for _, pools, _, _, _ in states for pool in pools.values()
+                     if isinstance(pool, Asset)]
+            with asset_planning_context(), asset_binding_context():
+                for coordinator in coordinators:
+                    available = getattr(coordinator, "available_inputs", None)
+                    if available is not None:
+                        roots.extend(available())
+                sources = [item.bind_for_execution() for item in bound_sources(roots)]
+                versions = {str(item.path): item.snapshot for item in sources}
+            preview = _conservative_preview(self.outputs, str(exc))
+            preview["external_sources"] = self._describe_sources(versions)
+            return preview
+        finally:
+            # A source-free preview can retain the ordinary lazy pools. A
+            # source-bound preview must not commit a temporary rebind.
+            replaced_existing_pool = any(
+                pools and coordinator._bound_input_identity != versions
+                for coordinator, pools, _, versions, _ in states
+            )
+            if not preview_succeeded or source_versions or replaced_existing_pool:
+                self._restore_coordinators(states)
         labels = {id(node): name for name, node in plan.roots.items()}
         outputs = {}
         for name, node in plan.roots.items():
@@ -593,6 +648,7 @@ class Batch:
             "simulation": simulation,
             "simulation_plans": descriptions,
             "pooled_runs": pooled_runs,
+            "external_sources": self._describe_sources(source_versions),
             "asset_count": len(plan.graph),
             "cache_actions": list(plan.cache_actions),
             "shared_work": [
@@ -611,13 +667,24 @@ class Batch:
     def compute(self):
         # Binding requests can resolve inputs, so it must share the same
         # execution context and cleanup as the actual calculations.
-        with asset_resolution_context() as resolver:
-            plan = build_execution_plan(self.outputs, include_descriptions=False)
-            for node in plan.nodes:
-                if (node.kind == "transition_waterfall" and
-                        not node.model.parameters.outputs.cache_step_events):
-                    raise ValueError("Transition waterfalls require parameters.outputs.cache_step_events=True.")
-            return execute_plan(plan, resolver=resolver)
+        coordinators = self._coordinators()
+        states = self._coordinator_state(coordinators)
+        try:
+            with asset_resolution_context() as resolver, asset_binding_context():
+                source_versions = self._bind_sources(coordinators)
+                plan = build_execution_plan(self.outputs, include_descriptions=False)
+                source_versions.update({str(item.path): item.snapshot for item in plan.graph
+                                        if isinstance(item, ExternalFile)})
+                for node in plan.nodes:
+                    if (node.kind == "transition_waterfall" and
+                            not node.model.parameters.outputs.cache_step_events):
+                        raise ValueError("Transition waterfalls require parameters.outputs.cache_step_events=True.")
+                result = execute_plan(plan, resolver=resolver)
+        except BaseException:
+            self._restore_coordinators(states)
+            raise
+        self._source_versions = source_versions
+        return result
 
 
 def batch(**outputs):
