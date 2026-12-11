@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import pandas as pd
 import pytest
 
@@ -23,6 +24,7 @@ def test_get_swiss_pop_groups_raises_without_census():
                 "geometry": [None, None],
             })
             return geopandas_module.GeoDataFrame(data_frame, geometry="geometry")
+        _get = get
 
     population = population_module.Population(
         transport_zones=TransportZonesWithSwiss(),
@@ -32,7 +34,7 @@ def test_get_swiss_pop_groups_raises_without_census():
 
     with pytest.raises(ValueError):
         SwissPopulationGroups(population.inputs["switzerland_census"]).build(
-            transport_zones=population.inputs["transport_zones"].get(),
+            transport_zones=resolve_for_test(population.inputs["transport_zones"]),
             legal_pop_by_city=pd.DataFrame({"local_admin_unit_id": ["ch-2601"], "legal_population": [5000]}),
             lau_to_tz_coeff=pd.DataFrame({
                 "transport_zone_id": ["tz-ch"],
@@ -58,6 +60,7 @@ def test_get_swiss_pop_groups_happy_path():
                 "n_cars": [1, 0],
                 "weight": [10.0, 30.0],
             })
+        _get = get
 
     class TransportZonesSwissOnly:
         def __init__(self):
@@ -72,6 +75,7 @@ def test_get_swiss_pop_groups_happy_path():
                 "geometry": [None],
             })
             return geopandas_module.GeoDataFrame(data_frame, geometry="geometry")
+        _get = get
 
     import mobility.population as population_pkg
 
@@ -81,8 +85,8 @@ def test_get_swiss_pop_groups_happy_path():
         switzerland_census=SwissCensusAssetFake(),
     )
 
-    transport_zones_geo_data_frame = population.inputs["transport_zones"].get()
-    legal_population_by_city = population_pkg.CityLegalPopulation().get()
+    transport_zones_geo_data_frame = resolve_for_test(population.inputs["transport_zones"])
+    legal_population_by_city = resolve_for_test(population_pkg.CityLegalPopulation())
     lau_to_transport_zone_coefficients = (
         transport_zones_geo_data_frame[["transport_zone_id", "local_admin_unit_id", "weight"]]
         .rename(columns={"weight": "lau_to_tz_coeff"})

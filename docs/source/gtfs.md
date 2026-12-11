@@ -3,6 +3,17 @@
 
 Mobility combines GTFS feeds into one Tuesday timetable for the study area.
 
+To audit the selected GTFS feeds, add the public transport mode to a batch:
+
+```python
+audit = mobility.GTFSAudit(public_transport)
+results = mobility.batch(audit=mobility.outputs.asset(audit)).compute()
+audit_files = results["audit"]
+```
+
+This replaces `public_transport.audit_gtfs()`. The audit writes GTFS
+inspection files and returns their paths.
+
 ## Choose feeds
 
 `gtfs_source` controls which feeds Mobility uses:
@@ -48,7 +59,14 @@ An old archive can still contain valid service, so Mobility does not limit archi
 
 ## Inspect the result
 
-`router.get()["stops_and_lines"]` returns a GeoPackage you can open in QGIS:
+Request the router as a batch output to get a GeoPackage you can open in QGIS:
+
+```python
+results = mobility.batch(router=mobility.outputs.asset(router)).compute()
+path = results["router"]["stops_and_lines"]
+```
+
+The GeoPackage contains:
 
 - `stops` and `lines`: retained stops and straight segments, with whole-day service counts.
 - `summary`: selected Tuesday and coverage warnings.

@@ -184,20 +184,17 @@ class DestinationSequences(InMemoryAsset):
 
     def get_index(self) -> pl.DataFrame:
         """Return the destination-sequence index built with this iteration."""
-        self.get()
+        self._get()
         if self.sequence_index is None:
             raise RuntimeError("Destination sequences have no sequence index.")
         return self.sequence_index
 
 
-    def get(self, *args, **kwargs) -> pl.DataFrame:
-        """Return destination sequences and spill their stable index together."""
-        resolver = get_current_asset_resolver()
-        if resolver is None:
-            with asset_resolution_context() as resolver:
-                return self._get_with_resolver(resolver, *args, **kwargs)
-        return self._get_with_resolver(resolver, *args, **kwargs)
 
+
+    def _resolve(self, resolver, *args, **kwargs) -> pl.DataFrame:
+        """Resolve the rows and their stable index in the active execution."""
+        return self._get_with_resolver(resolver, *args, **kwargs)
 
     def _get_with_resolver(self, resolver, *args, **kwargs) -> pl.DataFrame:
         sequences = self._resolve_value(resolver, *args, **kwargs)
@@ -239,7 +236,7 @@ class DestinationSequences(InMemoryAsset):
             get_group_day_trips_progress().iteration_step(self.iteration, "destination sequences")
             self._load_missing_runtime_inputs_from_previous_state()
             if self.seed is None and self.seed_asset is not None:
-                self.seed = self.seed_asset.get()["destination_sequences"]
+                self.seed = self.seed_asset._get()["destination_sequences"]
 
             scope = self.parameters.behavior_change.scope_at(self.iteration)
             return self._build_destination_sequences_for_scope(scope)
@@ -259,7 +256,7 @@ class DestinationSequences(InMemoryAsset):
         if self.previous_state is None:
             return
 
-        state = self.previous_state.get()
+        state = self.previous_state._get()
         self.previous_sequence_index = state.destination_sequence_index
         if self.current_plans is None:
             self.current_plans = state.current_plans
@@ -302,7 +299,7 @@ class DestinationSequences(InMemoryAsset):
             self.activities,
             self.transport_zones,
             self.destination_saturation,
-            self.activity_sequences.get(),
+            self.activity_sequences._get(),
             self.costs,
             self.parameters,
             self.seed,
@@ -310,7 +307,7 @@ class DestinationSequences(InMemoryAsset):
 
     def _sample_active_destination_sequences(self) -> pl.DataFrame:
         """Sample destination sequences for currently active activity sequences only."""
-        filtered_sequences = self.activity_sequences.get()
+        filtered_sequences = self.activity_sequences._get()
         if filtered_sequences.height == 0:
             self._cache_empty_destination_sequence_index()
             return self._empty_destination_sequences()
@@ -811,7 +808,7 @@ class DestinationSequences(InMemoryAsset):
         ]
         if country_values and self.transport_zones is not None:
             zones = pl.from_pandas(
-                self.transport_zones.get().drop("geometry", axis=1, errors="ignore")[["transport_zone_id", "country"]]
+                self.transport_zones._get().drop("geometry", axis=1, errors="ignore")[["transport_zone_id", "country"]]
             ).select(pl.col("transport_zone_id").cast(opportunities.schema["to"]).alias("to"),
                      pl.col("country").cast(pl.String).alias("destination_country"))
             coefficients = pl.from_dicts(country_values).with_columns(

@@ -6,6 +6,7 @@ from typing import Any
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.transport.modes.core.mode_values import get_mode_values
 
 from .survey_sequence_index import add_index
@@ -39,6 +40,8 @@ class MobilitySurveyPlanSteps(FileAsset):
     - assign stable sequence identifiers so identical daily patterns can be
       reused consistently across the modelling pipeline
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,
@@ -119,7 +122,7 @@ class MobilitySurveyPlanSteps(FileAsset):
 
     def _get_raw_tables(self) -> tuple[pl.DataFrame, pl.DataFrame]:
         """Load raw survey day and short-trip tables as Polars dataframes."""
-        cached = self.survey.get()
+        cached = self.survey._get()
         days_trips = pl.from_pandas(cached["days_trip"].reset_index())
         short_trips = pl.from_pandas(cached["short_trips"].reset_index())
         return days_trips, short_trips

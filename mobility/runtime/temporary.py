@@ -23,14 +23,15 @@ class TemporaryDiskLimitExceeded(RuntimeError):
     """Mobility's managed temporary files reached their configured size limit."""
 
 
-def temporary_folder() -> Path:
+def temporary_folder(*, create: bool = True) -> Path:
     """Keep temporary files alongside the configured project data."""
     project_folder = os.environ.get("MOBILITY_PROJECT_DATA_FOLDER")
     if project_folder is None:
         package_folder = Path(os.environ.get("MOBILITY_PACKAGE_DATA_FOLDER", Path.home() / ".mobility" / "data"))
         project_folder = package_folder / "projects"
     folder = Path(project_folder) / "temporary"
-    folder.mkdir(parents=True, exist_ok=True)
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 
@@ -51,7 +52,10 @@ def temporary_disk_limit() -> int | None:
 def managed_temporary_disk_usage() -> int:
     """Count files in Mobility-owned temporary directories for this project."""
     total = 0
-    for directory in temporary_folder().iterdir():
+    folder = temporary_folder(create=False)
+    if not folder.exists():
+        return 0
+    for directory in folder.iterdir():
         if not directory.name.startswith(_MANAGED_TEMPORARY_PREFIXES) or not directory.is_dir():
             continue
         for root, _, names in os.walk(directory):

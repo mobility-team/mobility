@@ -32,7 +32,7 @@ class FrenchGTFSAreaFilter:
                 disabled=True,
             )
 
-        communes = FrenchAdminUnits(level="commune").get()
+        communes = FrenchAdminUnits(level="commune")._get()
         selected_communes = communes.loc[communes["admin_id"].isin(french_zone_ids)]
         if selected_communes.empty:
             return cls(

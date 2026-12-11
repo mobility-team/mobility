@@ -55,7 +55,7 @@ class VehicleODFlowsAsset(InMemoryAsset):
         # same flows, so reuse it instead of overwriting an open file.
         if self.cache_path.is_file():
             return self.cache_path
-        person_flows = self.person_od_flows_by_mode.get()
+        person_flows = self.person_od_flows_by_mode._get()
         if person_flows is None:
             person_flows = pl.DataFrame(
                 schema={

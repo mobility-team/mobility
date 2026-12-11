@@ -192,19 +192,18 @@ def _build_home_zone_labels(transport_zones: Any) -> pl.DataFrame:
     """Build readable home-zone labels for tooltip display.
 
     Args:
-        transport_zones (Any): Transport-zone container exposing `get()` and
-            `study_area.get()`.
+        transport_zones (Any): Transport zones used by the active batch.
 
     Returns:
         pl.DataFrame: Mapping from home zone id (string) to human-readable
             label.
     """
-    tz_lookup = pl.DataFrame(transport_zones.get().drop("geometry", axis=1)).select(
+    tz_lookup = pl.DataFrame(transport_zones._get().drop("geometry", axis=1)).select(
         pl.col("transport_zone_id").cast(pl.String).alias("zone_id"),
         pl.col("local_admin_unit_id").cast(pl.String),
     )
 
-    study_area = pl.DataFrame(transport_zones.study_area.get().drop("geometry", axis=1))
+    study_area = pl.DataFrame(transport_zones.study_area._get().drop("geometry", axis=1))
     lau_name_col = "local_admin_unit_name" if "local_admin_unit_name" in study_area.columns else "local_admin_unit_id"
 
     return (

@@ -29,7 +29,7 @@ class OSMCountryBorder(FileAsset):
         command = [
             "osmium", "tags-filter", "-t", "--overwrite",
             "-o", str(folder_path / "tmp.osm.pbf"),
-            str(self.geofabrik_extract.get()),
+            str(self.geofabrik_extract._get()),
             "w/admin_level=2"
         ]
 

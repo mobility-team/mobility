@@ -97,3 +97,11 @@ def get_test_data():
 @pytest.fixture
 def test_data():
     return get_test_data()
+
+
+@pytest.fixture
+def internal_asset_execution():
+    """Provide a resolver for unit tests of internal asset consumers."""
+    from mobility.runtime.assets.resolver import asset_resolution_context
+    with asset_resolution_context():
+        yield

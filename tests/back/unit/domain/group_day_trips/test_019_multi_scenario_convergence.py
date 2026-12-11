@@ -1,4 +1,5 @@
 """Check that shared search waits for stable flows in every scenario."""
+from batch_test_support import resolve_for_test
 
 from types import SimpleNamespace
 
@@ -229,7 +230,7 @@ def test_coordinated_result_tables_keep_separate_scenario_cache_entries(monkeypa
     )
 
     with asset_resolution_context():
-        assert [table.get()["value"].item() for table in tables] == [0, 1, 2, 3]
+        assert [resolve_for_test(table)["value"].item() for table in tables] == [0, 1, 2, 3]
 
 
 @pytest.mark.parametrize("manifest_ready,ready_scenarios", [(False, 2), (True, 1), (True, 2)])

@@ -12,6 +12,8 @@ import pyogrio
 from shapely import linestrings
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
+from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
 from mobility.spatial.transport_zones import TransportZones
 
@@ -28,7 +30,7 @@ class GTFSRouter(FileAsset):
 
     Original operating dates are preserved. The earliest Tuesday with the most
     stop visits is selected after spatial filtering and calendar exceptions.
-    get() returns the paths of the timetable tables and GeoPackage of stops and lines.
+    A batch request returns timetable table paths and the GeoPackage of stops and lines.
     Path calculations use the public-transport graph built from these tables.
     """
 
@@ -50,11 +52,14 @@ class GTFSRouter(FileAsset):
         additional_hashes = {}
         gtfs_data = []
         sources_hash = None
-        if gtfs_sources is not None:
+        self._deferred_sources = gtfs_sources is not None and get_current_asset_resolver() is None
+        if self._deferred_sources and is_planning():
+            raise PreviewRequiresExecution("GTFS sources must be resolved to identify the timetable.")
+        if gtfs_sources is not None and not self._deferred_sources:
             # Resolve the frozen inputs before naming any downstream cache files.
-            sources_path = gtfs_sources.get()
+            sources_path = gtfs_sources._get()
             sources_hash = GTFSData.file_sha256(sources_path)
-            selected_sources = GTFSSourceSelection(gtfs_sources, transport_zones, sources_hash).get()
+            selected_sources = GTFSSourceSelection(gtfs_sources, transport_zones, sources_hash)._get()
             gtfs_data = [
                 GTFSData(
                     provider=source["provider"],
@@ -101,6 +106,30 @@ class GTFSRouter(FileAsset):
 
         super().__init__(inputs, cache_path)
 
+    def bind_for_execution(self):
+        """Resolve frozen GTFS sources before computing the timetable identity."""
+        if not self._deferred_sources:
+            return self
+        if is_planning():
+            raise PreviewRequiresExecution("GTFS sources must be resolved to identify the timetable.")
+        if get_current_asset_resolver() is None:
+            raise RuntimeError("GTFS sources can only be bound during batch execution.")
+        return GTFSRouter(
+            transport_zones=self.inputs["transport_zones"],
+            gtfs_sources=self.inputs["gtfs_sources"],
+            gtfs_files=self.inputs["gtfs_files"],
+            expected_agencies=self.inputs["expected_agencies"],
+            gtfs_feed_priority=self.inputs["gtfs_feed_priority"],
+            service_start_date=self.inputs["service_start_date"],
+            service_end_date=self.inputs["service_end_date"],
+        )
+
+    def _resolve(self, resolver, *args, **kwargs):
+        bound = self.bind_for_execution()
+        if bound is not self:
+            return bound._get(*args, **kwargs)
+        return super()._resolve(resolver, *args, **kwargs)
+
     def get_cached_asset(self) -> dict[str, pathlib.Path]:
         """Return the paths of all prepared timetable outputs."""
         return self.cache_path
@@ -117,7 +146,7 @@ class GTFSRouter(FileAsset):
         if supplied_files is not None:
             # Keep assets in inputs for dependency resolution; resolve paths only here.
             gtfs_files.extend(
-                str(source.get()) if isinstance(source, CustomGTFS) else source
+                str(source._get()) if isinstance(source, CustomGTFS) else source
                 for source in self.normalize_gtfs_files(supplied_files)
             )
 
@@ -135,7 +164,7 @@ class GTFSRouter(FileAsset):
         source_ids = {path: f"{asset.provider}:{asset.resource_id}" for path, asset in source_assets.items()}
         tables, metadata = GTFSTimetable(
             gtfs_files,
-            transport_zones.get(),
+            transport_zones._get(),
             resources.files("mobility.runtime.resources").joinpath("gtfs/gtfs_route_types.csv"),
             service_start_date=self.gtfs_sources.gtfs_service_start_date if self.gtfs_sources else self.inputs["service_start_date"],
             service_end_date=self.gtfs_sources.gtfs_service_end_date if self.gtfs_sources else self.inputs["service_end_date"],
@@ -260,9 +289,9 @@ class GTFSRouter(FileAsset):
 
     def get_gtfs_files(self, transport_zones: TransportZones) -> list[str]:
         """Download usable source archives intersecting the transport zones."""
-        return [str(source.get()["zip"]) for source in self.inputs["gtfs_data"]]
+        return [str(source._get()["zip"]) for source in self.inputs["gtfs_data"]]
 
-    def audit_gtfs(self) -> None:
+    def _audit_gtfs(self) -> list[pathlib.Path]:
         """
         Used to audit and verify GTFS files.
         For each GTFS in the defined Transport Zones, the function :
@@ -276,6 +305,7 @@ class GTFSRouter(FileAsset):
         transport_zones = self.inputs["transport_zones"]
         gtfs_files = self.get_gtfs_files(transport_zones)
 
+        output_paths = []
         for i, gtfs_url in enumerate(gtfs_files, start=1):
             logging.info("GTFS")
             logging.info(gtfs_url)
@@ -454,6 +484,8 @@ class GTFSRouter(FileAsset):
                 
                 active_shapes_gdf.to_file(output_path,driver="GPKG",layer="shapes")
                 active_stops_gdf.to_file(output_path,driver="GPKG",layer="stops")
+                output_paths.append(output_path)
 
                 # Print some info
                 logging.info(f"GTFS stops and shapes exported as GeoPackage in file {output_path}")
+        return output_paths

@@ -60,7 +60,7 @@ class LeisureFacilitiesDistribution(FileAsset):
             key="leisure",
             geofabrik_extract_date="260101",
             split_local_admin_units=False,
-        ).get()
+        )._get()
 
         out_seq_leisure = pbf_path.with_name("leisures.geojsonseq")
 

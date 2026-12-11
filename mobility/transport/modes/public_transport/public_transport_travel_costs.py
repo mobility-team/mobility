@@ -10,6 +10,9 @@ from importlib import resources
 
 from mobility.transport.costs.travel_costs_asset import TravelCostsBase
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
+from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
 from mobility.spatial.transport_zones import TransportZones
 from mobility.transport.modes.public_transport.public_transport_graph import (
@@ -17,6 +20,33 @@ from mobility.transport.modes.public_transport.public_transport_graph import (
 )
 from mobility.transport.modes.public_transport.intermodal_transport_graph import IntermodalTransportGraph
 from mobility.transport.modes.core.modal_transfer import IntermodalTransfer
+
+class DeferredPublicTransportTravelCosts(TravelCostsBase, InMemoryAsset):
+    """Hold PT routing declarations until a batch can resolve source inputs."""
+
+    def __init__(self, *, transport_zones, parameters, first_leg_travel_costs,
+                 last_leg_travel_costs, first_leg_mode_name, last_leg_mode_name,
+                 first_modal_transfer, last_modal_transfer):
+        super().__init__({
+            "transport_zones": transport_zones, "parameters": parameters,
+            "first_leg_travel_costs": first_leg_travel_costs,
+            "last_leg_travel_costs": last_leg_travel_costs,
+            "first_leg_mode_name": first_leg_mode_name,
+            "last_leg_mode_name": last_leg_mode_name,
+            "first_modal_transfer": first_modal_transfer,
+            "last_modal_transfer": last_modal_transfer,
+        })
+
+    def bind_for_execution(self):
+        if is_planning():
+            raise PreviewRequiresExecution("Public transport inputs must be resolved to plan routing.")
+        if get_current_asset_resolver() is None:
+            raise RuntimeError("Public transport inputs can only be bound during batch execution.")
+        return PublicTransportTravelCosts(**self.inputs)
+
+    def _resolve(self, resolver, *args, **kwargs):
+        return self.bind_for_execution()._get(*args, **kwargs)
+
 
 class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
     """
@@ -63,6 +93,17 @@ class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
             first_modal_transfer,
             last_modal_transfer
         )
+        self._deferred_arguments = None
+        if getattr(intermodal_graph, "_deferred_arguments", None) is not None:
+            self._deferred_arguments = dict(
+                transport_zones=transport_zones, parameters=parameters,
+                first_leg_travel_costs=first_leg_travel_costs,
+                last_leg_travel_costs=last_leg_travel_costs,
+                first_leg_mode_name=first_leg_mode_name,
+                last_leg_mode_name=last_leg_mode_name,
+                first_modal_transfer=first_modal_transfer,
+                last_modal_transfer=last_modal_transfer,
+            )
 
         inputs = {
             "version": "3",
@@ -82,6 +123,21 @@ class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
         cache_path = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"]) / file_name
 
         super().__init__(inputs, cache_path)
+
+    def bind_for_execution(self):
+        if self._deferred_arguments is None:
+            return self
+        if is_planning():
+            raise PreviewRequiresExecution("GTFS sources must be resolved to identify public transport costs.")
+        if get_current_asset_resolver() is None:
+            raise RuntimeError("Public transport costs can only be bound during batch execution.")
+        return PublicTransportTravelCosts(**self._deferred_arguments)
+
+    def _resolve(self, resolver, *args, **kwargs):
+        bound = self.bind_for_execution()
+        if bound is not self:
+            return bound._get(*args, **kwargs)
+        return super()._resolve(resolver, *args, **kwargs)
 
     def get_cached_asset(self, congestion: bool = False) -> pd.DataFrame:
         """Load the persisted PT OD costs."""
@@ -124,7 +180,7 @@ class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
         script.run(
             args=[
                 str(transport_zones.cache_path),
-                str(intermodal_graph.get()),
+                str(intermodal_graph._get()),
                 json.dumps(first_modal_transfer.model_dump(mode="json")),
                 json.dumps(last_modal_transfer.model_dump(mode="json")),
                 json.dumps(parameters.model_dump(mode="json")),
@@ -141,7 +197,7 @@ class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
         """Refresh the PT asset after one of its dependencies changed."""
         
         self.inputs["intermodal_graph"].update()
-        self.get()
+        self._get()
 
     def asset_for_road_flows(self, road_flow_asset):
         """Return a PT variant rebound to congestion-aware leg travel costs."""
@@ -182,10 +238,6 @@ class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
         variant.remove()
         variant.inputs["intermodal_graph"].remove()
         
-    def audit_gtfs(self):
-        """Expose GTFS audit information from the intermodal graph."""
-        return self.inputs["intermodal_graph"].audit_gtfs()
-
     @staticmethod
     def _travel_costs_for_road_flows(travel_costs: Any, road_flow_asset):
         """Resolve one leg travel-cost asset for the requested road flows."""

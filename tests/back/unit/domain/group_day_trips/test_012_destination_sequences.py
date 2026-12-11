@@ -544,6 +544,7 @@ def test_destination_alpha_is_part_of_cache_key():
     assert destination_sequences.inputs["destination_sequence_parameters"].alpha == 0.25
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_sample_active_destination_sequences_keeps_only_active_activity_sequences():
     destination_sequences = DestinationSequences(
         is_weekday=True,

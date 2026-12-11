@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 if TYPE_CHECKING:
     from .survey_plan_steps import MobilitySurveyPlanSteps
@@ -19,6 +20,8 @@ class MobilitySurveyPlans(FileAsset):
     mass and the segment keys used later to join survey plans to demand
     groups in the grouped day-trips model.
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,
@@ -56,7 +59,7 @@ class MobilitySurveyPlans(FileAsset):
             A plan-level dataframe with one row per survey plan and segment,
             including both raw weight mass and segment-specific ``p_plan``.
         """
-        plan_steps = self.plan_steps.get()
+        plan_steps = self.plan_steps._get()
         survey_name = self.plan_steps.survey.inputs["parameters"].survey_name
         country = self.plan_steps.survey.inputs["parameters"].country
 

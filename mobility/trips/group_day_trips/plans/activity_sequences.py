@@ -110,7 +110,7 @@ class ActivitySequences(InMemoryAsset):
             get_group_day_trips_progress().iteration_step(self.iteration, "activity sequences")
             self._load_missing_runtime_inputs_from_previous_state()
             if self.seed is None and self.seed_asset is not None:
-                self.seed = self.seed_asset.get()["activity_sequences"]
+                self.seed = self.seed_asset._get()["activity_sequences"]
 
             if self.current_plans is None:
                 raise ValueError("Cannot build activity sequences without current plans.")
@@ -138,7 +138,7 @@ class ActivitySequences(InMemoryAsset):
         if self.previous_state is None:
             return
 
-        state = self.previous_state.get()
+        state = self.previous_state._get()
         if self.current_plans is None:
             self.current_plans = state.current_plans
         if self.survey_plans is None:
@@ -174,7 +174,7 @@ class ActivitySequences(InMemoryAsset):
                 is_weekday=self.is_weekday,
             )
         else:
-            prepared_pool = self.activity_schedule_pool.get()
+            prepared_pool = self.activity_schedule_pool._get()
 
         profile_schedules = prepared_pool["profile_schedules"]
         zone_profiles = prepared_pool["zone_profiles"].select(

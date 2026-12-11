@@ -1,5 +1,8 @@
 from types import SimpleNamespace
 import math
+import pytest
+
+from mobility.runtime.assets.resolver import asset_resolution_context
 
 import pandas as pd
 import polars as pl
@@ -16,10 +19,16 @@ from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.iterations.iteration_assets import IterationTransportCostsAsset
 
 
+@pytest.fixture(autouse=True)
+def _asset_execution():
+    with asset_resolution_context():
+        yield
+
+
 class _GeneralizedCost(InMemoryAsset):
     calls = 0
 
-    def get(self, metrics, **_kwargs):
+    def _resolve(self, resolver, metrics, **_kwargs):
         self.__class__.calls += 1
         parameters = self.inputs["parameters"]
         row = {
@@ -194,7 +203,7 @@ def test_congested_iteration_reuses_its_default_cost_table_for_profiles():
         return default_costs.with_columns(utility_profile_id=pl.lit(0, dtype=pl.UInt32))
 
     asset = object.__new__(IterationTransportCostsAsset)
-    asset.congestion_flows = SimpleNamespace(get=lambda: flow)
+    asset.congestion_flows = SimpleNamespace(_get=lambda: flow)
     asset.transport_costs = SimpleNamespace(asset_for_road_flows=lambda value: (
         SimpleNamespace(get_profile_costs_by_od_and_mode=profile_costs) if value is flow else None
     ))
@@ -231,7 +240,7 @@ def test_filtered_iteration_costs_do_not_replace_full_profile_cache():
         return costs.select(["from", "to", "mode", "utility_profile_id"] + metrics)
 
     asset = object.__new__(IterationTransportCostsAsset)
-    asset.congestion_flows = SimpleNamespace(get=lambda: flow)
+    asset.congestion_flows = SimpleNamespace(_get=lambda: flow)
     asset.transport_costs = SimpleNamespace(asset_for_road_flows=lambda _: SimpleNamespace(
         get_profile_costs_by_od_and_mode=profile_costs,
     ))

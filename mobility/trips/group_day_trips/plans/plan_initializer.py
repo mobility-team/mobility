@@ -54,13 +54,13 @@ class PlanInitializer:
 
         lau_to_city_cat = (
             pl.from_pandas(
-                population.transport_zones.study_area.get()
+                population.transport_zones.study_area._get()
                 .drop("geometry", axis=1)[["local_admin_unit_id", "country", "urban_unit_category"]]
                 .rename({"urban_unit_category": "city_category"}, axis=1)
             )
         )
 
-        population_assets = population.get()
+        population_assets = population._get()
         sampled_population = (
             pl.scan_parquet(population_assets["individuals"])
             .select(

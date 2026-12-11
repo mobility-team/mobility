@@ -46,8 +46,8 @@ class PublicTransportGeneralizedCost(GeneralizedCost):
         )
         
         
-    def get(
-            self,
+    def _resolve(
+            self, resolver,
             metrics=["cost"],
             congestion: bool = True,
             detail_distances: bool = False,
@@ -61,10 +61,10 @@ class PublicTransportGeneralizedCost(GeneralizedCost):
         travel_costs = self.inputs["travel_costs"]
         if congestion and road_flow_asset is not None:
             travel_costs = travel_costs.asset_for_road_flows(road_flow_asset)
-        costs = travel_costs.get()
+        costs = travel_costs._get()
         
-        study_area = travel_costs.inputs["transport_zones"].study_area.get()
-        transport_zones = travel_costs.inputs["transport_zones"].get()
+        study_area = travel_costs.inputs["transport_zones"].study_area._get()
+        transport_zones = travel_costs.inputs["transport_zones"]._get()
         if "country" not in transport_zones.columns:
             transport_zones = pd.merge(
                 transport_zones,

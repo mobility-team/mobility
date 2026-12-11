@@ -1602,7 +1602,7 @@ class PlanUpdater:
             )
         )
         destination_country = pl.from_pandas(
-            transport_zones.get().drop("geometry", axis=1, errors="ignore")[["transport_zone_id", "country"]]
+            transport_zones._get().drop("geometry", axis=1, errors="ignore")[["transport_zone_id", "country"]]
         ).with_columns(
             to=pl.col("transport_zone_id").cast(pl.Int32),
             destination_country=pl.col("country").cast(pl.Utf8),

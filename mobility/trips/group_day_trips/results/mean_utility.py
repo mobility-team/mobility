@@ -40,8 +40,8 @@ def mean_utility(
     scope_columns = ["scenario", "sensitivity_case", "day_type", "step", "replication"]
 
     def calculate():
-        plan_rows = plans.get().collect(engine="streaming")
-        demand_rows = groups.get().collect(engine="streaming")
+        plan_rows = plans._get().collect(engine="streaming")
+        demand_rows = groups._get().collect(engine="streaming")
         plan_columns = set(plan_rows.columns)
         wanted = [column for column in ("home_zone_id", "csp") if column not in plan_columns]
         if wanted:
@@ -55,7 +55,7 @@ def mean_utility(
         if csp_filter:
             plan_rows = plan_rows.filter(pl.col("csp").cast(pl.String).is_in(csp_filter))
         if inner_zone_residents_only:
-            zones = builder.results.transport_zones.get()
+            zones = builder.results.transport_zones._get()
             inside = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
             plan_rows = plan_rows.filter(pl.col("home_zone_id").cast(pl.String).is_in(inside))
         per_run = (

@@ -11,6 +11,7 @@ from typing import Annotated
 
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.spatial.local_admin_units import LocalAdminUnits
 
 
@@ -33,6 +34,8 @@ class StudyArea(FileAsset):
         filter_within_radius: Filter local admin units within a specified radius.
         create_study_area_boundary:
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
             self,
@@ -115,7 +118,7 @@ class StudyArea(FileAsset):
         local_admin_unit_id = self.inputs["parameters"].local_admin_unit_id
 
         if isinstance(local_admin_unit_id, str):
-            local_admin_units = self.inputs["local_admin_units"].get()
+            local_admin_units = self.inputs["local_admin_units"]._get()
             local_admin_units = self.filter_within_radius(
                 local_admin_units,
                 local_admin_unit_id,
@@ -123,7 +126,7 @@ class StudyArea(FileAsset):
             )
             
         else:
-            local_admin_units = self.inputs["local_admin_units"].get()
+            local_admin_units = self.inputs["local_admin_units"]._get()
             missing_ids = sorted(set(local_admin_unit_id) - set(local_admin_units["local_admin_unit_id"]))
             if missing_ids:
                 raise ValueError(f"No local admin unit found for: {missing_ids}.")
@@ -175,7 +178,7 @@ class StudyArea(FileAsset):
     def countries(self) -> list[str]:
         """Return the country codes present in the study area."""
         if self._countries is None:
-            self._countries = self._extract_countries(self.get())
+            self._countries = self._extract_countries(self._get())
         return self._countries
 
     def create_study_area_boundary(

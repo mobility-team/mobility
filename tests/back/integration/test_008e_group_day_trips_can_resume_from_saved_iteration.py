@@ -1,5 +1,7 @@
+from batch_test_support import resolve_for_test
 
-from mobility.group_day_trips.outputs import parameters as _test_output_declaration
+from batch_test_support import output_templates
+_test_output_declaration = output_templates.parameters
 import pytest
 
 import mobility
@@ -52,7 +54,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
     )
 
     return PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=pop,
         modes=[car_mode, walk_mode, bicycle_mode, public_transport_mode],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -85,6 +87,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
     ],
     scope="session",
 )
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data, gtfs_sources_folder):
     pop_trips = _build_group_day_trips(test_data, gtfs_sources_folder)
     run = pop_trips._run_for_scenario("weekday")
@@ -121,7 +124,7 @@ def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data,
     assert iteration_metrics.height == 2
     assert sorted(transitions["step"].unique().to_list()) == [1, 2]
     assert iteration_metrics["step"].to_list() == [1, 2]
-    assert rerun.final_iteration_state.get().destination_saturation.columns == [
+    assert resolve_for_test(rerun.final_iteration_state).destination_saturation.columns == [
         "activity",
         "to",
         "opportunity_capacity",

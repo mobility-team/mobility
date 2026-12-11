@@ -64,6 +64,7 @@ if not hasattr(population_pkg, "CityLegalPopulation"):
     class _DummyCityLegalPopulation:
         def get(self):
             return pd.DataFrame({"local_admin_unit_id": [], "legal_population": []})
+        _get = get
     setattr(population_pkg, "CityLegalPopulation", _DummyCityLegalPopulation)
 
 if not hasattr(population_pkg, "CensusLocalizedIndividuals"):
@@ -72,6 +73,7 @@ if not hasattr(population_pkg, "CensusLocalizedIndividuals"):
             self.region = region
         def get(self):
             return pd.DataFrame()
+        _get = get
     setattr(population_pkg, "CensusLocalizedIndividuals", _DummyCensusLocalizedIndividuals)
 
 # --------------------------------------------------------------------------------------
@@ -236,11 +238,12 @@ def fake_transport_zones():
             self.study_area = types.SimpleNamespace(
                 get=lambda: geo_data_frame[["local_admin_unit_id", "country"]].copy(),
                 countries=["fr"],
-            )
+             _get=lambda: geo_data_frame[["local_admin_unit_id", "country"]].copy())
             self.countries = ["fr"]
             self.inputs = {}
         def get(self):
             return self._geo_data_frame.copy()
+        _get = get
 
     return TransportZonesAsset(geo_data_frame)
 
@@ -280,6 +283,7 @@ def patch_mobility_parsers(monkeypatch):
             })
             data_frame["local_admin_unit_id"] = data_frame["local_admin_unit_id"].astype(str)
             return data_frame
+        _get = get
 
     class CensusLocalizedIndividualsFake:
         def __init__(self, region=None):
@@ -294,6 +298,7 @@ def patch_mobility_parsers(monkeypatch):
                 "n_cars": [0, 1, 0],
                 "weight": [100.0, 200.0, 50.0],
             })
+        _get = get
 
     def regions_boundaries_fake():
         return pd.DataFrame({"INSEE_REG": ["11"], "geometry": [None]})

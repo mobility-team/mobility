@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import csv
 import zipfile
 from unittest.mock import Mock
@@ -36,18 +37,18 @@ def test_custom_gtfs_reuses_zip_and_snapshots_builder(tmp_path, monkeypatch):
     repeated = builder.build_asset()
     assert first.inputs_hash == repeated.inputs_hash
     assert not first.cache_path.exists()
-    path = first.get()
+    path = resolve_for_test(first)
     original_trips = _read_table(path, "trips.txt")
 
     generate = Mock(side_effect=AssertionError("An unchanged feed should reuse its ZIP"))
     monkeypatch.setattr(repeated, "create_and_get_asset", generate)
-    assert repeated.get() == path
+    assert resolve_for_test(repeated) == path
 
     builder.add_line([("A", "B", 60.0)], start_time=1200, end_time=1800, period=150)
     changed = builder.build_asset()
     assert changed.inputs_hash != first.inputs_hash
     assert len(first.inputs["feed"].lines) == 1
-    assert len(_read_table(changed.get(), "trips.txt")) > len(original_trips)
+    assert len(_read_table(resolve_for_test(changed), "trips.txt")) > len(original_trips)
 
 
 def test_custom_gtfs_is_router_dependency(tmp_path, monkeypatch):
@@ -75,11 +76,11 @@ def test_custom_gtfs_is_router_dependency(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mixed, "get_gtfs_files", lambda zones: [])
     monkeypatch.setattr(mixed, "prepare_gtfs_router", prepare_router)
-    mixed.get()
+    resolve_for_test(mixed)
 
     prepare = Mock(side_effect=AssertionError("An unchanged router should reuse its outputs"))
     monkeypatch.setattr(mixed, "create_and_get_asset", prepare)
-    mixed.get()
+    resolve_for_test(mixed)
 
 
 def test_002_gtfs_builder_writes_bidirectional_feed_with_deterministic_trip_ids(tmp_path):

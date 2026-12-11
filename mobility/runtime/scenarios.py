@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import warnings
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_serializer, model_validator
 
 from mobility.runtime.assets.asset import Asset
-from mobility.runtime.parameter_values import ParameterValue, SensitivityCase
+from mobility.runtime.parameter_values import (
+    DEFAULT_SCENARIO, ParameterValue, SensitivityCase, SensitivityValue, collect_sensitivity_values,
+)
 
 
 class Scenario(BaseModel):
@@ -144,3 +147,100 @@ def _format_path_part(value: Any) -> str:
     if isinstance(value, str):
         return repr(value)
     return str(value)
+
+
+def _collect_sensitivity_cases(inputs) -> list[SensitivityCase | None]:
+    """Return the unique, deterministic sensitivity cases available in a setup."""
+    sensitivity_values = collect_sensitivity_values(inputs)
+    by_name: dict[str, SensitivityValue] = {}
+    unnamed_sources = []
+    for value in sensitivity_values:
+        if value.name is None and not value.enabled:
+            continue
+        if value.name is None:
+            raise ValueError(
+                "An unnamed sensitivity value occurs in a parameter that does not "
+                "yet provide a stable automatic name. Give it an explicit name."
+            )
+        if value._unnamed_source is not None:
+            for source, previous_name in unnamed_sources:
+                if source is value._unnamed_source and previous_name != value.name:
+                    raise ValueError(
+                        f"The same unnamed sensitivity value occurs at {previous_name!r} "
+                        f"and {value.name!r}. Give it an explicit name to vary both together."
+                    )
+            unnamed_sources.append((value._unnamed_source, value.name))
+        existing = by_name.get(value.name)
+        if existing is None:
+            by_name[value.name] = value
+            continue
+        if (
+            existing.enabled != value.enabled
+            or existing.label != value.label
+            or existing.variation_type != value.variation_type
+            or existing.variation_values != value.variation_values
+            or existing.variation_labels != value.variation_labels
+        ):
+            raise ValueError(
+                "SensitivityValue names should be unique unless all "
+                f"settings match. Conflicting name: {value.name!r}."
+            )
+
+    cases: list[SensitivityCase | None] = [None]
+    for name in sorted(by_name):
+        cases.extend(by_name[name].cases())
+    return cases
+
+
+
+def prepare_scenarios(scenarios: list[Scenario] | None, inputs) -> tuple[list[Scenario], tuple[Scenario, ...]]:
+    """Validate declarations and expand enabled scenarios with stable IDs."""
+    if scenarios is None:
+        scenarios = [Scenario(name=DEFAULT_SCENARIO, title="Reference")]
+    if not isinstance(scenarios, list):
+        raise TypeError("scenarios should be a list of Scenario objects or None.")
+    if not all(isinstance(scenario, Scenario) for scenario in scenarios):
+        raise TypeError("scenarios should contain Scenario objects.")
+    if not scenarios:
+        raise ValueError("At least one scenario must be declared and enabled.")
+    names = [scenario.name for scenario in scenarios]
+    duplicates = sorted(name for name in set(names) if names.count(name) > 1)
+    if duplicates:
+        raise ValueError(f"scenarios should not contain duplicate names: {duplicates}.")
+    enabled = {scenario.name for scenario in scenarios if scenario.enabled}
+    if not enabled:
+        raise ValueError("At least one scenario must be enabled.")
+    missing_references = sorted({
+        scenario.reference for scenario in scenarios
+        if scenario.reference is not None and scenario.reference not in names
+    })
+    if missing_references:
+        raise ValueError(f"Scenario.reference should point to a declared scenario. Missing references: {missing_references}.")
+    disabled_references = sorted({
+        scenario.reference for scenario in scenarios
+        if scenario.enabled and scenario.reference is not None and scenario.reference not in enabled
+    })
+    if disabled_references:
+        raise ValueError(f"Enabled scenarios must reference enabled scenarios. Disabled references: {disabled_references}.")
+
+    changes = collect_parameter_value_changes(inputs)
+    used = {name for change in changes for name in change.scenario_names}
+    undeclared = sorted(used - set(names) - {DEFAULT_SCENARIO})
+    if undeclared:
+        raise ValueError(f"Scenario-varying ParameterValue objects use undeclared scenarios. Missing declarations: {undeclared}.")
+    unused = sorted(enabled - used - {DEFAULT_SCENARIO})
+    if unused:
+        warnings.warn(
+            "Some declared scenarios do not change any ParameterValue in this "
+            f"setup: {unused}.", stacklevel=2,
+        )
+    cases = _collect_sensitivity_cases(inputs)
+    definitions = {scenario.name: scenario for scenario in scenarios if scenario.enabled}
+    ordered_cases = sorted(cases, key=lambda case: (case is not None, "" if case is None else case.case_id))
+    expanded_scenarios = tuple(
+        definitions[name]._for_case(case, index)
+        for index, (case, name) in enumerate(
+            (case, name) for case in ordered_cases for name in sorted(definitions)
+        )
+    )
+    return scenarios, expanded_scenarios

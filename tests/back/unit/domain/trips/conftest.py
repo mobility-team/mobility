@@ -286,9 +286,10 @@ def fake_transport_zones():
     class TransportZonesAsset:
         def __init__(self, transport_zones_dataframe, study_area_dataframe):
             self._transport_zones_geodataframe = transport_zones_dataframe
-            self.study_area = types.SimpleNamespace(get=lambda: study_area_dataframe)
+            self.study_area = types.SimpleNamespace(get=lambda: study_area_dataframe, _get=lambda: study_area_dataframe)
         def get(self):
             return self._transport_zones_geodataframe
+        _get = get
 
     transport_zones_asset = TransportZonesAsset(
         transport_zones_geodataframe,
@@ -319,6 +320,7 @@ def fake_population_asset(fake_transport_zones):
             self.inputs = {"transport_zones": fake_transport_zones["asset"]}
         def get(self):
             return {"individuals": individuals_parquet_path}
+        _get = get
 
     return PopulationAsset()
 
@@ -644,6 +646,7 @@ def patch_mobility_survey(monkeypatch):
                 "p_immobility": immobility_probability_dataframe,
                 "p_car": car_probability_dataframe,
             }
+        _get = get
 
     class StubEMPMobilitySurvey:
         """Lightweight stub so default surveys = {'fr': EMPMobilitySurvey()} does not error."""

@@ -1,4 +1,4 @@
-﻿import json
+import json
 import logging
 import os
 import pathlib
@@ -30,9 +30,9 @@ class SwissStudyOpportunities(FileAsset):
     def filter_by_local_admin_unit_id(self, local_admin_unit_ids):
         """Keep rows in the selected local admin units."""
         if not local_admin_unit_ids:
-            schools = self.get()
+            schools = self._get()
             return schools
-        schools = SwissStudyOpportunities(local_admin_unit_ids).get()
+        schools = SwissStudyOpportunities(local_admin_unit_ids)._get()
         return schools[schools["local_admin_unit_id"].isin(local_admin_unit_ids)].copy()
 
     def get_cached_asset(self):
@@ -48,7 +48,7 @@ class SwissStudyOpportunities(FileAsset):
             if local_admin_unit_id.startswith("ch-")
         ]
         if not admin_unit_ids:
-            admin_units = LocalAdminUnits(countries=["ch"]).get()
+            admin_units = LocalAdminUnits(countries=["ch"])._get()
             admin_unit_ids = admin_units["local_admin_unit_id"].tolist()
 
         study_area = StudyArea(admin_unit_ids, radius=0)
@@ -59,9 +59,9 @@ class SwissStudyOpportunities(FileAsset):
             tags=["school", "kindergarten", "college", "university"],
             geofabrik_extract_date="260101",
             split_local_admin_units=False,
-        ).get()
+        )._get()
 
-        schools = self.get_swiss_osm_schools(pbf_path, study_area.get())
+        schools = self.get_swiss_osm_schools(pbf_path, study_area._get())
         totals = self.get_swiss_student_totals(year_oblig="2023/24", year_sup="2024/25")
 
         surface_by_group = (

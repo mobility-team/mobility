@@ -1,4 +1,5 @@
 """Keep modeled schedules distinct without losing complete shared plans."""
+from batch_test_support import resolve_for_test
 
 from dataclasses import replace
 import logging
@@ -76,8 +77,8 @@ def test_candidate_checkpoint_restores_candidate_history(tmp_path, storage):
         candidates = CompactCandidateSteps(steps, membership, tuple(rows.columns), unit_map)
     args = dict(run_key="test", is_weekday=True, iteration=1, base_folder=tmp_path)
     saved = CandidateCheckpointAsset(**args, candidate_plan_steps=candidates)
-    saved.get()
-    restored = CandidateCheckpointAsset(**args).get()
+    resolve_for_test(saved)
+    restored = resolve_for_test(CandidateCheckpointAsset(**args))
     actual = restored.lazy().collect() if isinstance(restored, CompactCandidateSteps) else restored
     assert_frame_equal(actual.sort(CandidatePlanStepsAsset.DEDUPE_COLUMNS),
                        rows.sort(CandidatePlanStepsAsset.DEDUPE_COLUMNS))
@@ -368,7 +369,7 @@ def test_compact_outer_candidates_survive_state_spill_and_restore(tmp_path, monk
     )
     asset = object.__new__(IterationStateAsset)
     asset.iteration = 1
-    asset.initial_state = SimpleNamespace(get=lambda: initial)
+    asset.initial_state = SimpleNamespace(get=lambda: initial, _get=lambda: initial)
     asset.transport_costs = SimpleNamespace(get_costs_by_od=lambda metrics: empty)
     asset.spill_execution_value(initial, tmp_path / "state")
     with pytest.raises(FileExistsError):
@@ -581,7 +582,7 @@ def test_attachment_preserves_two_timings_of_the_same_route_and_modes(duration_o
     source = SimpleNamespace(
         run_key=1,
         scenario="default",
-        previous_state=SimpleNamespace(get=lambda: state),
+        previous_state=SimpleNamespace(get=lambda: state, _get=lambda: state),
     )
     pool = object.__new__(SharedCandidatePool)
     pool.previous_time_sequence_steps = {}
@@ -667,7 +668,7 @@ def test_shared_attachment_uses_one_representative_per_scoring_context():
     )
     source = SimpleNamespace(
         run_key=1, scenario="default",
-        previous_state=SimpleNamespace(get=lambda: SimpleNamespace(schedule_steps=_schedule(), demand_groups=units)),
+        previous_state=SimpleNamespace(get=lambda: SimpleNamespace(schedule_steps=_schedule(), demand_groups=units), _get=lambda: SimpleNamespace(schedule_steps=_schedule(), demand_groups=units)),
     )
     pool = object.__new__(SharedCandidatePool)
     pool.previous_time_sequence_steps = {}
@@ -728,7 +729,7 @@ def test_shared_attachment_merges_histories_for_identical_modeled_plans():
                     pl.col("home_zone_id").cast(pl.Int32))
     source = SimpleNamespace(
         run_key=1, scenario="default",
-        previous_state=SimpleNamespace(get=lambda: SimpleNamespace(schedule_steps=_schedule(), demand_groups=units)),
+        previous_state=SimpleNamespace(get=lambda: SimpleNamespace(schedule_steps=_schedule(), demand_groups=units), _get=lambda: SimpleNamespace(schedule_steps=_schedule(), demand_groups=units)),
     )
     pool = object.__new__(SharedCandidatePool)
     pool.previous_time_sequence_steps = {}
@@ -981,7 +982,7 @@ def test_modeled_schedule_ids_survive_state_spill_and_restore(tmp_path):
     state = RunState(**{**vars(initial), "time_sequence_steps": catalog, "current_plan_steps": steps})
     asset = object.__new__(IterationStateAsset)
     asset.iteration = 1
-    asset.initial_state = SimpleNamespace(get=lambda: initial)
+    asset.initial_state = SimpleNamespace(get=lambda: initial, _get=lambda: initial)
     asset.transport_costs = SimpleNamespace(get_costs_by_od=lambda metrics: empty)
 
     asset.spill_execution_value(state, tmp_path / "state")
@@ -1022,12 +1023,12 @@ def test_pool_keeps_occupied_timing_when_previous_pool_has_only_survey_timing(mo
         destination_sequence_index=dest_index, mode_sequence_index=mode_index,
     )
     previous = InMemoryAsset({"test": "previous"})
-    monkeypatch.setattr(previous, "get", lambda: state)
+    monkeypatch.setattr(previous, "_get", lambda: state)
     destinations = InMemoryAsset({"test": "destinations"})
-    monkeypatch.setattr(destinations, "get", lambda: pl.DataFrame())
+    monkeypatch.setattr(destinations, "_get", lambda: pl.DataFrame())
     monkeypatch.setattr(destinations, "get_index", lambda: dest_index, raising=False)
     modes = InMemoryAsset({"test": "modes"})
-    monkeypatch.setattr(modes, "get", lambda: pl.DataFrame())
+    monkeypatch.setattr(modes, "_get", lambda: pl.DataFrame())
     monkeypatch.setattr(modes, "get_index", lambda: mode_index, raising=False)
     modes.generated_mode_sequences = 0
     modes.transport_costs = SimpleNamespace(get_utility_profiles=lambda demand, segments: (
@@ -1049,7 +1050,7 @@ def test_pool_keeps_occupied_timing_when_previous_pool_has_only_survey_timing(mo
         destination_sequence_index=None, mode_sequence_index=None,
     )
     other_previous = InMemoryAsset({"test": "other previous"})
-    monkeypatch.setattr(other_previous, "get", lambda: other_state)
+    monkeypatch.setattr(other_previous, "_get", lambda: other_state)
     other_source = replace(source, run_key=2, scenario="other", previous_state=other_previous)
     monkeypatch.setattr(CandidatePlanStepsAsset, "build_iteration_candidates", lambda **kwargs: original.head(0).lazy())
     merge = SharedCandidatePool._merge_candidate_content
@@ -1084,18 +1085,18 @@ def test_pool_keeps_occupied_timing_when_previous_pool_has_only_survey_timing(mo
     assert active_steps["last_active_iteration"].unique().to_list() == [2]
 
     # A no-transition step reuses history without touching sampling assets.
-    original_mode_get, original_destination_get = modes.get, destinations.get
+    original_mode_get, original_destination_get = modes._get, destinations._get
     def reject_sampling():
         raise AssertionError("A no-transition step must not generate alternatives")
-    monkeypatch.setattr(modes, "get", reject_sampling)
-    monkeypatch.setattr(destinations, "get", reject_sampling)
+    monkeypatch.setattr(modes, "_get", reject_sampling)
+    monkeypatch.setattr(destinations, "_get", reject_sampling)
     frozen_pool = SharedCandidatePool(
         sources=[source], iteration=2, generate_candidates=False,
         previous_candidates_by_run_key={1: original},
         previous_time_sequence_steps={1: catalog},
     ).build()
-    monkeypatch.setattr(modes, "get", original_mode_get)
-    monkeypatch.setattr(destinations, "get", original_destination_get)
+    monkeypatch.setattr(modes, "_get", original_mode_get)
+    monkeypatch.setattr(destinations, "_get", original_destination_get)
     assert frozen_pool.generated_mode_sequences_by_run_key[1] == 0
     frozen_keys = frozen_pool.candidate_plan_steps_by_run_key[1].select(PLAN_KEY_COLS).unique()
     assert state.current_plans.join(frozen_keys, on=PLAN_KEY_COLS, how="anti").height == 0
@@ -1258,7 +1259,7 @@ def test_pool_shares_scenarios_but_keeps_replication_choice_sets_separate(monkey
         destination_sequence_index=None, mode_sequence_index=None,
     )
     previous = InMemoryAsset({"test": "choice set state"})
-    monkeypatch.setattr(previous, "get", lambda: state)
+    monkeypatch.setattr(previous, "_get", lambda: state)
     mode_index = pl.DataFrame({
         "mode_sequence_key_1": [31], "mode_sequence_key_2": [32], "mode_seq_id": [1],
     }, schema_overrides={"mode_sequence_key_1": pl.UInt64, "mode_sequence_key_2": pl.UInt64, "mode_seq_id": pl.UInt32})
@@ -1271,10 +1272,10 @@ def test_pool_shares_scenarios_but_keeps_replication_choice_sets_separate(monkey
             "destination_sequence_key_1": [destination], "destination_sequence_key_2": [0],
             "dest_seq_id": [destination],
         }, schema_overrides={"destination_sequence_key_1": pl.UInt64, "destination_sequence_key_2": pl.UInt64, "dest_seq_id": pl.UInt32})
-        monkeypatch.setattr(destinations, "get", lambda: pl.DataFrame())
+        monkeypatch.setattr(destinations, "_get", lambda: pl.DataFrame())
         monkeypatch.setattr(destinations, "get_index", lambda index=index: index, raising=False)
         modes = InMemoryAsset({"test": "modes", "run": run_key})
-        monkeypatch.setattr(modes, "get", lambda: pl.DataFrame())
+        monkeypatch.setattr(modes, "_get", lambda: pl.DataFrame())
         monkeypatch.setattr(modes, "get_index", lambda: mode_index, raising=False)
         modes.generated_mode_sequences = 1
         modes.transport_costs = SimpleNamespace(get_utility_profiles=lambda demand, segments: (
@@ -1548,7 +1549,7 @@ def test_pool_shares_scenarios_but_keeps_replication_choice_sets_separate(monkey
     occupied_state.destination_sequence_index = refreshed.destination_sequence_indices[2]
     occupied_state.mode_sequence_index = refreshed.mode_sequence_indices[2]
     occupied_asset = InMemoryAsset({"test": "occupied choice set state"})
-    monkeypatch.setattr(occupied_asset, "get", lambda: occupied_state)
+    monkeypatch.setattr(occupied_asset, "_get", lambda: occupied_state)
     occupied_sources = [replace(source, previous_state=occupied_asset) if source.run_key == 2 else source
                         for source in sources]
     occupied = SharedCandidatePool(

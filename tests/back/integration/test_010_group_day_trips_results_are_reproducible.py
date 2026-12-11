@@ -1,5 +1,6 @@
+from batch_test_support import batch_for_model
 
-from mobility.group_day_trips import outputs
+from batch_test_support import output_templates as outputs
 import pytest
 import polars as pl
 from polars.testing import assert_frame_equal
@@ -32,10 +33,10 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
         transport_zones,
         sample_size=test_data["population_sample_size"],
     )
-    
+
     # Reuse the results from test 009
     pop_trips = PopulationGroupDayTrips(
-        outputs={"trips": outputs.trip_count(by_variable="mode"), "steps": outputs.plan_steps()},
+
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -56,19 +57,20 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
             ),
         )
     )
+    pop_trips_batch = batch_for_model(pop_trips, {"trips": outputs.trip_count(by_variable="mode"), "steps": outputs.plan_steps()})
 
-    first = pop_trips.get()
+    first = pop_trips_batch.compute()
     try:
         steps_run_1 = first["steps"].collect()
     finally:
         first["steps"].close()
     metrics_run_1 = first["trips"]
-    
+
     # Remove the results then re run the model with the same inputs
     pop_trips.remove()
-    
+
     pop_trips = PopulationGroupDayTrips(
-        outputs={"trips": outputs.trip_count(by_variable="mode"), "steps": outputs.plan_steps()},
+
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -89,14 +91,15 @@ def test_010_group_day_trips_results_are_reproducible(test_data):
             ),
         )
     )
+    pop_trips_batch = batch_for_model(pop_trips, {"trips": outputs.trip_count(by_variable="mode"), "steps": outputs.plan_steps()})
 
-    second = pop_trips.get()
+    second = pop_trips_batch.compute()
     try:
         steps_run_2 = second["steps"].collect()
     finally:
         second["steps"].close()
     metrics_run_2 = second["trips"]
-    
+
     # Raw tables are transient, so both calls execute the simulation.
     def represented_travel(steps):
         return (

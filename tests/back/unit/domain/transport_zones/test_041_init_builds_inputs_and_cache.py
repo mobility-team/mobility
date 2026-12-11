@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import types
 import pathlib
 
@@ -44,11 +45,12 @@ def dependency_fakes(monkeypatch, tmp_path):
                     "country": ["fr"],
                 }
             )
+        _get = get
 
         @property
         def countries(self):
             if self._countries is None:
-                study_area = self.get()
+                study_area = resolve_for_test(self)
                 if "country" not in study_area.columns:
                     raise ValueError("Study area should contain a `country` column.")
                 self._countries = sorted(
@@ -90,6 +92,7 @@ def dependency_fakes(monkeypatch, tmp_path):
 
         def get(self):
             return self.get_return_path
+        _get = get
 
     def _OSMData_spy(study_area, object_type, key, **kwargs):
         instance = _FakeOSMData(study_area, object_type, key, **kwargs)

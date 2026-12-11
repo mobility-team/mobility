@@ -13,6 +13,8 @@ from shapely import wkb
 from shapely.ops import unary_union
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.runtime.assets.input_hashing import hash_inputs, normalize_for_hash
 from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
 from mobility.transport.modes.public_transport.gtfs.gtfs_area_filter import (
@@ -25,6 +27,8 @@ from mobility.countries import normalize_country_codes
 
 class GTFSSources(FileAsset):
     """Project SQLite file that freezes the GTFS sources used by a run."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     schema_version = "4"
     def __init__(
@@ -141,7 +145,7 @@ class GTFSSources(FileAsset):
     ) -> None:
         """Build the temporary SQLite sources file before it replaces the cache."""
         if self.transport_zones is not None:
-            self.area_geometry = unary_union(self.transport_zones.get().to_crs(4326).geometry)
+            self.area_geometry = unary_union(self.transport_zones._get().to_crs(4326).geometry)
         with closing(sqlite3.connect(temp_path)) as connection:
             self.create_schema(connection)
             self.insert_country_sources(connection, reference_date, sources_created_at_utc)
@@ -230,8 +234,8 @@ class GTFSSources(FileAsset):
         transport_zones = self.transport_zones
         if transport_zones is None:
             return None
-        if hasattr(transport_zones, "get"):
-            transport_zones = transport_zones.get()
+        if isinstance(transport_zones, Asset):
+            transport_zones = transport_zones._get()
         return FrenchGTFSAreaFilter.from_transport_zones(transport_zones)
 
     def get_gtfs_resources_for_area(self, transport_zones: gpd.GeoDataFrame) -> pd.DataFrame:
@@ -616,6 +620,8 @@ class GTFSSources(FileAsset):
 
 class GTFSSourceSelection(FileAsset):
     """Reuse the same frozen feed selection across scenario and iteration variants."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(self, sources: GTFSSources, transport_zones, sources_sha256: str):
         super().__init__(
@@ -628,7 +634,7 @@ class GTFSSourceSelection(FileAsset):
         return pd.read_parquet(self.cache_path)
 
     def create_and_get_asset(self):
-        selected = self.sources.get_gtfs_resources_for_area(self.transport_zones.get())
+        selected = self.sources.get_gtfs_resources_for_area(self.transport_zones._get())
         temporary = self.cache_path.with_suffix(".parquet.part")
         selected.to_parquet(temporary, index=False)
         temporary.replace(self.cache_path)

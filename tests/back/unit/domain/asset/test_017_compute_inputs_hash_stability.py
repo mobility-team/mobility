@@ -3,7 +3,7 @@ from mobility.runtime.assets.asset import Asset
 
 def test_compute_inputs_hash_stable_for_equivalent_inputs():
     class DummyAsset(Asset):
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
     @dataclass

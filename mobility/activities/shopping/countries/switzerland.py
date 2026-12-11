@@ -90,9 +90,9 @@ class SwissShoppingOpportunities:
         shops_turnover = shops_turnover.to_crs(epsg=3035)
 
         if local_admin_unit_ids:
-            local_admin_units = LocalAdminUnits(local_admin_unit_ids=local_admin_unit_ids).get()
+            local_admin_units = LocalAdminUnits(local_admin_unit_ids=local_admin_unit_ids)._get()
         else:
-            local_admin_units = LocalAdminUnits(countries=["ch"]).get()
+            local_admin_units = LocalAdminUnits(countries=["ch"])._get()
         shops_turnover = gpd.sjoin(shops_turnover, local_admin_units, how="left", predicate="within")
         shops_turnover = shops_turnover.dropna(subset=["local_admin_unit_id"])
         shops_turnover = shops_turnover.to_crs(epsg=4326)

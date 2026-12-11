@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from mobility.runtime.scenarios import Scenario
+from mobility.runtime.scenarios import Scenario, prepare_scenarios
 
 import logging
 
@@ -22,7 +22,7 @@ class TransportCosts(InMemoryAsset):
 
     # The planner keeps this table in memory or spills it to run-local disk only
     # when another scenario or output still needs it.
-    is_execution_scoped_cost_asset = True
+    tracks_routing_cost_lifetime = True
 
     def __init__(
         self,
@@ -79,6 +79,31 @@ class TransportCosts(InMemoryAsset):
             road_flow_asset=self.inputs["road_flow_asset"],
         )
 
+    def scenario_costs(self, scenarios: list[Scenario] | None, *, iteration: int) -> pl.DataFrame:
+        """Compute free-flow OD costs for each scenario and sensitivity case.
+
+        The iteration selects time-varying input values. This calculation does
+        not create a population simulation or estimate traffic congestion.
+        """
+        if iteration < 1:
+            raise ValueError("iteration should be at least 1.")
+        if self.inputs["congestion"] or self.inputs["road_flow_asset"] is not None:
+            raise ValueError("Scenario cost comparison requires free-flow transport costs.")
+        _, variants = prepare_scenarios(scenarios, {"modes": self.modes})
+        # Imported here to avoid a cycle: output declarations use TransportCosts.
+        from mobility.batch import batch
+        from mobility.outputs import asset
+
+        requested = {str(index): asset(self.for_iteration(iteration, scenario=variant))
+                     for index, variant in enumerate(variants)}
+        values = batch(**requested).compute()
+        return pl.concat([
+            values[str(index)].with_columns(
+                pl.lit(variant.name).alias("scenario"),
+                pl.lit(variant.sensitivity_case_id).alias("sensitivity_case"),
+            ) for index, variant in enumerate(variants)
+        ], how="diagonal")
+
     def asset_for_congestion(self, congestion: bool) -> "TransportCosts":
         """Return the transport-cost variant for a congestion flag.
 
@@ -129,7 +154,7 @@ class TransportCosts(InMemoryAsset):
                 use_defaults=True,
             )
             gc = pl.DataFrame(
-                generalized_cost.get(
+                generalized_cost._get(
                     ["cost", "distance", "time"],
                     congestion=self.inputs["congestion"],
                     detail_distances=True,
@@ -265,7 +290,7 @@ class TransportCosts(InMemoryAsset):
                 costs = costs_by_generalized_cost.get(generalized_cost.inputs_hash)
                 if costs is None:
                     costs = pl.DataFrame(
-                        generalized_cost.get(
+                        generalized_cost._get(
                             list(metrics),
                             congestion=self.inputs["congestion"],
                             detail_distances=False,
@@ -353,7 +378,7 @@ class TransportCosts(InMemoryAsset):
             An OD-by-mode table with the requested metrics.
         """
         metrics = list(metrics)
-        costs = InMemoryAsset.get(self)
+        costs = InMemoryAsset._get(self)
 
         dist_cols = [col for col in costs.columns if col.endswith("_distance")]
         selected_metrics = [metric for metric in metrics if metric != "ghg_emissions"]
@@ -407,7 +432,7 @@ class TransportCosts(InMemoryAsset):
         Returns:
             An OD-by-mode probability table.
         """
-        costs = InMemoryAsset.get(self)
+        costs = InMemoryAsset._get(self)
 
         prob = (
             costs

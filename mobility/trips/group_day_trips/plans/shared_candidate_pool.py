@@ -155,10 +155,10 @@ class SharedCandidatePool:
         for source in self.sources:
             source_candidate_frames: list[pl.DataFrame] = []
             source_history_frames: list[pl.DataFrame] = []
-            previous_state = source.previous_state.get()
+            previous_state = source.previous_state._get()
             if self.generate_candidates:
-                source.destination_sequences.get()
-                source.mode_sequences.get()
+                source.destination_sequences._get()
+                source.mode_sequences._get()
             scenario = source.scenario
             run_key = source.run_key
 
@@ -612,7 +612,7 @@ class SharedCandidatePool:
             if not remaining_sources[replication]:
                 refreshed_by_replication.pop(replication, None)
             self.time_sequence_steps_by_run_key[run_key] = self.previous_time_sequence_steps.get(
-                run_key, source.previous_state.get().schedule_steps
+                run_key, source.previous_state._get().schedule_steps
             )
             previous_destination_index, previous_mode_index = previous_index_by_run_key[run_key]
             attachment_key = attachment_keys[run_key]
@@ -639,7 +639,7 @@ class SharedCandidatePool:
             if replication_candidates.height == 0:
                 empty = empty_candidates_by_run_key.get(run_key)
                 if empty is None:
-                    state = source.previous_state.get()
+                    state = source.previous_state._get()
                     # A run can start with stay-home only and no saved pool.
                     schema = {
                         **state.schedule_steps.schema,
@@ -953,7 +953,7 @@ class SharedCandidatePool:
         profile_assignments: pl.DataFrame | None = None,
     ) -> pl.DataFrame | pl.LazyFrame:
         """Attach every shared plan to each compatible demand unit in a scenario."""
-        previous_state = source.previous_state.get()
+        previous_state = source.previous_state._get()
         run_key = source.run_key
         schedule_steps = self.previous_time_sequence_steps.get(run_key, previous_state.schedule_steps)
 

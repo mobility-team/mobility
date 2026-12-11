@@ -42,7 +42,7 @@ class ResultRun:
         return self.scenario_context.sensitivity_case_id
 
 
-class _GroupDayTripsScope:
+class GroupDayTripsResultPlanner:
     """Internal planning scope for a fixed set of simulation members."""
 
     def __init__(
@@ -59,6 +59,7 @@ class _GroupDayTripsScope:
         if replication is not None and replications is not None:
             raise ValueError("Use either `replication` or `replications`, not both.")
 
+        self._coordinator = None
         self._run = run
         self.day_type = str(day_type)
         self.expanded_scenarios = tuple(expanded_scenarios)
@@ -87,30 +88,27 @@ class _GroupDayTripsScope:
         planned = {name: request.metric if isinstance(request, RenderedRequest) else request
                    for name, request in requests.items()}
 
-        # A result batch owns its transient execution; it must not release
-        # unrelated values held by a surrounding asset-resolution context.
+        # Keep the resolver active while rendering: plots can read assets too.
         with asset_resolution_context() as resolver:
+            values_by_request = {}
             try:
                 values_by_request = SimulationRunner(
-                    requests=list(planned.values()),
-                    resolver=resolver,
+                    requests=list(planned.values()), resolver=resolver,
                 ).execute()
+                rendered = {
+                    name: (request.render(values_by_request[asset_graph_key(planned[name])])
+                           if isinstance(request, RenderedRequest)
+                           else values_by_request[asset_graph_key(planned[name])])
+                    for name, request in requests.items()
+                }
+                return publish_artifacts(rendered) if publish else rendered
+            except Exception:
+                for value in values_by_request.values():
+                    if isinstance(value, ResultTable):
+                        value.close()
+                raise
             finally:
                 resolver.release_transient_values()
-
-        try:
-            rendered = {
-                name: (request.render(values_by_request[asset_graph_key(planned[name])])
-                       if isinstance(request, RenderedRequest)
-                       else values_by_request[asset_graph_key(planned[name])])
-                for name, request in requests.items()
-            }
-            return publish_artifacts(rendered) if publish else rendered
-        except Exception:
-            for value in values_by_request.values():
-                if isinstance(value, ResultTable):
-                    value.close()
-            raise
 
     def _validate_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> None:
         """Check that all named requests belong to this result scope."""
@@ -130,7 +128,8 @@ class _GroupDayTripsScope:
         """Describe requested work and check existing files without running it."""
         return self._explain_requests(requests)
 
-    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> dict[str, Any]:
+    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest],
+                          *, pooled_plans=(), validate_external=True) -> dict[str, Any]:
         """Describe the named requests in this scope."""
         self._validate_requests(requests)
         rendered_types = {name: request.result_type for name, request in requests.items()
@@ -152,7 +151,8 @@ class _GroupDayTripsScope:
                 if id(context.run) not in seen_contexts:
                     contexts.append((context, owner))
                     seen_contexts.add(id(context.run))
-        SimulationRunner.validate_external_inputs(context.run for context, _ in contexts)
+        if validate_external:
+            SimulationRunner.validate_external_inputs(context.run for context, _ in contexts)
         lanes = {}
         lane_coordinators = {}
         for context, owner in contexts:
@@ -238,10 +238,23 @@ class _GroupDayTripsScope:
                 [request for inputs in lane_outputs.values() for request in inputs]
             )
             lane_needs_simulation = bool(lane_requests)
-            final_costs, inner_flows = (
-                SimulationRunner._final_requirements(lane_requests, lane["configured_steps"])
-                if lane_needs_simulation else (False, False)
-            )
+            pool_plan = None
+            if lane_needs_simulation and hasattr(coordinator, "_advance_pooled_run_step"):
+                keys = {asset_graph_key(request) for request in lane_requests}
+                pool_plan = next((plan for plan in pooled_plans
+                                  if plan.coordinator is coordinator
+                                  and {asset_graph_key(request) for request in plan.requests} == keys), None)
+                if pool_plan is None:
+                    pool_plan = SimulationRunner(requests=lane_requests, resolver=None).plan_pooled_run(
+                        coordinator, lane_requests,
+                    )
+                final_costs = pool_plan.requirements.final_outputs
+                inner_flows = pool_plan.requirements.mnl_flows
+            else:
+                final_costs, inner_flows = (
+                    SimulationRunner._final_requirements(lane_requests, lane["configured_steps"])
+                    if lane_needs_simulation else (False, False)
+                )
             lane["final_costs"] = "planned" if final_costs else "not needed"
             lane["inner_flow_diagnostics"] = "planned" if inner_flows else "not needed"
             lane["computations"] = (
@@ -267,6 +280,11 @@ class _GroupDayTripsScope:
             stop_step = (max(requested_steps) if requested_steps and not final_costs and not inner_flows
                          and not full_events else lane["configured_steps"])
             lane["simulation_steps"] = stop_step if lane_needs_simulation else 0
+            if pool_plan is not None:
+                lane["simulation_steps"] = pool_plan.stop_step
+                lane["resume_step"] = pool_plan.resume_step
+                lane["required_steps"] = sorted(pool_plan.consumers_by_step)
+                stop_step = pool_plan.stop_step
             lane["record_step_metrics"] = bool(
                 getattr(output_parameters, "record_step_metrics", False)
                 or any(isinstance(request, ScopedRunTable) and request.table_name == "iteration_metrics"
@@ -301,6 +319,8 @@ class _GroupDayTripsScope:
     @property
     def run_contexts(self) -> list[ResultRun]:
         """Return the concrete runs included in this result set."""
+        if self._coordinator is not None:
+            return self._coordinator.run_contexts
         if self._run_contexts is None:
             self._run_contexts = [
                 ResultRun(
@@ -433,3 +453,10 @@ class _GroupDayTripsScope:
         """Return a validated iteration selector."""
         last_iteration = 0 if isinstance(iterations, str) else self.last_iteration
         return validate_iterations(iterations, last_iteration)
+
+    def _validate_model_scope(self):
+        if self._coordinator is not None:
+            self._coordinator.validate()
+
+    def _validated_model_scope(self):
+        return self._coordinator.validated()

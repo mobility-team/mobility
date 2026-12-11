@@ -49,8 +49,8 @@ class TripCountByDemandGroup(InMemoryAsset):
 
     def iteration_by_replication(self, plan_steps_asset: Asset, demand_groups_asset: Asset) -> pl.DataFrame:
         """Keep each seed's demand-group totals for the final reduction."""
-        plan_steps = plan_steps_asset.get()
-        demand_groups = demand_groups_asset.get()
+        plan_steps = plan_steps_asset._get()
+        demand_groups = demand_groups_asset._get()
         dimensions = _demand_group_dimensions(demand_groups)
         plan_steps = add_demand_group_columns(plan_steps, demand_groups, dimensions)
         group_columns = SCOPE_COLUMNS + dimensions
@@ -131,7 +131,7 @@ class Immobility(InMemoryAsset):
     def create_and_get_asset(self) -> pl.DataFrame:
         """Build the immobility table for the requested result scope."""
         survey_immobility = (
-            self.survey_immobility.get()
+            self.survey_immobility._get()
             if isinstance(self.survey_immobility, Asset)
             else self.survey_immobility
         )
@@ -165,8 +165,8 @@ class Immobility(InMemoryAsset):
         self, plan_steps_asset: Asset, demand_groups_asset: Asset,
     ) -> pl.DataFrame:
         """Keep each seed's immobile and total population until all seeds finish."""
-        plan_steps = plan_steps_asset.get()
-        demand_groups = demand_groups_asset.get()
+        plan_steps = plan_steps_asset._get()
+        demand_groups = demand_groups_asset._get()
         zones = _transport_zones_with_country(self.transport_zones)
         demand_keys = _demand_group_dimensions(demand_groups)
         plan_steps = add_demand_group_columns(plan_steps, demand_groups, demand_keys)
@@ -261,7 +261,7 @@ class SurveyImmobilityReference(InMemoryAsset):
         """Return survey immobility probabilities by country and CSP."""
         column_name = "immobility_weekday" if self.is_weekday else "immobility_weekend"
         survey_tables = [
-            pl.DataFrame(survey.get()["p_immobility"].reset_index()).with_columns(
+            pl.DataFrame(survey._get()["p_immobility"].reset_index()).with_columns(
                 country=pl.lit(survey.inputs["parameters"].country, dtype=pl.String)
             )
             for survey in self.surveys
@@ -288,10 +288,10 @@ def _demand_group_dimensions(demand_groups: pl.LazyFrame) -> list[str]:
 
 def _transport_zones_with_country(transport_zones: Asset) -> pl.DataFrame:
     """Return inner transport zones with their country."""
-    zones = transport_zones.get()
+    zones = transport_zones._get()
     if "geometry" in zones.columns:
         zones = zones.drop(columns="geometry")
-    study_area = transport_zones.study_area.get()
+    study_area = transport_zones.study_area._get()
     if "geometry" in study_area.columns:
         study_area = study_area.drop(columns="geometry")
     return (

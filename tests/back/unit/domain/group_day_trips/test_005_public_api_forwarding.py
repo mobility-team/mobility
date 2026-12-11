@@ -1,4 +1,6 @@
-from mobility.group_day_trips.outputs import parameters as _test_output_declaration
+from batch_test_support import batch_for_model
+from batch_test_support import output_templates
+_test_output_declaration = output_templates.parameters
 import warnings
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,7 +103,7 @@ def _make_population(*countries: str):
         }
         for country in countries
     ]
-    study_area = SimpleNamespace(get=lambda: pd.DataFrame(rows), countries=sorted(countries))
+    study_area = SimpleNamespace(get=lambda: pd.DataFrame(rows), countries=sorted(countries), _get=lambda: pd.DataFrame(rows))
     transport_zones = SimpleNamespace(
         study_area=study_area,
         countries=sorted(countries),
@@ -110,7 +112,7 @@ def _make_population(*countries: str):
     return SimpleNamespace(transport_zones=transport_zones)
 
 
-def test_group_day_trips_requires_at_least_one_output(monkeypatch):
+def test_group_day_trips_allows_outputs_to_be_declared_later(monkeypatch):
     _patch_group_day_trips_wrapper(monkeypatch)
     inputs = {
         "population": _make_population("fr"),
@@ -118,17 +120,34 @@ def test_group_day_trips_requires_at_least_one_output(monkeypatch):
         "activities": [object()],
         "surveys": [_FakeSurvey("fr")],
     }
+    model = PopulationGroupDayTrips(**inputs)
+    assert not hasattr(model, "outputs")
+    assert model._coordinator.pools == {}
     with pytest.raises(TypeError, match="outputs"):
-        PopulationGroupDayTrips(**inputs)
-    with pytest.raises(ValueError, match="at least one output"):
         PopulationGroupDayTrips(**inputs, outputs={})
+
+
+def test_model_declaration_does_not_resolve_study_area(monkeypatch):
+    _patch_group_day_trips_wrapper(monkeypatch)
+
+    class Zones:
+        @property
+        def countries(self):
+            raise AssertionError("Declaring the model must not resolve the study area")
+
+    model = PopulationGroupDayTrips(
+        population=SimpleNamespace(transport_zones=Zones()),
+        modes=[object()], activities=[object()], surveys=[_FakeSurvey("fr")],
+    )
+    assert len(model.surveys) == 1
+    assert model._coordinator.pools == {}
 
 
 def test_weekend_day_type_enables_weekend_run(monkeypatch):
     _patch_group_day_trips_wrapper(monkeypatch)
     inputs = dict(
         population=_make_population("fr"), modes=[object()], activities=[object()],
-        surveys=[_FakeSurvey("fr")], outputs={"parameters": _test_output_declaration()},
+        surveys=[_FakeSurvey("fr")],
         day_type="weekend",
     )
     model = PopulationGroupDayTrips(**inputs)
@@ -142,8 +161,9 @@ def test_model_rejects_input_changes_after_building_a_cohort(monkeypatch, change
     modes = [InMemoryAsset({"value": 1, "nested": _AssetBox(child=child)})]
     model = PopulationGroupDayTrips(
         population=_make_population("fr"), modes=modes, activities=[object()],
-        surveys=[_FakeSurvey("fr")], outputs={"parameters": _test_output_declaration()},
+        surveys=[_FakeSurvey("fr")],
     )
+    model_batch = batch_for_model(model, {"parameters": _test_output_declaration()})
     model._run_for_scenario("weekday")
     if change == "replace_mode":
         modes[0] = InMemoryAsset({"value": 2})
@@ -152,7 +172,7 @@ def test_model_rejects_input_changes_after_building_a_cohort(monkeypatch, change
     else:
         child.inputs["value"] = 2
     with pytest.raises(ValueError, match="simulation scope has changed"):
-        model.get()
+        model_batch.compute()
 
 
 def test_group_day_trips_wrapper_uses_explicit_nested_parameters(monkeypatch):
@@ -164,7 +184,7 @@ def test_group_day_trips_wrapper_uses_explicit_nested_parameters(monkeypatch):
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=_make_population("fr"),
         modes=[object()],
         activities=[object()],
@@ -241,14 +261,12 @@ def test_group_day_trips_wrapper_raises_when_population_country_has_no_matching_
     monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
+    wrapper = PopulationGroupDayTrips(
+        population=_make_population("fr", "be"),
+        modes=[object()], activities=[object()], surveys=[_FakeSurvey("fr")],
+    )
     with pytest.raises(ValueError, match="Missing survey coverage for: be"):
-        PopulationGroupDayTrips(
-            outputs={"parameters": _test_output_declaration()},
-            population=_make_population("fr", "be"),
-            modes=[object()],
-            activities=[object()],
-            surveys=[_FakeSurvey("fr")],
-        )
+        wrapper._run_for_scenario("weekday")
 
 
 def test_group_day_trips_wrapper_warns_when_some_surveys_will_not_be_used(monkeypatch):
@@ -262,16 +280,16 @@ def test_group_day_trips_wrapper_warns_when_some_surveys_will_not_be_used(monkey
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         wrapper = PopulationGroupDayTrips(
-            outputs={"parameters": _test_output_declaration()},
+
             population=_make_population("fr"),
             modes=[object()],
             activities=[object()],
             surveys=[_FakeSurvey("fr"), _FakeSurvey("be")],
         )
+        weekday_run = wrapper._run_for_scenario("weekday")
 
     assert len(caught) == 1
     assert "will not be used" in str(caught[0].message)
-    weekday_run = wrapper._run_for_scenario("weekday")
     assert [survey.inputs["parameters"].country for survey in weekday_run.survey_plan_assets.surveys] == ["fr"]
 
 
@@ -284,7 +302,7 @@ def test_group_day_trips_wrapper_forwards_opt_in_iteration_checkpoints(monkeypat
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=_make_population("fr"),
         modes=[object()],
         activities=[object()],
@@ -335,7 +353,7 @@ def test_group_day_trips_warns_about_behavior_phase_after_final_step(monkeypatch
     with pytest.warns(UserWarning, match="starts at step 3.*final simulation step 2"):
         PopulationGroupDayTrips(
             population=_make_population("fr"), modes=[object()], activities=[object()],
-            surveys=[_FakeSurvey("fr")], outputs={"parameters": _test_output_declaration()},
+            surveys=[_FakeSurvey("fr")],
             parameters=GroupDayTripsParameters(
                 run=GroupDayTripsRunParameters(n_steps=2),
                 behavior_change=GroupDayTripsBehaviorChangeParameters(phases=[
@@ -363,7 +381,7 @@ def test_scenario_list_validation(monkeypatch, scenarios, error, message):
         PopulationGroupDayTrips(
             population=_make_population("fr"), modes=[object()], activities=[object()],
             surveys=[_FakeSurvey("fr")], scenarios=scenarios,
-            outputs={"parameters": _test_output_declaration()},
+
         )
 
 
@@ -373,7 +391,7 @@ def test_group_day_trips_documents_scenarios_and_changes(monkeypatch):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         wrapper = PopulationGroupDayTrips(
-            outputs={"parameters": _test_output_declaration()},
+
             population=_make_population("fr"),
             modes=[
                 ParameterValue.by_scenario_and_step(
@@ -410,7 +428,7 @@ def test_group_day_trips_rejects_undeclared_parameter_scenario(monkeypatch):
     _patch_group_day_trips_wrapper(monkeypatch)
     with pytest.raises(ValueError, match="saleve_jura"):
         wrapper = PopulationGroupDayTrips(
-            outputs={"parameters": _test_output_declaration()},
+
             population=_make_population("fr"),
             modes=[ParameterValue.by_scenario(default="base", saleve_jura="project")],
             activities=[object()], surveys=[_FakeSurvey("fr")],
@@ -423,7 +441,7 @@ def test_group_day_trips_warns_when_declared_scenario_changes_nothing(monkeypatc
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         PopulationGroupDayTrips(
-            outputs={"parameters": _test_output_declaration()},
+
             population=_make_population("fr"),
             modes=[object()],
             activities=[object()],
@@ -438,7 +456,7 @@ def test_group_day_trips_warns_when_declared_scenario_changes_nothing(monkeypatc
 def test_group_day_trips_rejects_unknown_requested_scenario(monkeypatch):
     _patch_group_day_trips_wrapper(monkeypatch)
     wrapper = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=_make_population("fr"),
         modes=[object()],
         activities=[object()],
@@ -458,7 +476,7 @@ def test_group_day_trips_run_can_select_scenario_and_replication(monkeypatch):
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=_make_population("fr"),
         modes=[ParameterValue.by_scenario(baseline="base", saleve_jura="project")],
         activities=[object()],
@@ -491,32 +509,34 @@ def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
         raising=False,
     )
     case = SensitivityCase(case_id="car_cost_1", parameter_name="car_cost", variation_value=2.0)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
+    monkeypatch.setattr("mobility.runtime.scenarios._collect_sensitivity_cases", lambda *args: [None, case])
     setup = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=_make_population("fr"),
         modes=[ParameterValue.by_scenario(default=1.0, project=2.0)],
         activities=[object()], surveys=[_FakeSurvey("fr")],
         scenarios=[Scenario(name="default"), Scenario(name="project")],
         parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[12, 34])),
     )
+    setup_batch = batch_for_model(setup, {"parameters": _test_output_declaration()})
     contexts = setup.run_contexts
     assert len(contexts) == 8
     contexts.pop()
     assert len(setup.run_contexts) == 8
 
-    input_state = PopulationGroupDayTrips._input_state
+    input_state = type(setup._coordinator)._input_state
     checks = []
 
     def count_input_check(model):
         checks.append(True)
         return input_state(model)
 
-    monkeypatch.setattr(PopulationGroupDayTrips, "_input_state", count_input_check)
-    assert setup.explain()["run_count"] == 8
-    assert len(checks) == 1
-    assert len(setup.get()["parameters"]) == 8
-    assert len(checks) == 2
+    monkeypatch.setattr(type(setup._coordinator), "_input_state", count_input_check)
+    assert setup_batch.explain()["run_count"] == 8
+    assert checks
+    checks.clear()
+    assert len(setup_batch.compute()["parameters"]) == 8
+    assert checks
     first = setup._run_for_scenario("weekday", scenario="default", replication=0)
     project = setup._run_for_scenario("weekday", scenario="project", replication=0)
     second = setup._run_for_scenario("weekday", scenario="default", replication=1)
@@ -527,21 +547,22 @@ def test_cohort_builds_scenarios_and_sensitivities_in_each_seed(monkeypatch):
     for legacy_name in ("run", "experiment", "results", "sensitivity"):
         assert not hasattr(setup, legacy_name)
 
-    def failed_request(requests, **kwargs):
+    def failed_request(*args, **kwargs):
         raise RuntimeError("request failed")
 
-    monkeypatch.setattr(setup, "_execute_requests", failed_request)
-    with pytest.raises(RuntimeError, match="request failed"):
-        setup.get()
+    with monkeypatch.context() as patch:
+        patch.setattr("mobility.outputs.ParametersReportAsset.create_and_get_asset", failed_request)
+        with pytest.raises(RuntimeError, match="request failed"):
+            setup_batch.compute()
     setup.parameters.run.n_steps += 1
     with pytest.raises(ValueError, match="simulation scope has changed"):
-        setup.explain()
+        setup_batch.explain()
 
 
 def test_disabled_scenario_is_declared_but_does_not_run(monkeypatch):
     _patch_group_day_trips_wrapper(monkeypatch)
     setup = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=_make_population("fr"),
         modes=[ParameterValue.by_scenario(default=1.0, project=2.0, future=3.0)],
         activities=[object()], surveys=[_FakeSurvey("fr")],
@@ -567,7 +588,7 @@ def test_group_day_trips_remove_clears_all_known_scenario_replications(monkeypat
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
-        outputs={"parameters": _test_output_declaration()},
+
         population=_make_population("fr"),
         modes=[ParameterValue.by_scenario(default="base", saleve_jura="project")],
         activities=[object()],

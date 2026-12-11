@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.transport.graphs.core.graph_cache_cleanup import graph_cache_paths
 
@@ -16,7 +17,7 @@ class _TextFileAsset(FileAsset):
 
 def test_file_asset_remove_deletes_marker_and_input_hash(tmp_path):
     asset = _TextFileAsset(tmp_path)
-    asset.get()
+    resolve_for_test(asset)
 
     assert asset.cache_path.exists()
     assert asset.hash_path.exists()

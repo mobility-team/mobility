@@ -11,6 +11,8 @@ from importlib import resources
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
+from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
 from mobility.spatial.transport_zones import TransportZones
@@ -50,6 +52,21 @@ class PublicTransportGraph(FileAsset):
                 "PublicTransportGraph requires PublicTransportRoutingParameters "
                 "with an explicit `gtfs_reference_date` and `gtfs_sources_folder`."
             )
+
+        self._deferred_sources = (
+            parameters.gtfs_source != "files" and get_current_asset_resolver() is None
+        )
+        if self._deferred_sources:
+            self._deferred_parameters = parameters
+            settings = PublicTransportRoutingSettings(**{
+                name: getattr(parameters, name)
+                for name in PublicTransportRoutingSettings.model_fields
+            })
+            cache_path = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"]) / (
+                "public_transport_graph/simplified/public-transport-graph"
+            )
+            super().__init__({"transport_zones": transport_zones, "parameters": settings}, cache_path)
+            return
         
         gtfs_sources = None
         if parameters.gtfs_source != "files":
@@ -92,6 +109,21 @@ class PublicTransportGraph(FileAsset):
 
         super().__init__(inputs, cache_path)
 
+    def bind_for_execution(self):
+        if not self._deferred_sources:
+            return self
+        if is_planning():
+            raise PreviewRequiresExecution("GTFS sources must be resolved to identify the public transport graph.")
+        if get_current_asset_resolver() is None:
+            raise RuntimeError("The public transport graph can only be bound during batch execution.")
+        return PublicTransportGraph(self.inputs["transport_zones"], self._deferred_parameters)
+
+    def _resolve(self, resolver, *args, **kwargs):
+        bound = self.bind_for_execution()
+        if bound is not self:
+            return bound._get(*args, **kwargs)
+        return super()._resolve(resolver, *args, **kwargs)
+
     def get_cached_asset(self) -> pd.DataFrame:
         logging.debug("Graph already prepared. Reusing the file : " + str(self.cache_path))
         return self.cache_path
@@ -127,7 +159,7 @@ class PublicTransportGraph(FileAsset):
         """
 
         logging.info("Computing public transport travel costs...")
-        timetable_paths = gtfs_router.get()
+        timetable_paths = gtfs_router._get()
         
         script = RScriptRunner(resources.files('mobility.transport.modes.public_transport').joinpath('prepare_public_transport_graph.R'))
         
@@ -144,9 +176,6 @@ class PublicTransportGraph(FileAsset):
     
 
     
-    def audit_gtfs(self):
-        return self.gtfs_router.audit_gtfs()
-
     def get_countries(self, transport_zones: TransportZones) -> list[str]:
         """Return country codes from the actual transport zones."""
         countries = transport_zones.countries

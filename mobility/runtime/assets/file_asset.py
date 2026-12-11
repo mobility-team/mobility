@@ -1,6 +1,8 @@
 import pathlib
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.cache_policy import CachePolicy
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.resolver import (
     asset_resolution_context,
     get_current_asset_resolver,
@@ -8,6 +10,7 @@ from mobility.runtime.assets.resolver import (
 from mobility.runtime.project_cache import forget_file_asset_use
 from typing import Any
 from abc import abstractmethod
+
 
 class FileAsset(Asset):
     """
@@ -23,13 +26,15 @@ class FileAsset(Asset):
     Methods:
         get_cached_asset: Abstract method to retrieve a cached Asset.
         create_and_get_asset: Abstract method to create and retrieve an Asset.
-        get: Retrieves the cached Asset or creates a new one if needed.
+        _get: Resolves the Asset inside an active batch.
         compute_inputs_hash: Computes a hash based on the inputs.
         is_update_needed: Checks if an update is needed based on the input hash.
         get_cached_hash: Retrieves the cached hash from the file system.
         update_hash: Updates the cached hash with a new hash value.
     """
     
+    cache_policy = CachePolicy.PERSISTENT
+
     def __init__(self, inputs: dict, cache_path: pathlib.Path | dict[str, pathlib.Path]):
         """
         Initializes the Asset instance with given inputs and cache path.
@@ -46,7 +51,8 @@ class FileAsset(Asset):
             self.cache_path = {k: cp.parent / (self.inputs_hash + "-" + cp.name) for k, cp in cache_path.items()}
             self.hash_path = self.cache_path[list(self.cache_path.keys())[0]].with_suffix(".inputs-hash")
             for path in self.cache_path.values():
-                path.parent.mkdir(parents=True, exist_ok=True)
+                if not is_planning():
+                    path.parent.mkdir(parents=True, exist_ok=True)
             
         else:
             
@@ -57,7 +63,8 @@ class FileAsset(Asset):
             self.cache_path = cache_path.parent / filename
             self.hash_path = cache_path.with_suffix(".inputs-hash")
             # Asset builders can write directly to their cache path.
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            if not is_planning():
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
             
     
     @abstractmethod
@@ -68,37 +75,12 @@ class FileAsset(Asset):
     def create_and_get_asset(self):
         pass
     
-    def get(self, *args, **kwargs) -> Any:
-        """
-        Retrieve the asset, ensuring that all upstream dependencies are up to date.
-    
-        This method first checks and rebuilds any ancestor FileAssets that are stale,
-        then retrieves the current asset. If the asset itself is outdated or missing,
-        it is rebuilt and its input hash is updated.
-    
-        Returns:
-            Any: The cached or newly created asset.
-        """
         
-        resolver = get_current_asset_resolver()
-        if resolver is not None:
-            if getattr(self, "is_execution_scoped_cost_asset", False):
-                return resolver.get_execution_scoped_file_asset(
-                    self,
-                    *args,
-                    **kwargs,
-                )
-            return resolver.get(self, *args, **kwargs)
 
-        with asset_resolution_context() as resolver:
-            if getattr(self, "is_execution_scoped_cost_asset", False):
-                return resolver.get_execution_scoped_file_asset(
-                    self,
-                    *args,
-                    **kwargs,
-                )
-            return resolver.get(self, *args, **kwargs)
-        
+    def _resolve(self, resolver, *args, **kwargs):
+        if self.cache_policy is not CachePolicy.PERSISTENT:
+            return resolver.get_temporary_file_asset(self, *args, **kwargs)
+        return resolver.get(self, *args, **kwargs)
 
     def is_update_needed(self) -> bool:
         """

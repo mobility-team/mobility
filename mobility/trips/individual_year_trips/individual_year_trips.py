@@ -85,14 +85,14 @@ class IndividualYearTrips(FileAsset):
 
         logging.info("Generating trips for each individual in the population...")
 
-        transport_zones = self.inputs["population"].inputs["transport_zones"].get()
-        study_area = self.inputs["population"].inputs["transport_zones"].study_area.get()
-        population = pd.read_parquet(self.inputs["population"].get()["individuals"])
+        transport_zones = self.inputs["population"].inputs["transport_zones"]._get()
+        study_area = self.inputs["population"].inputs["transport_zones"].study_area._get()
+        population = pd.read_parquet(self.inputs["population"]._get()["individuals"])
 
         if self.filter_population is not None:
             population = self.filter_population(population)
 
-        mobility_survey = self.inputs["mobility_survey"].get()
+        mobility_survey = self.inputs["mobility_survey"]._get()
         self.short_trips_db = mobility_survey["short_trips"]
         self.days_trip_db = mobility_survey["days_trip"]
         self.long_trips_db = mobility_survey["long_trips"]

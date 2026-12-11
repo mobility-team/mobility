@@ -580,7 +580,7 @@ def test_asset_writes_preparation_tables_and_invalidates_changed_manual_feed(
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
     path = write_feed(tmp_path / "feed.zip", feed_files)
     zone_asset = InMemoryAsset({"zones": "fixture"})
-    monkeypatch.setattr(zone_asset, "get", lambda: zones)
+    monkeypatch.setattr(zone_asset, "_get", lambda: zones)
     asset = GTFSRouter(zone_asset, None, gtfs_files=[path])
     paths = asset.create_and_get_asset()
     assert paths == asset.cache_path
@@ -634,7 +634,7 @@ def test_stops_and_lines_counts_selected_journeys_and_keeps_both_directions(
     )
     path = write_feed(tmp_path / "feed.zip", feed_files)
     zone_asset = InMemoryAsset({"zones": "fixture"})
-    monkeypatch.setattr(zone_asset, "get", lambda: zones)
+    monkeypatch.setattr(zone_asset, "_get", lambda: zones)
     asset = GTFSRouter(zone_asset, None, gtfs_files=[path])
 
     # Writing again replaces the map rather than appending duplicate features.
@@ -651,6 +651,7 @@ def test_stops_and_lines_counts_selected_journeys_and_keeps_both_directions(
         assert lines.selected_date.unique().tolist() == ["2026-09-08"]
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_version_changes_invalidate_timetable_graph_and_downstream_assets(
     tmp_path: Path, feed_files: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -9,13 +9,14 @@ import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
+from mobility.trips.group_day_trips.core.pooled_run_result import SimulationDemand
 from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
 from mobility.trips.group_day_trips.results.selection import (
     last_iteration_for_run, selected_iterations, validate_iterations,
 )
 
 if TYPE_CHECKING:
-    from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
+    from mobility.trips.group_day_trips.results.results import GroupDayTripsResultPlanner
 
 IterationSelector = str | int | list[int] | range
 
@@ -64,7 +65,7 @@ class ScopedRunTable(InMemoryAsset):
         self,
         *,
         table_name: str,
-        results: "_GroupDayTripsScope" | None = None,
+        results: "GroupDayTripsResultPlanner" | None = None,
         run_contexts: Sequence | None = None,
         iterations: IterationSelector = "last",
         columns: list[str] | tuple[str, ...] | None = None,
@@ -88,6 +89,13 @@ class ScopedRunTable(InMemoryAsset):
         self.iterations = validate_iterations(iterations, last_iteration)
         self.selected_iterations = selected_iterations(iterations, last_iteration)
         self.uses_last_iteration = self.iterations == "last"
+        self.simulation_demand = (
+            SimulationDemand(
+                steps=tuple(self.selected_iterations), artifacts=(table_name,),
+                final_outputs=table_name == "plan_steps" and self.uses_last_iteration,
+            )
+            if table_name in {"plan_steps", "transitions"} else None
+        )
         self.last_iterations_by_run = [
             int(run_context.run.parameters.run.n_steps)
             for run_context in self.run_contexts
@@ -147,7 +155,7 @@ class ScopedRunTable(InMemoryAsset):
                 output_assets = [run_context.run._table_asset("demand_groups")]
             elif self.uses_last_iteration:
                 output_assets = [run_context.run._table_asset(self.table_name)]
-            elif self.table_name in {"plan_steps", "costs"}:
+            elif self.table_name in {"plan_steps", "costs", "transitions"}:
                 output_assets = [
                     run_context.run._table_asset(
                         self.table_name,
@@ -204,31 +212,17 @@ class ScopedRunTable(InMemoryAsset):
             for asset in output_assets
         )
 
-    def get(self):
-        """Return a transient result table, or an internal scan during execution."""
-        resolver = get_current_asset_resolver()
-        if resolver is not None:
-            coordinator = getattr(resolver, "result_coordinator", None)
-            if coordinator is not None:
-                # Lane-scoped reads must not reuse a table cached for another
-                # seed. The runner consumes these views before the step ends.
-                resolver.lane_scoped_tables.append(self)
-                return pl.concat([
-                    self.compute_iteration(iteration, coordinator=coordinator)
-                    for iteration in self.selected_iterations
-                ], how="vertical_relaxed")
-            return super().get()
-        if self.results is not None:
-            return self.results._execute_requests({"table": self})["table"]
-        from mobility.runtime.assets.graph import asset_graph_key
-        from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
+    def _resolve(self, resolver):
+        """Read a scoped table within the active execution and lane."""
+        coordinator = getattr(resolver, "result_coordinator", None)
+        if coordinator is not None:
+            resolver.lane_scoped_tables.append(self)
+            return pl.concat([
+                self.compute_iteration(iteration, coordinator=coordinator)
+                for iteration in self.selected_iterations
+            ], how="vertical_relaxed")
+        return super()._resolve(resolver)
 
-        with asset_resolution_context() as resolver:
-            try:
-                values = SimulationRunner(requests=[self], resolver=resolver).execute()
-                return values[asset_graph_key(self)]
-            finally:
-                resolver.release_transient_values()
 
     def compute_iteration(self, iteration: int, *, coordinator=None) -> pl.LazyFrame:
         """Build scoped rows for one step, optionally for one replication lane."""
@@ -291,11 +285,14 @@ class ScopedRunTable(InMemoryAsset):
             ):
                 # Transition events are already saved per step when enabled.
                 # Scan them directly instead of collecting their full history.
-                run_context.run._execute()
+                if self.uses_last_iteration:
+                    run_context.run._execute()
                 transitions = run_context.run._build_transitions()
                 table = transitions.lazy() if isinstance(transitions, pl.DataFrame) else transitions
+                if not self.uses_last_iteration:
+                    table = table.filter(pl.col("step") == iteration)
             else:
-                table = output_asset.get().lazy()
+                table = output_asset._get().lazy()
             if empty_iteration:
                 table = table.limit(0)
             if self.table_name in {"iteration_metrics", "transitions"}:

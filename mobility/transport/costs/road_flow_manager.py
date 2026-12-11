@@ -22,7 +22,7 @@ class RoadFlowManager:
             person_od_flows_by_mode=person_od_flows_by_mode,
             road_flow_parameters=road_flow_parameters,
         )
-        road_flow_asset.get()
+        road_flow_asset._get()
         return road_flow_asset
 
     def _iter_congestion_enabled_modes(self):
