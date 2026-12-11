@@ -176,9 +176,6 @@ class PublicTransportGraph(FileAsset):
     
 
     
-    def _audit_gtfs(self):
-        return self.gtfs_router._audit_gtfs()
-
     def get_countries(self, transport_zones: TransportZones) -> list[str]:
         """Return country codes from the actual transport zones."""
         countries = transport_zones.countries

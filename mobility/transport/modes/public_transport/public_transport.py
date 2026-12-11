@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from mobility.runtime.scenarios import Scenario
 
-import logging
-
 from typing import List
 
 from mobility.runtime.parameter_values import bind_sensitivity_names, resolve_parameter_values
@@ -167,12 +165,6 @@ class PublicTransportMode(TransportMode):
             parameters=parameters,
             parameters_cls=PublicTransportParameters,
         )
-
-    def _audit_gtfs(self):
-        """Audit GTFS inputs through the PT travel-cost asset."""
-        logging.info("Auditing GTFS for this mode")
-        travel_costs = self.inputs["travel_costs"]._audit_gtfs()
-        return travel_costs
 
     def bind_for_execution(self):
         """Resolve public-transport graph declarations inside a batch."""

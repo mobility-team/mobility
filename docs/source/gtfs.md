@@ -6,11 +6,13 @@ Mobility combines GTFS feeds into one Tuesday timetable for the study area.
 To audit the selected GTFS feeds, add the public transport mode to a batch:
 
 ```python
-mobility.batch(audit=mobility.outputs.gtfs_audit(public_transport)).compute()
+audit = mobility.GTFSAudit(public_transport)
+results = mobility.batch(audit=mobility.outputs.asset(audit)).compute()
+audit_files = results["audit"]
 ```
 
-This replaces `public_transport.audit_gtfs()`. The audit writes its GTFS
-inspection files and returns `None`.
+This replaces `public_transport.audit_gtfs()`. The audit writes GTFS
+inspection files and returns their paths.
 
 ## Choose feeds
 

@@ -76,6 +76,7 @@ from .transport.modes.public_transport import (
     GTFSSources,
 )
 from .transport.modes.core import IntermodalTransfer, ModeRegistry
+from .transport.modes.public_transport.gtfs.gtfs_audit import GTFSAudit
 from .runtime.parameter_values import (
     DEFAULT_SCENARIO,
     ParameterValue,

@@ -47,9 +47,6 @@ class DeferredPublicTransportTravelCosts(TravelCostsBase, InMemoryAsset):
     def _resolve(self, resolver, *args, **kwargs):
         return self.bind_for_execution()._get(*args, **kwargs)
 
-    def _audit_gtfs(self):
-        return self.bind_for_execution()._audit_gtfs()
-
 
 class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
     """
@@ -241,10 +238,6 @@ class PublicTransportTravelCosts(TravelCostsBase, FileAsset):
         variant.remove()
         variant.inputs["intermodal_graph"].remove()
         
-    def _audit_gtfs(self):
-        """Expose GTFS audit information from the intermodal graph."""
-        return self.inputs["intermodal_graph"]._audit_gtfs()
-
     @staticmethod
     def _travel_costs_for_road_flows(travel_costs: Any, road_flow_asset):
         """Resolve one leg travel-cost asset for the requested road flows."""

@@ -50,8 +50,14 @@ def test_public_transport_declaration_defers_graph_and_preserves_bound_identity(
         declaration.for_iteration(1)
     assert set(tmp_path.rglob("*")) == before
     audits = []
-    monkeypatch.setattr(GTFSRouter, "_audit_gtfs", lambda router: audits.append(router.inputs_hash))
-    assert mobility.batch(audit=mobility.outputs.gtfs_audit(declaration)).compute()["audit"] is None
+    def audit(router):
+        audits.append(router.inputs_hash)
+        return [feed]
+    monkeypatch.setattr(GTFSRouter, "_audit_gtfs", audit)
+    request = mobility.batch(audit=mobility.outputs.asset(mobility.GTFSAudit(declaration)))
+    request.explain()
+    assert audits == []
+    assert request.compute()["audit"] == [feed]
     assert len(audits) == 1
     with asset_resolution_context():
         bound = declaration.bind_for_execution()
@@ -118,24 +124,6 @@ def test_public_transport_graph_defers_source_selection_until_execution(tmp_path
         direct_costs = PublicTransportTravelCosts(**arguments)
         assert bound_costs.inputs_hash == direct_costs.inputs_hash
         assert bound_costs.cache_path == direct_costs.cache_path
-
-
-def test_gtfs_audit_is_requested_in_a_batch():
-    import mobility
-    from mobility.runtime.assets.resolver import get_current_asset_resolver
-
-    calls = []
-
-    class AuditSource(InMemoryAsset):
-        def _audit_gtfs(self):
-            calls.append(get_current_asset_resolver() is not None)
-
-    source = AuditSource({"source": "fixture"})
-    request = mobility.batch(audit=mobility.outputs.gtfs_audit(source))
-    request.explain()
-    assert calls == []
-    assert request.compute()["audit"] is None
-    assert calls == [True]
 
 
 def test_old_gtfs_files_name_has_migration_message():

@@ -291,7 +291,7 @@ class GTFSRouter(FileAsset):
         """Download usable source archives intersecting the transport zones."""
         return [str(source._get()["zip"]) for source in self.inputs["gtfs_data"]]
 
-    def _audit_gtfs(self) -> None:
+    def _audit_gtfs(self) -> list[pathlib.Path]:
         """
         Used to audit and verify GTFS files.
         For each GTFS in the defined Transport Zones, the function :
@@ -305,6 +305,7 @@ class GTFSRouter(FileAsset):
         transport_zones = self.inputs["transport_zones"]
         gtfs_files = self.get_gtfs_files(transport_zones)
 
+        output_paths = []
         for i, gtfs_url in enumerate(gtfs_files, start=1):
             logging.info("GTFS")
             logging.info(gtfs_url)
@@ -483,6 +484,8 @@ class GTFSRouter(FileAsset):
                 
                 active_shapes_gdf.to_file(output_path,driver="GPKG",layer="shapes")
                 active_stops_gdf.to_file(output_path,driver="GPKG",layer="stops")
+                output_paths.append(output_path)
 
                 # Print some info
                 logging.info(f"GTFS stops and shapes exported as GeoPackage in file {output_path}")
+        return output_paths

@@ -161,7 +161,3 @@ class IntermodalTransportGraph(FileAsset):
     def update(self):
         """Refresh the persisted intermodal graph."""
         self._get()
-
-    def _audit_gtfs(self):
-        """Expose GTFS audit information from the PT subgraph."""
-        return self.inputs["public_transport_graph"]._audit_gtfs()

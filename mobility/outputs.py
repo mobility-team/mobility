@@ -190,19 +190,6 @@ class AssetOutput(Output):
         return assets[0][1]._get()
 
 
-class GTFSAuditAsset(InMemoryAsset):
-    """Run the GTFS audit inside a batch."""
-
-    def bind_for_execution(self):
-        source = self.inputs["source"]
-        bind = getattr(source, "bind_for_execution", None)
-        bound = bind() if bind is not None else source
-        return self if bound is source else GTFSAuditAsset({"source": bound})
-
-    def create_and_get_asset(self):
-        return self.inputs["source"]._audit_gtfs()
-
-
 def trip_count(model, *, scenario=None, steps="last", **options):
     """Count trips for a selected scenario and simulation step."""
     return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **options})
@@ -233,13 +220,6 @@ def asset(value):
     if not isinstance(value, Asset):
         raise TypeError("asset needs a Mobility Asset.")
     return AssetOutput("asset", options={"asset": value})
-
-
-def gtfs_audit(value):
-    """Request a GTFS audit for a public transport mode or GTFS asset."""
-    if not isinstance(value, Asset) or not callable(getattr(value, "_audit_gtfs", None)):
-        raise TypeError("gtfs_audit needs a public transport mode or GTFS asset.")
-    return asset(GTFSAuditAsset({"source": value}))
 
 
 def parameters(model, *, recursive=True):
