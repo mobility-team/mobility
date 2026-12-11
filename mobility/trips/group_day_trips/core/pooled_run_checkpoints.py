@@ -8,6 +8,7 @@ import tempfile
 
 from .performance_trace import trace_simulation_step
 from mobility.runtime.assets.context import current_resolver
+from mobility.runtime.assets.resolver import asset_resolution_context
 
 
 class PooledRunCheckpoints:
@@ -131,8 +132,7 @@ class PooledRunCheckpoints:
             )
             with os.fdopen(fd, "w", encoding="utf-8") as file:
                 file.write(payload)
-            resolver = current_resolver.get()
-            if resolver is not None:
+            with asset_resolution_context(current_resolver.get()) as resolver:
                 resolver.validate_dependencies(self)
             os.replace(temporary_path, manifest_path)
             published = True

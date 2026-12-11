@@ -476,6 +476,64 @@ def test_changed_source_cannot_publish_a_valid_cache_marker(tmp_path):
     assert not retry.is_update_needed()
 
 
+def test_shared_inputs_are_checked_before_each_checkpoint_marker(tmp_path):
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+
+    path = tmp_path / "other-scenario.gpkg"
+    path.write_bytes(b"first")
+    cohort = InMemoryAsset({"other_member": ExternalFile(path).bind_for_execution()})
+
+    class Checkpoint(FileAsset):
+        def __init__(self):
+            super().__init__({"run_key": "cohort"}, tmp_path / "state.txt")
+
+        def create_and_get_asset(self):
+            self.cache_path.write_text("partial state", encoding="utf-8")
+            path.write_bytes(b"changed contents")
+            return self.cache_path
+
+        def get_cached_asset(self):
+            return self.cache_path
+
+    checkpoint = Checkpoint()
+    with asset_resolution_context() as resolver:
+        with resolver.publication_dependencies([cohort]):
+            with pytest.raises(RuntimeError, match="changed during execution"):
+                checkpoint._get()
+    assert not checkpoint.hash_path.exists()
+
+
+def test_run_checks_the_complete_cohort_while_saving_a_checkpoint(tmp_path):
+    from types import SimpleNamespace
+
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.trips.group_day_trips.core.run import Run
+
+    path = tmp_path / "other-scenario.gpkg"
+    path.write_bytes(b"first")
+    cohort = InMemoryAsset({"other_member": ExternalFile(path).bind_for_execution()})
+
+    class CheckpointAsset(FileAsset):
+        def __init__(self):
+            super().__init__({"run_key": "member"}, tmp_path / "state.txt")
+
+        def create_and_get_asset(self):
+            self.cache_path.write_text("partial state", encoding="utf-8")
+            path.write_bytes(b"changed contents")
+            return self.cache_path
+
+        def get_cached_asset(self):
+            return self.cache_path
+
+    asset = CheckpointAsset()
+    run = object.__new__(Run)
+    run.pooled_run = cohort
+    checkpoint = SimpleNamespace(save_state=lambda state, rng: asset._get())
+    with pytest.raises(RuntimeError, match="changed during execution"):
+        run._save_checkpoint(checkpoint, None, None)
+    assert not asset.hash_path.exists()
+
+
 def test_changed_cohort_source_cannot_publish_checkpoint_manifest(tmp_path):
     from types import SimpleNamespace
     from mobility.runtime.assets.in_memory_asset import InMemoryAsset
@@ -499,7 +557,7 @@ def test_changed_cohort_source_cannot_publish_checkpoint_manifest(tmp_path):
 
     pool = Pool()
     path.write_bytes(b"changed contents")
-    with asset_resolution_context(), pytest.raises(RuntimeError, match="changed during execution"):
+    with pytest.raises(RuntimeError, match="changed during execution"):
         pool._write_checkpoint_manifest(1)
     assert not pool._checkpoint_manifest_path(1).exists()
 

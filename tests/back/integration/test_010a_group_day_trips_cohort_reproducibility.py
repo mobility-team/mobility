@@ -2374,6 +2374,29 @@ def test_batch_rebinds_future_gtfs_input_from_unselected_scenario(test_data, tmp
     assert all(model._coordinator.pools[index] is not old_pools[index] for index in (0, 1))
 
 
+@pytest.mark.parametrize("pt_first", [False, True])
+def test_fresh_preview_reports_local_files_when_other_inputs_are_unresolved(test_data, tmp_path, pt_first):
+    road = tmp_path / "project.geojson"
+    road.write_text("geometry", encoding="utf-8")
+    setup = make_setup(test_data, n_steps=1)
+    setup.modes[0].inputs["travel_costs"].inputs["speed_modifiers"].append(NewRoadModifier(str(road)))
+    zones = setup.population.inputs["transport_zones"]
+    walk = mobility.WalkMode(zones)
+    public_transport = mobility.PublicTransportMode(
+        zones, first_leg_mode=walk, last_leg_mode=walk,
+        routing_parameters=mobility.PublicTransportRoutingParameters(
+            gtfs_reference_date="2026-01-01", gtfs_sources_folder=tmp_path / "gtfs",
+        ),
+    )
+    setup.modes.insert(0 if pt_first else len(setup.modes), public_transport)
+    model = _test_model(setup, scenarios=["default", "project"])
+    batch = mobility.batch(trips=mobility.outputs.trip_count(model, scenario="default", steps=1))
+    before = set(tmp_path.rglob("*"))
+    preview = batch.explain()
+    assert str(road) in {item["path"] for item in preview["external_sources"]}
+    assert set(tmp_path.rglob("*")) == before
+
+
 def test_batch_preview_leaves_empty_project_untouched(test_data, tmp_path, monkeypatch):
     setup = make_setup(test_data, n_steps=2)
     project = tmp_path / "not-yet-created"

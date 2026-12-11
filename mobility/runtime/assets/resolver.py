@@ -57,6 +57,7 @@ class AssetResolver:
         self.rebuilt_asset_keys = set()
         self.validated_dependencies = {}
         self._validation_nodes = {}
+        self._publication_dependencies = []
 
         # Dependency graphs already built during this context. These graphs are
         # pure structure, so they can be reused safely while the same execution
@@ -259,6 +260,16 @@ class AssetResolver:
             yield
         finally:
             self.pinned_asset_keys.difference_update(added)
+
+    @contextmanager
+    def publication_dependencies(self, assets: list[Asset]) -> Iterator[None]:
+        """Include shared computation inputs in cache-publication checks."""
+        start = len(self._publication_dependencies)
+        self._publication_dependencies.extend(assets)
+        try:
+            yield
+        finally:
+            del self._publication_dependencies[start:]
 
     def release_transient_values(self) -> None:
         """Release resolved values, keeping only shared values that could not spill."""
@@ -749,6 +760,8 @@ class AssetResolver:
             pathlib.Path(asset.hash_path).unlink(missing_ok=True)
         value = asset.create_and_get_asset(*args, **kwargs)
         self.validate_dependencies(asset)
+        for dependency in self._publication_dependencies:
+            self.validate_dependencies(dependency)
         asset.update_hash(asset.inputs_hash)
         logging.debug(
             "Asset %s (%s) is ready.",

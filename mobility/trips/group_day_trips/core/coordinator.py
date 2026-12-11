@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.planning import PreviewRequiresExecution
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
 from mobility.runtime.scenarios import Scenario
@@ -138,6 +139,22 @@ class GroupDayTripsCoordinator:
             self._run_contexts = None
         self._bound_input_identity = identity
         return inputs
+
+    def available_inputs(self):
+        """Return inputs that can be described without resolving the others."""
+        self.validate()
+        inputs = {}
+        for scenario in self.model.expanded_scenarios:
+            for iteration in range(1, self.model.parameters.run.n_steps + 2):
+                for mode in self.model.modes:
+                    if not hasattr(mode, "for_iteration"):
+                        continue
+                    try:
+                        asset = mode.for_iteration(iteration, scenario=scenario)
+                    except PreviewRequiresExecution:
+                        continue
+                    inputs.setdefault((type(asset), asset.inputs_hash), asset)
+        return tuple(inputs.values())
 
     @property
     def run_contexts(self):

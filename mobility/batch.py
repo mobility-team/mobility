@@ -552,6 +552,10 @@ class Batch:
             roots = [pool for _, pools, _, _ in states for pool in pools.values()
                      if isinstance(pool, Asset)]
             with asset_planning_context(), asset_binding_context():
+                for coordinator in coordinators:
+                    available = getattr(coordinator, "available_inputs", None)
+                    if available is not None:
+                        roots.extend(available())
                 sources = [item.bind_for_execution() for item in bound_sources(roots)]
                 versions = {str(item.path): item.snapshot for item in sources}
             preview = _conservative_preview(self.outputs, str(exc))

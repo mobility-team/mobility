@@ -236,6 +236,7 @@ def test_checkpoint_manifest_must_match_complete_cohort(tmp_path, contents, expe
 
 def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
     coordinator = object.__new__(PooledRunAsset)
+    InMemoryAsset.__init__(coordinator, {})
     coordinator.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False))
     coordinator._pooled_run_checkpoint_hash = "cohort"
     target = tmp_path / "manifest.json"
@@ -333,6 +334,7 @@ def test_interrupted_checkpoint_rewrite_removes_old_input_marker(tmp_path, monke
 
 def test_missing_transition_events_disable_resume_for_the_whole_cohort(tmp_path):
     coordinator = object.__new__(PooledRunAsset)
+    InMemoryAsset.__init__(coordinator, {})
     coordinator.parameters = SimpleNamespace(
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=True),
         run=SimpleNamespace(n_steps=1),

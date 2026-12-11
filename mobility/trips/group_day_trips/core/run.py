@@ -207,9 +207,8 @@ class Run:
             for state_asset in self.iteration_state_assets:
                 checkpoint = self.iterations.iteration(state_asset.iteration)
                 state_asset.checkpoint_callback = (
-                    lambda iteration, state, rng_state, checkpoint=checkpoint: (
-                        checkpoint.save_state(state, rng_state)
-                    )
+                    lambda iteration, state, rng_state, checkpoint=checkpoint:
+                        self._save_checkpoint(checkpoint, state, rng_state)
                 )
 
         self.final_iteration_state = (
@@ -223,6 +222,13 @@ class Run:
             "run_context_hash": run_context_hash,
             "final_iteration_state": self.final_iteration_state,
         })
+
+    def _save_checkpoint(self, checkpoint, state, rng_state):
+        """Publish each saved state only while its cohort inputs stay valid."""
+        dependency = self.pooled_run if self.pooled_run is not None else self.run_context
+        with asset_resolution_context(get_current_asset_resolver()) as resolver:
+            with resolver.publication_dependencies([dependency]):
+                checkpoint.save_state(state, rng_state)
 
     def _execute(self) -> RunState:
         """Run the simulation and return its final state."""
