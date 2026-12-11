@@ -51,6 +51,21 @@ def test_custom_gtfs_reuses_zip_and_snapshots_builder(tmp_path, monkeypatch):
     assert len(_read_table(resolve_for_test(changed), "trips.txt")) > len(original_trips)
 
 
+def test_router_identifies_user_feed_from_metadata_without_reading_bytes(tmp_path, monkeypatch):
+    from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
+
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    feed = tmp_path / "feed.zip"
+    feed.write_bytes(b"first")
+    monkeypatch.setattr(GTFSData, "file_sha256", lambda *_: pytest.fail("unexpected content hash"))
+    before = GTFSRouter("zones", None, gtfs_files=[feed])
+    unchanged = GTFSRouter("zones", None, gtfs_files=[feed])
+    assert before.inputs_hash == unchanged.inputs_hash
+    feed.write_bytes(b"longer replacement")
+    changed = GTFSRouter("zones", None, gtfs_files=[feed])
+    assert before.inputs_hash != changed.inputs_hash
+
+
 def test_custom_gtfs_is_router_dependency(tmp_path, monkeypatch):
     """The resolver generates the ZIP before the router needs its path."""
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
@@ -61,12 +76,12 @@ def test_custom_gtfs_is_router_dependency(tmp_path, monkeypatch):
     router = GTFSRouter("test-zones", None, gtfs_files=[custom])
     repeated = GTFSRouter("test-zones", None, gtfs_files=[builder.build_asset()])
     assert router.inputs_hash == repeated.inputs_hash
-    assert router.inputs["additional_gtfs_hashes"] == {}
+    assert router.inputs["gtfs_file_sources"] == []
     assert not custom.cache_path.exists()
 
     external = builder.write_zip(tmp_path / "external.zip")
     mixed = GTFSRouter("test-zones", None, gtfs_files=[custom, external])
-    assert list(mixed.inputs["additional_gtfs_hashes"]) == [str(external)]
+    assert [item.path for item in mixed.inputs["gtfs_file_sources"]] == [external]
 
     def prepare_router(zones, paths):
         assert custom.cache_path.exists()

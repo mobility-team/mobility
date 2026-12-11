@@ -69,6 +69,19 @@ print(cache.untracked_files_preview())
 cache.remove_untracked_files()
 ```
 
+Mobility protects road geometry and GTFS files inside the project folder when
+you declare them in a model, including their relevant sidecars. Before declaring
+a file, protect it or its folder yourself if you run cleanup. Use
+`cache.unprotect(path)` if you no longer want that protection. Declaring the
+file again restores protection.
+
+After saving an edit to a declared road geometry or supplied GTFS file, you can
+run the same batch again. Mobility compares file size and modification time,
+so it can miss edits that preserve both. Save and close GeoPackages in your
+editor before running: Mobility rejects a file while its SQLite WAL or
+shared-memory sidecar exists.
+Existing grouped-day-trip results are recalculated once after this cache update.
+
 If a script changed since its last registered run, Mobility will not delete
 unused tracked cache files for that script. Untracked-file removal can still
 run, because those files are not linked to a registered cache source.

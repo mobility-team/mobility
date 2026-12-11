@@ -23,6 +23,7 @@ from mobility.transport.modes.public_transport.gtfs.gtfs_feed import GTFSFeed
 from mobility.transport.modes.public_transport.gtfs.gtfs_router import GTFSRouter
 from mobility.transport.modes.public_transport.gtfs.gtfs_source_providers import FrenchGTFS, SwissGTFS
 from mobility.transport.modes.public_transport.gtfs.gtfs_sources import GTFSSources
+from mobility.trips.group_day_trips.results.simulation_runner import SimulationRunner
 
 
 @pytest.mark.parametrize("recent_history", [True, False])
@@ -391,10 +392,13 @@ def test_zip_sidecar_is_reused_and_rebuilt_without_download(tmp_path, source_run
     repeated = GTFSData("fixture", "city", "bus", "https://example.com/bus.zip", "2026-09-01", "archived", "later")
     assert resolve_for_test(repeated) == outputs
     pinned = GTFSData("fixture", "city", "bus", "https://example.com/bus.zip", "2026-09-01", "archived", "later", metadata["sha256"])
-    assert json.loads(resolve_for_test(pinned)["metadata"].read_text()) == metadata
+    pinned_metadata = json.loads(resolve_for_test(pinned)["metadata"].read_text())
+    assert {key: pinned_metadata[key] for key in metadata} == metadata
+    assert pinned_metadata["verified_file"]["sha256"] == metadata["sha256"]
     # A new reference date starts with unpinned assets; reuse the pinned sidecar too.
     outputs["metadata"].unlink()
-    assert json.loads(resolve_for_test(repeated)["metadata"].read_text()) == metadata
+    reused_metadata = json.loads(resolve_for_test(repeated)["metadata"].read_text())
+    assert {key: reused_metadata[key] for key in metadata} == metadata
     assert source_run["downloads"] == ["https://example.com/bus.zip"]
 
 
@@ -479,15 +483,14 @@ def test_bound_run_rejects_changed_frozen_gtfs_source(tmp_path, source_run):
         router = GTFSRouter(source_run["zones"], sources).bind_for_execution()
     run = object.__new__(Run)
     run.modes = [InMemoryAsset({"router": router})]
+    run.iteration_cost_inputs = tuple(run.modes)
     run.scenario_context = Scenario(name="default")
     run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1))
-    run._timetable_hashes = {}
-    run._geometry_hashes = {}
-    run._validate_external_inputs()
+    SimulationRunner.validate_dependencies([run])
     with sqlite3.connect(sources.cache_path) as connection:
         connection.execute("UPDATE gtfs_files SET title='Changed after planning' WHERE resource_id='bus'")
-    with pytest.raises(RuntimeError, match="GTFS source.*changed"):
-        run._validate_external_inputs()
+    with pytest.raises(RuntimeError, match="Managed input changed"):
+        SimulationRunner.validate_dependencies([run])
 
 
 def test_bound_run_rejects_changed_pinned_gtfs_archive(tmp_path, source_run):
@@ -501,15 +504,34 @@ def test_bound_run_rejects_changed_pinned_gtfs_archive(tmp_path, source_run):
         router._get()
     run = object.__new__(Run)
     run.modes = [InMemoryAsset({"router": router})]
+    run.iteration_cost_inputs = tuple(run.modes)
     run.scenario_context = Scenario(name="default")
     run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1))
-    run._timetable_hashes = {}
-    run._geometry_hashes = {}
-    run._validate_external_inputs()
+    SimulationRunner.validate_dependencies([run])
     archive = router.gtfs_data[0].cache_path["zip"]
     archive.write_bytes(archive.read_bytes() + b"changed")
-    with pytest.raises(RuntimeError, match="GTFS source.*changed"):
-        run._validate_external_inputs()
+    with pytest.raises(RuntimeError, match="Managed input changed"):
+        SimulationRunner.validate_dependencies([run])
+
+
+def test_bound_run_restores_missing_pinned_archive_before_reuse(tmp_path, source_run):
+    from types import SimpleNamespace
+    from mobility.trips.group_day_trips.core.run import Run
+
+    sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
+    with asset_resolution_context():
+        router = GTFSRouter(source_run["zones"], sources).bind_for_execution()
+        router._get()
+    archive = router.gtfs_data[0].cache_path["zip"]
+    archive.unlink()
+    run = object.__new__(Run)
+    run.modes = [InMemoryAsset({"router": router})]
+    run.iteration_cost_inputs = tuple(run.modes)
+    run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1))
+    with asset_resolution_context():
+        SimulationRunner.validate_dependencies([run])
+    assert archive.is_file()
+    assert GTFSData.file_sha256(archive) == router.gtfs_data[0].inputs["sha256"]
 
 
 def test_cohort_validation_hashes_shared_gtfs_files_once(tmp_path, source_run, monkeypatch):
@@ -526,10 +548,9 @@ def test_cohort_validation_hashes_shared_gtfs_files_once(tmp_path, source_run, m
     for name in ("default", "project"):
         run = object.__new__(Run)
         run.modes = [InMemoryAsset({"router": router})]
+        run.iteration_cost_inputs = tuple(run.modes)
         run.scenario_context = Scenario(name=name)
         run.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1))
-        run._timetable_hashes = {}
-        run._geometry_hashes = {}
         run.pooled_run = None
         runs.append(run)
     hashes = []
@@ -541,11 +562,69 @@ def test_cohort_validation_hashes_shared_gtfs_files_once(tmp_path, source_run, m
 
     monkeypatch.setattr(GTFSData, "file_sha256", count)
     with asset_resolution_context():
-        SimulationRunner.validate_external_inputs(runs)
-        SimulationRunner.validate_external_inputs(runs)
-    assert str(sources.cache_path) in hashes
-    assert str(router.gtfs_data[0].cache_path["zip"]) in hashes
+        SimulationRunner.validate_dependencies(runs)
+        SimulationRunner.validate_dependencies(runs)
+    assert str(sources.cache_path) not in hashes
+    # The archive has a verified size/time baseline from the download.
+    assert str(router.gtfs_data[0].cache_path["zip"]) not in hashes
     assert len(hashes) == len(set(hashes))
+
+
+def test_pinned_archive_persists_verified_metadata_baseline(tmp_path, source_run, monkeypatch):
+    import os
+    import subprocess
+    import sys
+    from mobility.runtime.assets.planning import PreviewRequiresExecution, asset_planning_context
+
+    sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"])
+    with asset_resolution_context():
+        router = GTFSRouter(source_run["zones"], sources).bind_for_execution()
+        router._get()
+    archive = router.gtfs_data[0]
+    metadata_path = archive.cache_path["metadata"]
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata.pop("verified_file", None)
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    before = metadata_path.read_bytes()
+    with asset_planning_context(), pytest.raises(PreviewRequiresExecution, match="needs verification"):
+        archive.is_update_needed()
+    assert metadata_path.read_bytes() == before
+
+    calls = []
+    original = GTFSData.file_sha256
+    def count(path):
+        calls.append(str(path))
+        return original(path)
+    monkeypatch.setattr(GTFSData, "file_sha256", staticmethod(count))
+    with asset_resolution_context():
+        assert not archive.is_update_needed()
+    assert len(calls) == 1
+    payload = {key: archive.inputs.get(key) for key in (
+        "provider", "dataset_id", "resource_id", "download_url", "gtfs_file_date", "source_status", "sha256",
+    )}
+    payload["sources_created_at_utc"] = "later"
+    subprocess.run([
+        sys.executable, "-c",
+        "import json,sys; from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData; "
+        "GTFSData.file_sha256=staticmethod(lambda path: (_ for _ in ()).throw(AssertionError('unexpected hash'))); "
+        "assert not GTFSData(**json.loads(sys.argv[1])).is_update_needed()",
+        json.dumps(payload),
+    ], check=True)
+    saved = json.loads(metadata_path.read_text(encoding="utf-8"))
+    assert saved["service_start_date"] == metadata["service_start_date"]
+    assert saved["verified_file"]["sha256"] == archive.inputs["sha256"]
+    with asset_resolution_context():
+        assert not archive.is_update_needed()
+    assert len(calls) == 1
+    path = archive.cache_path["zip"]
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    with asset_resolution_context():
+        assert not archive.is_update_needed()
+    assert len(calls) == 2
+    path.write_bytes(path.read_bytes() + b"modified")
+    with asset_resolution_context(), pytest.raises(ValueError, match="SHA-256 differs"):
+        archive.is_update_needed()
 
 
 def test_sqlite_content_change_changes_downstream_hash(tmp_path, source_run):

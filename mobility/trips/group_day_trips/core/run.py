@@ -2,13 +2,12 @@ import os
 import pathlib
 import logging
 from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import List
 
 import polars as pl
 
 from mobility.runtime.assets.cache_schema import scan_cached_parquet
-from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
+from mobility.runtime.assets.graph import asset_graph_key
 from ..iterations import (
     InitialIterationStateAsset,
     IterationSeedsAsset,
@@ -55,7 +54,7 @@ from mobility.runtime.assets.resolver import (
     get_current_asset_resolver,
 )
 from mobility.runtime.assets.input_hashing import hash_inputs
-from mobility.runtime.parameter_values import SensitivityCase, resolve_parameter_values
+from mobility.runtime.parameter_values import SensitivityCase
 from mobility.runtime.scenarios import Scenario
 from mobility.activities.activity import resolve_activity_parameters
 from mobility.activities import Activity
@@ -63,92 +62,6 @@ from mobility.surveys import SurveyPlanAssets
 from mobility.surveys.mobility_survey import MobilitySurvey
 from mobility.population import Population
 from mobility.transport.modes.core.transport_mode import TransportMode
-from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
-from mobility.transport.modes.public_transport.gtfs.gtfs_router import GTFSRouter
-from mobility.transport.modes.public_transport.custom_gtfs import CustomGTFS
-from mobility.transport.graphs.modified.modifiers.speed_modifier import SpeedModifier, geometry_file_hashes
-
-
-def _file_fingerprint(path, fingerprints):
-    if fingerprints is None:
-        return GTFSData.file_sha256(path)
-    key = str(path)
-    if key not in fingerprints:
-        fingerprints[key] = GTFSData.file_sha256(path)
-    return fingerprints[key]
-
-
-def _timetable_file_hashes(modes, scenario, n_steps, fingerprints=None):
-    """Identify external timetables used by this run, including final costs."""
-    hashes = {}
-    for mode in modes:
-        routing = getattr(mode, "routing_parameters", None)
-        sources = getattr(routing, "gtfs_files", None)
-        if sources is None:
-            continue
-        for iteration in range(1, n_steps + 2):
-            selected = resolve_parameter_values(
-                sources, scenario=scenario, iteration=iteration,
-            )
-            if selected is None:
-                continue
-            for source in GTFSRouter.normalize_gtfs_files(selected):
-                if not isinstance(source, CustomGTFS) and source not in hashes:
-                    hashes[source] = _file_fingerprint(source, fingerprints)
-    return hashes
-
-
-def _frozen_gtfs_inputs_changed(modes, fingerprints=None):
-    """Check pinned source snapshots and locally available archives before reuse."""
-    seen = set()
-    for mode in modes:
-        if not isinstance(mode, Asset):
-            continue
-        for item in build_asset_graph(mode, include_node_data=False):
-            if not isinstance(item, GTFSRouter):
-                continue
-            source = item.inputs.get("gtfs_sources")
-            expected = item.inputs.get("gtfs_sources_sha256")
-            if source is not None and expected is not None:
-                path = source.cache_path
-                key = (str(path), expected)
-                if key not in seen:
-                    seen.add(key)
-                    if not path.is_file() or _file_fingerprint(path, fingerprints) != expected:
-                        return True
-            for feed in item.inputs.get("gtfs_data", []):
-                expected = feed.inputs.get("sha256")
-                path = feed.cache_path["zip"]
-                key = (str(path), expected)
-                if expected is not None and key not in seen and path.is_file():
-                    seen.add(key)
-                    if _file_fingerprint(path, fingerprints) != expected:
-                        return True
-    return False
-
-
-def _road_geometry_hashes(modes, scenario, n_steps):
-    """Identify road geometry files selected during this run."""
-    hashes = {}
-    for mode in modes:
-        if not isinstance(mode, Asset):
-            continue
-        graph = build_asset_graph(mode, include_node_data=False)
-        for modifier in graph.nodes:
-            if not isinstance(modifier, SpeedModifier):
-                continue
-            path = getattr(modifier.parameters, "zones_geometry_file_path", None)
-            if path is None:
-                continue
-            for iteration in range(1, n_steps + 2):
-                selected = resolve_parameter_values(
-                    path, scenario=scenario, iteration=iteration,
-                    )
-                if selected is not None and str(selected) not in hashes:
-                    hashes[str(selected)] = geometry_file_hashes(selected)
-    return hashes
-
-
 @dataclass(frozen=True)
 class ExpectedDiagnosticsInputs:
     """Shared survey-derived reference inputs used by run diagnostics."""
@@ -157,6 +70,15 @@ class ExpectedDiagnosticsInputs:
     survey_reference_plan_steps: PopulationWeightedSurveyReferenceSteps
     calibration_plan_steps: PopulationWeightedCalibrationPlanSteps
     trip_pattern_distribution: PopulationWeightedTripPatternDistribution
+
+
+class RunContext(InMemoryAsset):
+    """Run inputs; the simulation schedules their actual use by step."""
+
+    lazy_dependencies = True
+
+    def create_and_get_asset(self):
+        return self.inputs
 
 
 class Run:
@@ -178,13 +100,15 @@ class Run:
         replication: int = 0,
         expanded_scenarios_identity: object = None,
         shared_search_inputs_hash: object = None,
-        timetable_hashes: dict | None = None,
-        road_geometry_hashes: dict | None = None,
     ) -> None:
         """Initialize a single weekday or weekend PopulationGroupDayTrips run."""
         scenario_context = scenario if isinstance(scenario, Scenario) else Scenario(name=scenario)
         if scenario_context.scenario_id is None:
             scenario_context = scenario_context._for_case(scenario_context.sensitivity_case, 0)
+        selected_costs = (transport_costs.for_iterations(
+            (scenario_context,), range(1, parameters.run.n_steps + 2),
+        ) if hasattr(transport_costs, "for_iterations") else (transport_costs,))
+        self.iteration_cost_inputs = selected_costs
         parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
         parameters_for_cache["outputs"].pop("record_step_metrics", None)
@@ -193,31 +117,23 @@ class Run:
         run_context_inputs = {
             # Stay-home utility uses the full 24 hours, including when scoring
             # candidates through the shared-section path.
-            "version": 64 if parameters.destination_sequences.sampling_method == "utility" else 59,
+            "version": 65 if parameters.destination_sequences.sampling_method == "utility" else 60,
             "population": population,
             "activities": activities,
-            "modes": modes,
+            # Mode declarations describe the configuration; resolved cost
+            # assets below are the executable mode dependencies.
+            "modes": [mode.inputs_hash for mode in modes],
             "surveys": surveys,
             "survey_plan_assets": survey_plan_assets,
-            "timetable_file_hashes": (
-                timetable_hashes if timetable_hashes is not None else _timetable_file_hashes(
-                    modes, scenario_context, parameters.run.n_steps,
-                )
-            ),
-            "road_geometry_hashes": (
-                road_geometry_hashes if road_geometry_hashes is not None else _road_geometry_hashes(
-                    modes, scenario_context, parameters.run.n_steps,
-                )
-            ),
             "parameters": parameters_for_cache,
             "is_weekday": is_weekday,
             "enabled": enabled,
             "scenario_member": scenario_context.computational_identity(),
             "expanded_scenarios_identity": expanded_scenarios_identity,
+            "iteration_cost_inputs": self.iteration_cost_inputs,
         }
-        run_context_hash = hash_inputs(run_context_inputs)
-        self._timetable_hashes = run_context_inputs["timetable_file_hashes"]
-        self._geometry_hashes = run_context_inputs["road_geometry_hashes"]
+        self.run_context = RunContext(run_context_inputs)
+        run_context_hash = self.run_context.inputs_hash
         checkpoint_parameters = {
             **parameters_for_cache,
             "run": {**parameters_for_cache["run"]},
@@ -234,7 +150,6 @@ class Run:
             "checkpoint_version": 40 if parameters.destination_sequences.sampling_method == "utility" else 35,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
-        self.run_context = SimpleNamespace(inputs_hash=run_context_hash)
         self.population = population
         self.activities = activities
         self.modes = modes
@@ -308,20 +223,6 @@ class Run:
             "run_context_hash": run_context_hash,
             "final_iteration_state": self.final_iteration_state,
         })
-
-    def _validate_external_inputs(self, *, fingerprints=None) -> None:
-        """Reject a run whose declared external files have changed in place."""
-        if (
-            _timetable_file_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps, fingerprints)
-            != self._timetable_hashes
-            or _road_geometry_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
-            != self._geometry_hashes
-            or _frozen_gtfs_inputs_changed(self.modes, fingerprints)
-        ):
-            raise RuntimeError(
-                "A timetable, GTFS source, or road geometry file changed after this model was created. "
-                "Create a new PopulationGroupDayTrips to use the changed input."
-            )
 
     def _execute(self) -> RunState:
         """Run the simulation and return its final state."""

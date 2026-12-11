@@ -17,7 +17,6 @@ from mobility.transport.graphs.modified.modifiers import speed_modifier
 from mobility.transport.modes.bicycle import BicycleMode
 from mobility.transport.modes.car import CarMode
 from mobility.transport.modes.core.osm_capacity_parameters import OSMCapacityParameters
-from mobility.trips.group_day_trips.core.run import _road_geometry_hashes
 
 
 def test_unnamed_modifier_sensitivity_gets_a_stable_mode_path():
@@ -48,15 +47,38 @@ def test_road_geometry_changes_invalidate_modifier_and_run_identity(tmp_path):
     geometry.write_bytes(b"geometry")
     attributes.write_bytes(b"first attributes")
     modifier = speed_modifier.NewRoadModifier(geometry)
-    mode = InMemoryAsset({"modifier": modifier})
-    first = _road_geometry_hashes([mode], "default", 2)
-    assert modifier.for_iteration(1) is modifier
+    bound = modifier.for_iteration(1)
+    assert bound is not modifier
+    assert bound.for_iteration(1) is bound
 
     attributes.write_bytes(b"changed attributes")
-    changed = modifier.for_iteration(1)
-    assert changed.inputs_hash != modifier.inputs_hash
-    assert _road_geometry_hashes([mode], "default", 2) != first
+    changed = bound.for_iteration(1)
+    assert changed.inputs_hash != bound.inputs_hash
     assert changed.for_iteration(1) is changed
+
+
+@pytest.mark.parametrize("modifier_class", [
+    speed_modifier.LimitedSpeedZonesModifier,
+    speed_modifier.RoadLaneNumberModifier,
+    speed_modifier.NewRoadModifier,
+])
+def test_geometry_modifiers_rebind_after_an_edit_without_reading_file_bytes(
+    tmp_path, monkeypatch, modifier_class,
+):
+    path = tmp_path / "roads.gpkg"
+    path.write_bytes(b"first")
+    modifier = modifier_class(path)
+    monkeypatch.setattr(pathlib.Path, "open", lambda *_args, **_kwargs: pytest.fail("unexpected file read"))
+    first = modifier.for_iteration(1)
+    # Use the OS API to make the edit without calling the patched reader.
+    import os
+    fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
+    try:
+        os.write(fd, b"longer edit")
+    finally:
+        os.close(fd)
+    second = modifier.for_iteration(1)
+    assert first.inputs_hash != second.inputs_hash
 
 
 def test_road_geometry_identity_selects_only_relevant_scenario(tmp_path):
@@ -66,10 +88,8 @@ def test_road_geometry_identity_selects_only_relevant_scenario(tmp_path):
     modifier = speed_modifier.NewRoadModifier(ParameterValue.by_scenario(
         default=str(geometry), project=str(geometry), other=str(missing),
     ))
-    mode = InMemoryAsset({"modifier": modifier})
-    actual = _road_geometry_hashes([mode], "project", 1)
-    assert list(actual) == [str(geometry)]
-    assert str(missing) not in actual
+    actual = modifier.for_iteration(1, "project").inputs["geometry_source"]
+    assert actual.path == geometry
 
 
 def test_speed_modifier_parameters_resolve_by_scenario_and_step():
@@ -273,6 +293,15 @@ def test_path_travel_costs_rebuild_the_graph_chain_for_resolved_modifiers(
         speed_modifier.NewRoadModifier(geometry)
     ]
     before = mode.for_iteration(1).inputs["travel_costs"].modified_path_graph.inputs_hash
+    from mobility.runtime.assets.external_file import ExternalFile
+    from mobility.runtime.assets.graph import build_asset_graph
+    from mobility.transport.costs.transport_costs import TransportCosts
+
+    cost = TransportCosts([mode]).for_iteration(1)
+    sources = [item for item in build_asset_graph(cost, include_node_data=False)
+               if isinstance(item, ExternalFile)]
+    assert [source.path for source in sources] == [geometry]
+    assert sources[0].snapshot is not None
     geometry.write_text("second", encoding="utf-8")
     after = mode.for_iteration(1).inputs["travel_costs"].modified_path_graph.inputs_hash
     assert before != after

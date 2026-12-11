@@ -79,6 +79,15 @@ class TransportCosts(InMemoryAsset):
             road_flow_asset=self.inputs["road_flow_asset"],
         )
 
+    def for_iterations(self, scenarios, iterations):
+        """Return distinct cost assets selected by the scenarios and iterations."""
+        assets = {}
+        for scenario in scenarios:
+            for iteration in iterations:
+                asset = self.for_iteration(iteration, scenario=scenario)
+                assets.setdefault((type(asset), asset.inputs_hash), asset)
+        return tuple(assets.values())
+
     def scenario_costs(self, scenarios: list[Scenario] | None, *, iteration: int) -> pl.DataFrame:
         """Compute free-flow OD costs for each scenario and sensitivity case.
 

@@ -20,6 +20,7 @@ class GroupDayTripsCoordinator:
         self.day_type_factory = day_type_factory
         self.pools = {}
         self._run_contexts = None
+        self._bound_input_identity = None
         self._fixed_parameters_hash = hash_inputs({"parameters": model.parameters})
         self._fixed_scenarios = tuple(model.scenarios)
         self._fixed_scenario_definitions = hash_inputs({"scenarios": model.scenario_definitions})
@@ -119,6 +120,24 @@ class GroupDayTripsCoordinator:
                 sorted(self.model.expanded_scenarios, key=lambda item: item.scenario_id), replication,
             )
         return self.pools[replication]
+
+    def bind_inputs(self):
+        """Refresh pools when their selected cost asset identities change."""
+        self.validate()
+        if all(hasattr(mode, "for_iteration") for mode in self.model.modes):
+            inputs = self.model._transport_costs.for_iterations(
+                self.model.expanded_scenarios, range(1, self.model.parameters.run.n_steps + 2),
+            )
+        else:
+            inputs = ()
+        identity = tuple(asset.inputs_hash for asset in inputs)
+        if identity != self._bound_input_identity and (
+            self._bound_input_identity is not None or self.pools
+        ):
+            self.pools.clear()
+            self._run_contexts = None
+        self._bound_input_identity = identity
+        return inputs
 
     @property
     def run_contexts(self):

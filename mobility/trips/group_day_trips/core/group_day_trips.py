@@ -10,7 +10,7 @@ from mobility.transport.costs.transport_costs import TransportCosts
 from ..results.results import GroupDayTripsResultPlanner
 from .parameters import GroupDayTripsParameters
 from .coordinator import GroupDayTripsCoordinator
-from .run import Run, _road_geometry_hashes, _timetable_file_hashes
+from .run import Run
 from .pooled_run import PooledRunAsset
 from mobility.activities import Activity, HomeActivity, OtherActivity
 from mobility.surveys import SurveyPlanAssets
@@ -40,17 +40,14 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     expanded_scenarios_identity = tuple(scenario.computational_identity() for scenario in scenarios)
     modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
              for mode in setup.modes]
-    scenario_inputs = tuple(
-        (
-            scenario,
-            _timetable_file_hashes(modes, scenario, parameters.run.n_steps),
-            _road_geometry_hashes(modes, scenario, parameters.run.n_steps),
-        )
-        for scenario in scenarios
-    )
+    costs = setup._transport_costs if all(a is b for a, b in zip(modes, setup.modes)) else TransportCosts(modes)
+    scenario_inputs = []
+    for scenario in scenarios:
+        selected_costs = costs.for_iterations((scenario,), range(1, parameters.run.n_steps + 2))
+        scenario_inputs.append((scenario, selected_costs))
     shared_search_inputs_hash = _shared_search_inputs_hash(
-        tuple((scenario.computational_identity(), timetable, road)
-              for scenario, timetable, road in scenario_inputs),
+        tuple((scenario.computational_identity(), costs)
+              for scenario, costs in scenario_inputs),
         setup.activities, modes,
     )
     logging.info(
@@ -60,9 +57,8 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     )
     selected_surveys = setup._prepare_surveys(setup.population, setup.surveys)
     survey_assets = SurveyPlanAssets(surveys=selected_surveys, activities=setup.activities, modes=modes)
-    costs = setup._transport_costs if all(a is b for a, b in zip(modes, setup.modes)) else TransportCosts(modes)
     runs = {}
-    for scenario, timetable_hashes, road_hashes in scenario_inputs:
+    for scenario, _ in scenario_inputs:
         run = Run(
             population=setup.population, transport_costs=costs, activities=setup.activities,
             modes=modes, surveys=selected_surveys, survey_plan_assets=survey_assets,
@@ -70,7 +66,6 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
             enabled=True, scenario=scenario,
             replication=replication, expanded_scenarios_identity=expanded_scenarios_identity,
             shared_search_inputs_hash=shared_search_inputs_hash,
-            timetable_hashes=timetable_hashes, road_geometry_hashes=road_hashes,
         )
         runs[scenario.scenario_id] = run
     pooled_run = PooledRunAsset(runs)

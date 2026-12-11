@@ -14,6 +14,8 @@ import requests
 from mobility.runtime.temporary import temporary_folder
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
+from mobility.runtime.assets.verified_file import VerifiedFile
 from mobility.runtime.io.download_file import clean_path, download_file
 from .gtfs_feed import GTFSFeed
 
@@ -82,8 +84,28 @@ class GTFSData(FileAsset):
 
     def is_update_needed(self):
         if self.cache_path["zip"].exists():
-            self.validate_file()
+            if self.inputs.get("sha256") is not None:
+                self._verified_file().ensure_verified(self.validate_file, self.write_metadata)
+            else:
+                self.validate_file()
         return super().is_update_needed()
+
+    def _verified_file(self):
+        return VerifiedFile(self.cache_path["zip"], self.cache_path["metadata"], self.inputs.get("sha256"))
+
+    def validate_for_reuse(self):
+        """Restore or verify a pinned archive before dependent work is reused."""
+        if self.inputs.get("sha256") is None:
+            return
+        path = self.cache_path["zip"]
+        if not path.is_file():
+            if is_planning():
+                raise PreviewRequiresExecution(f"A pinned GTFS archive must be restored: {path}")
+            self._get()
+        try:
+            self._verified_file().ensure_verified(self.validate_file, self.write_metadata)
+        except ValueError as exc:
+            raise RuntimeError(f"Managed input changed or is invalid: {path}") from exc
 
     def create_and_get_asset(self):
         # Snapshot creation already downloaded this URL to learn its checksum.
@@ -109,8 +131,14 @@ class GTFSData(FileAsset):
                 f"with excluded_gtfs_sources=[{source_id!r}]."
             ) from exc
 
+        verification = self._verified_file()
+        before = verification.fingerprint()
         checksum = self.validate_file()
+        if verification.fingerprint() != before:
+            raise RuntimeError(f"GTFS archive changed while it was being verified: {self.cache_path['zip']}")
         self.write_metadata(checksum)
+        if self.inputs.get("sha256") is not None:
+            verification.record(before, checksum)
         return self.cache_path
 
     def write_metadata(self, checksum=None):

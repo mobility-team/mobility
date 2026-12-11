@@ -107,7 +107,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         "scenario": run.scenario,
                         "sensitivity_case": run.sensitivity_case_id,
                         "replication": run.replication,
-                        "run_context_hash": run.run_context.inputs_hash,
+                        "run_context": run.run_context,
                     }
                     for run_key, run in self.runs.items()
                 ],

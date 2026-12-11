@@ -7,6 +7,7 @@ import pathlib
 import tempfile
 
 from .performance_trace import trace_simulation_step
+from mobility.runtime.assets.context import current_resolver
 
 
 class PooledRunCheckpoints:
@@ -102,33 +103,45 @@ class PooledRunCheckpoints:
         manifest_path = self._checkpoint_manifest_path(iteration)
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         flow_files = {}
-        for run_key, flows in (mnl_flows or {}).items():
-            path = manifest_path.with_name(f"{manifest_path.stem}_mnl_{run_key}.parquet")
-            temporary = path.with_suffix(".tmp")
-            try:
-                flows.write_parquet(temporary)
-                os.replace(temporary, path)
-            finally:
-                temporary.unlink(missing_ok=True)
-            flow_files[str(run_key)] = {"path": str(path)}
-        payload = json.dumps(
-            {
+        created_files = []
+        temporary_path = None
+        published = False
+        try:
+            # A previous manifest may still be read by another execution.
+            # Give new flow files unique names until the manifest is replaced.
+            for run_key, flows in (mnl_flows or {}).items():
+                fd, name = tempfile.mkstemp(
+                    prefix=f"{manifest_path.stem}_mnl_{run_key}_",
+                    suffix=".parquet", dir=manifest_path.parent,
+                )
+                os.close(fd)
+                path = pathlib.Path(name)
+                created_files.append(path)
+                flows.write_parquet(path)
+                flow_files[str(run_key)] = {"path": str(path)}
+            payload = json.dumps({
                 "version": 6,
                 "pooled_run_hash": self._pooled_run_checkpoint_hash,
                 "iteration": iteration,
                 "diagnostics": diagnostics or [],
                 "mnl_flows": flow_files,
-            },
-        )
-        fd, temporary_path = tempfile.mkstemp(
-            prefix=f".{manifest_path.name}.", suffix=".tmp", dir=manifest_path.parent
-        )
-        try:
+            })
+            fd, temporary_path = tempfile.mkstemp(
+                prefix=f".{manifest_path.name}.", suffix=".tmp", dir=manifest_path.parent
+            )
             with os.fdopen(fd, "w", encoding="utf-8") as file:
                 file.write(payload)
+            resolver = current_resolver.get()
+            if resolver is not None:
+                resolver.validate_dependencies(self)
             os.replace(temporary_path, manifest_path)
+            published = True
         finally:
-            pathlib.Path(temporary_path).unlink(missing_ok=True)
+            if temporary_path is not None:
+                pathlib.Path(temporary_path).unlink(missing_ok=True)
+            if not published:
+                for path in created_files:
+                    path.unlink(missing_ok=True)
 
     def _invalidate_checkpoint_manifests_from(self, iteration: int) -> None:
         """Invalidate this and later pooled-run states before recomputing a step."""

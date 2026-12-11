@@ -8,6 +8,7 @@ import pandas as pd
 import polars as pl
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.binding import bind_asset_graph
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.results.assets.metric import Metric
@@ -182,6 +183,7 @@ class AssetOutput(Output):
         bind = getattr(value, "bind_for_execution", None)
         if bind is not None:
             value = bind()
+        value = bind_asset_graph(value)
         if isinstance(value, (Metric, ScopedRunTable)) and value.results is not None:
             return value.results, value, ()
         return None, None, ((None, value),)

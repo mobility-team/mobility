@@ -3,6 +3,7 @@ from batch_test_support import resolve_for_test
 
 from types import SimpleNamespace
 from contextlib import contextmanager, nullcontext
+from pathlib import Path
 import json
 import gc
 import weakref
@@ -258,7 +259,7 @@ def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="publication failed"):
         coordinator._write_checkpoint_manifest(1)
     assert target.read_bytes() == original
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["manifest.json", "manifest_mnl_0.parquet"]
+    assert {path.name for path in tmp_path.iterdir()} == {"manifest.json", Path(saved["mnl_flows"]["0"]["path"]).name}
 
 
 def test_recomputing_a_step_invalidates_later_cohort_markers(tmp_path):
@@ -705,7 +706,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
         state_assets.append(asset)
 
     run = SimpleNamespace(
-        parameters=parameters, run_context=SimpleNamespace(inputs_hash="behavior-test"),
+        parameters=parameters, run_context=InMemoryAsset({"name": "behavior-test"}),
         scenario="default", sensitivity_case_id="default", replication=1,
         iterations=Iterations(run_inputs_hash="behavior-test", is_weekday=True, base_folder=tmp_path),
         initial_iteration_state=SimpleNamespace(get=lambda: initial, _get=lambda: initial),
@@ -882,7 +883,7 @@ def test_stable_replications_complete_the_configured_outer_iterations(monkeypatc
         for asset in states:
             asset._get = asset.get = lambda asset=asset: behavioral_state(20 + increment * asset.iteration)
         run = SimpleNamespace(
-            parameters=parameters, run_context=SimpleNamespace(inputs_hash=str(replication)),
+            parameters=parameters, run_context=InMemoryAsset({"replication": replication}),
             scenario="default", sensitivity_case_id="base", replication=replication,
             iterations=Iterations(run_inputs_hash=str(replication), is_weekday=True, base_folder=tmp_path),
             initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20), _get=lambda: behavioral_state(20)),
