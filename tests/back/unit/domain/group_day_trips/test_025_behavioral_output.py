@@ -465,6 +465,7 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
     coordinator._clear_step_inputs = lambda asset: None
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"{step}.json"
     coordinator._invalidate_checkpoint_manifests_from = lambda step: None
+    coordinator._begin_checkpoint_stage = lambda step: None
     calls = []
 
     def advance(step, states, **kwargs):
@@ -541,6 +542,7 @@ def test_resume_loads_only_requested_states_and_restart_state(
     coordinator._log_plan_distribution = lambda **kwargs: None
     coordinator._clear_step_inputs = lambda asset: None
     coordinator._invalidate_checkpoint_manifests_from = lambda step: None
+    coordinator._begin_checkpoint_stage = lambda step: None
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"{step}.json"
     for step in range(1, resume_step + 1):
         coordinator._checkpoint_manifest_path(step).write_text(json.dumps({

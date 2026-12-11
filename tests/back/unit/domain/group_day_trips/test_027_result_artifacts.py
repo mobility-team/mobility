@@ -75,6 +75,7 @@ def test_cached_waterfall_is_invalid_when_captured_events_are_missing(monkeypatc
 
 
 def test_waterfall_reports_missing_checkpoint_events_before_resume(tmp_path):
+    from contextlib import nullcontext
     import json
     from types import SimpleNamespace
     from mobility.trips.group_day_trips.results.waterfall import _WaterfallMetric
@@ -82,7 +83,8 @@ def test_waterfall_reports_missing_checkpoint_events_before_resume(tmp_path):
     manifest = tmp_path / "checkpoint.json"
     manifest.write_text(json.dumps({"version": 6, "pooled_run_hash": "run"}))
     coordinator = SimpleNamespace(_checkpoint_manifest_path=lambda step: manifest,
-                                  _pooled_run_checkpoint_hash="run")
+                                  _checkpoint_hash=lambda step: "run",
+                                  _using_checkpoint_locations=lambda manifest, step: nullcontext())
     state = SimpleNamespace(transition_events_asset=SimpleNamespace(is_update_needed=lambda: True))
     run = SimpleNamespace(pooled_run=coordinator, iteration_state_assets=[state],
                           parameters=SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True)))

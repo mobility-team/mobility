@@ -505,16 +505,18 @@ class Batch:
 
     @staticmethod
     def _coordinator_state(coordinators):
-        return [(item, dict(item.pools), item._run_contexts, item._bound_input_identity)
+        return [(item, dict(item.pools), item._run_contexts, item._bound_input_identity,
+                 getattr(item, "_bound_costs", None))
                 for item in coordinators]
 
     @staticmethod
     def _restore_coordinators(states):
-        for coordinator, pools, contexts, versions in states:
+        for coordinator, pools, contexts, versions, costs in states:
             coordinator.pools.clear()
             coordinator.pools.update(pools)
             coordinator._run_contexts = contexts
             coordinator._bound_input_identity = versions
+            coordinator._bound_costs = costs
 
     @staticmethod
     def _bind_sources(coordinators):
@@ -549,7 +551,7 @@ class Batch:
         except PreviewRequiresExecution as exc:
             # Existing pools can still identify local inputs even when a
             # different dependency needs execution before an exact plan.
-            roots = [pool for _, pools, _, _ in states for pool in pools.values()
+            roots = [pool for _, pools, _, _, _ in states for pool in pools.values()
                      if isinstance(pool, Asset)]
             with asset_planning_context(), asset_binding_context():
                 for coordinator in coordinators:
@@ -566,7 +568,7 @@ class Batch:
             # source-bound preview must not commit a temporary rebind.
             replaced_existing_pool = any(
                 pools and coordinator._bound_input_identity != versions
-                for coordinator, pools, _, versions in states
+                for coordinator, pools, _, versions, _ in states
             )
             if not preview_succeeded or source_versions or replaced_existing_pool:
                 self._restore_coordinators(states)

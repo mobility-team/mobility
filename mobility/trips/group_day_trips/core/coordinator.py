@@ -4,11 +4,13 @@ from contextvars import ContextVar
 from pydantic import BaseModel
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.context import current_bindings
 from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.runtime.assets.planning import PreviewRequiresExecution
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
 from mobility.runtime.scenarios import Scenario
+from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.results.results import ResultRun
 
 
@@ -22,6 +24,7 @@ class GroupDayTripsCoordinator:
         self.pools = {}
         self._run_contexts = None
         self._bound_input_identity = None
+        self._bound_costs = None
         self._fixed_parameters_hash = hash_inputs({"parameters": model.parameters})
         self._fixed_scenarios = tuple(model.scenarios)
         self._fixed_scenario_definitions = hash_inputs({"scenarios": model.scenario_definitions})
@@ -126,11 +129,25 @@ class GroupDayTripsCoordinator:
         """Refresh pools when their selected cost asset identities change."""
         self.validate()
         if all(hasattr(mode, "for_iteration") for mode in self.model.modes):
-            inputs = self.model._transport_costs.for_iterations(
-                self.model.expanded_scenarios, range(1, self.model.parameters.run.n_steps + 2),
-            )
+            modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                     for mode in self.model.modes]
+            costs = (self.model._transport_costs
+                     if all(a is b for a, b in zip(modes, self.model.modes)) else TransportCosts(modes))
+            schedules = {
+                scenario.scenario_id: tuple(
+                    costs.for_iteration(step, scenario=scenario)
+                    for step in range(1, self.model.parameters.run.n_steps + 2)
+                )
+                for scenario in self.model.expanded_scenarios
+            }
+            inputs = tuple({(type(cost), cost.inputs_hash): cost
+                            for schedule in schedules.values() for cost in schedule}.values())
+            bindings = current_bindings.get()
+            if bindings is not None:
+                bindings[("group_day_trips_cost_schedules", id(self.model))] = schedules
         else:
             inputs = ()
+            costs = None
         identity = tuple(asset.inputs_hash for asset in inputs)
         if identity != self._bound_input_identity and (
             self._bound_input_identity is not None or self.pools
@@ -138,6 +155,7 @@ class GroupDayTripsCoordinator:
             self.pools.clear()
             self._run_contexts = None
         self._bound_input_identity = identity
+        self._bound_costs = costs
         return inputs
 
     def available_inputs(self):

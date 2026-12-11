@@ -150,6 +150,80 @@ def test_same_batch_rebinds_downstream_asset_after_source_edit(tmp_path):
     assert (asset.inputs_hash, asset.cache_path) == (original_hash, original_path)
 
 
+def test_transport_costs_use_rebound_mode_inputs_after_a_file_edit(tmp_path):
+    import mobility
+    import polars as pl
+    from pydantic import BaseModel
+
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.transport.costs.transport_costs import TransportCosts
+
+    path = tmp_path / "cost.txt"
+    path.write_text("1", encoding="utf-8")
+
+    class Parameters(BaseModel):
+        name: str = "car"
+        multimodal: bool = False
+        ghg_intensity: float = 0.0
+
+    class GeneralizedCost(InMemoryAsset):
+        def _resolve(self, resolver, *args, **kwargs):
+            value = float(self.inputs["source"]._get().read_text(encoding="utf-8"))
+            return pl.DataFrame({"from": [1], "to": [2], "mode": ["car"],
+                                 "cost": [value], "distance": [1.0], "time": [1.0]})
+
+    cost = GeneralizedCost({"source": ExternalFile(path).bind_for_execution()})
+    mode = InMemoryAsset({"parameters": Parameters(), "generalized_cost": cost})
+    costs = TransportCosts([mode])
+    batch = mobility.batch(costs=mobility.outputs.asset(costs))
+    assert batch.compute()["costs"]["cost"].to_list() == [1.0]
+    path.write_text("20", encoding="utf-8")
+    assert batch.compute()["costs"]["cost"].to_list() == [20.0]
+
+
+def test_cost_variants_are_shared_across_steps_and_equivalent_cost_objects():
+    from pydantic import BaseModel
+
+    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.runtime.parameter_values import ParameterValue
+    from mobility.transport.costs.transport_costs import TransportCosts
+    from mobility.transport.modes.core.transport_mode import TransportMode
+
+    class Parameters(BaseModel):
+        name: str = "car"
+
+    class Mode(InMemoryAsset):
+        def __init__(self, value):
+            super().__init__({"parameters": Parameters(), "generalized_cost": InMemoryAsset({"value": value})})
+            self.calls = []
+
+        def for_iteration(self, iteration, scenario=None):
+            self.calls.append((scenario, iteration))
+            return self
+
+    constant = Mode(1)
+    with asset_binding_context():
+        first = TransportCosts([constant]).for_iterations(("default",), range(1, 5))
+        second = TransportCosts([constant]).for_iterations(("default",), range(1, 5))
+    assert first[0] is second[0]
+    # Custom mode implementations may depend on the step without declaring a
+    # ParameterValue, so they are called once per distinct step.
+    assert constant.calls == [("default", step) for step in range(1, 5)]
+
+    native = TransportMode(name="car", ghg_intensity=0.0,
+                           travel_costs=InMemoryAsset({}), generalized_cost=InMemoryAsset({}))
+    with asset_binding_context():
+        costs = TransportCosts([native])
+        assert costs.for_iteration(1, "default") is costs.for_iteration(4, "default")
+
+    varying = Mode(ParameterValue.by_step({1: 1, 3: 2}))
+    with asset_binding_context():
+        TransportCosts([varying]).for_iterations(("default",), range(1, 5))
+        TransportCosts([varying]).for_iterations(("default",), range(1, 5))
+    assert varying.calls == [("default", step) for step in range(1, 5)]
+
+
 def test_initial_source_checks_are_shared_but_publication_check_is_fresh(tmp_path, monkeypatch):
     from mobility.runtime.assets.context import asset_binding_context
 

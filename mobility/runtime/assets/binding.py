@@ -61,6 +61,9 @@ def bind_asset_graph(root):
                 if name not in inputs and name not in {"inputs", "inputs_hash", "value"}:
                     if id(item) in memo:
                         setattr(result, name, memo[id(item)])
+            rebind_attributes = getattr(result, "_rebind_execution_attributes", None)
+            if rebind_attributes is not None:
+                rebind_attributes(bind)
             if is_file_asset(value):
                 def renamed(path):
                     path = Path(path)

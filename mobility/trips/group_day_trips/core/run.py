@@ -100,14 +100,20 @@ class Run:
         replication: int = 0,
         expanded_scenarios_identity: object = None,
         shared_search_inputs_hash: object = None,
+        checkpoint_search_hashes: dict[int, str] | None = None,
+        iteration_cost_schedule: tuple | None = None,
     ) -> None:
         """Initialize a single weekday or weekend PopulationGroupDayTrips run."""
         scenario_context = scenario if isinstance(scenario, Scenario) else Scenario(name=scenario)
         if scenario_context.scenario_id is None:
             scenario_context = scenario_context._for_case(scenario_context.sensitivity_case, 0)
-        selected_costs = (transport_costs.for_iterations(
-            (scenario_context,), range(1, parameters.run.n_steps + 2),
-        ) if hasattr(transport_costs, "for_iterations") else (transport_costs,))
+        if iteration_cost_schedule is not None:
+            selected_costs = tuple({(type(cost), cost.inputs_hash): cost
+                                    for cost in iteration_cost_schedule}.values())
+        else:
+            selected_costs = (transport_costs.for_iterations(
+                (scenario_context,), range(1, parameters.run.n_steps + 2),
+            ) if hasattr(transport_costs, "for_iterations") else (transport_costs,))
         self.iteration_cost_inputs = selected_costs
         parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
@@ -150,6 +156,10 @@ class Run:
             "checkpoint_version": 40 if parameters.destination_sequences.sampling_method == "utility" else 35,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
+        checkpoint_base_inputs = {
+            key: value for key, value in checkpoint_run_context.items()
+            if key not in {"iteration_cost_inputs", "shared_search_inputs_hash"}
+        }
         self.population = population
         self.activities = activities
         self.modes = modes
@@ -173,6 +183,11 @@ class Run:
             is_weekday=is_weekday,
             base_folder=group_day_trips_folder,
         )
+        if checkpoint_search_hashes is not None:
+            self.iterations.checkpoint_hashes = {
+                step: hash_inputs({"run": checkpoint_base_inputs, "shared_search": shared_hash})
+                for step, shared_hash in checkpoint_search_hashes.items()
+            }
         self.initial_iteration_state = InitialIterationStateAsset(
             is_weekday=is_weekday,
             population=population,

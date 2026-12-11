@@ -86,7 +86,9 @@ class _AssetBox(BaseModel):
 
 
 def _fake_transport_costs(modes):
-    return SimpleNamespace(modes=modes, for_iterations=lambda *_args: ())
+    cost = SimpleNamespace(inputs_hash="cost")
+    return SimpleNamespace(modes=modes, for_iterations=lambda *_args: (cost,),
+                           for_iteration=lambda *_args, **_kwargs: cost)
 
 
 def _patch_group_day_trips_wrapper(monkeypatch):

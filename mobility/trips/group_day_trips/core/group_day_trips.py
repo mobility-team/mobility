@@ -5,6 +5,7 @@ import warnings
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.context import current_bindings
 from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes, prepare_scenarios
 from mobility.transport.costs.transport_costs import TransportCosts
 from ..results.results import GroupDayTripsResultPlanner
@@ -38,18 +39,40 @@ def _shared_search_inputs_hash(scenario_inputs, activities, modes):
 def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     """Build all expanded scenario members sharing one seed."""
     expanded_scenarios_identity = tuple(scenario.computational_identity() for scenario in scenarios)
-    modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
-             for mode in setup.modes]
-    costs = setup._transport_costs if all(a is b for a, b in zip(modes, setup.modes)) else TransportCosts(modes)
-    scenario_inputs = []
-    for scenario in scenarios:
-        selected_costs = costs.for_iterations((scenario,), range(1, parameters.run.n_steps + 2))
-        scenario_inputs.append((scenario, selected_costs))
+    costs = setup._coordinator._bound_costs
+    if costs is None:
+        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                 for mode in setup.modes]
+        costs = setup._transport_costs if all(a is b for a, b in zip(modes, setup.modes)) else TransportCosts(modes)
+    else:
+        modes = costs.modes
+    bindings = current_bindings.get()
+    schedules = bindings.get(("group_day_trips_cost_schedules", id(setup))) if bindings is not None else None
+    if schedules is None:
+        schedules = {
+            scenario.scenario_id: tuple(costs.for_iteration(step, scenario=scenario)
+                                        for step in range(1, parameters.run.n_steps + 2))
+            for scenario in scenarios
+        }
+
+    def distinct_costs(schedule):
+        return tuple({(type(cost), cost.inputs_hash): cost for cost in schedule}.values())
+
+    scenario_inputs = [(scenario, distinct_costs(schedules[scenario.scenario_id]))
+                       for scenario in scenarios]
     shared_search_inputs_hash = _shared_search_inputs_hash(
         tuple((scenario.computational_identity(), costs)
               for scenario, costs in scenario_inputs),
         setup.activities, modes,
     )
+    checkpoint_search_hashes = {
+        step: _shared_search_inputs_hash(
+            tuple((scenario.computational_identity(), distinct_costs(schedules[scenario.scenario_id][:step]))
+                  for scenario in scenarios),
+            setup.activities, modes,
+        )
+        for step in range(1, parameters.run.n_steps + 1)
+    }
     logging.info(
         "Pooled run | day_type=%s | scenarios=%s | replication=%s | seed=%s | steps=%s",
         day_type.value, [(item.name, item.sensitivity_case_id) for item in scenarios],
@@ -66,6 +89,8 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
             enabled=True, scenario=scenario,
             replication=replication, expanded_scenarios_identity=expanded_scenarios_identity,
             shared_search_inputs_hash=shared_search_inputs_hash,
+            checkpoint_search_hashes=checkpoint_search_hashes,
+            iteration_cost_schedule=schedules[scenario.scenario_id],
         )
         runs[scenario.scenario_id] = run
     pooled_run = PooledRunAsset(runs)
