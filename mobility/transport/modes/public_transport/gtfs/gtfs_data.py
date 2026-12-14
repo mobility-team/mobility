@@ -76,7 +76,7 @@ class GTFSData(FileAsset):
             "metadata": cache_path.with_suffix(".json"), "zip": cache_path,
         })
         # Preserve the ZIP path from the previous single-output asset.
-        self.cache_path["zip"] = zip_path
+        self.cache_path = {**self.cache_path, "zip": zip_path}
 
 
     def get_cached_asset(self):

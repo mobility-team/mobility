@@ -324,6 +324,31 @@ def test_gtfs_router_batch_defers_selection_and_reuses_bound_cache(tmp_path, sou
     assert len(source_run["downloads"]) == 2
 
 
+def test_gtfs_router_batch_reuses_existing_archives_without_download(tmp_path, source_run, monkeypatch):
+    import mobility
+    from mobility.runtime.assets.context import asset_binding_context
+
+    args = ("fixture", "city", "bus", "https://example.com/bus.zip", "2026-09-01", "archived", "first")
+    outside = GTFSData(*args)
+    with asset_binding_context():
+        inside = GTFSData(*args)
+        assert inside.cache_path == outside.cache_path
+
+    sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"],
+                          transport_zones=source_run["zones"])
+    resolve_for_test(sources)
+    assert len(source_run["downloads"]) == 2
+    data_module = import_module(GTFSData.__module__)
+    def offline(_url, path, **_kwargs):
+        assert path.exists(), "The existing archive was not reused"
+        return path
+
+    monkeypatch.setattr(data_module, "download_file", offline)
+    router = GTFSRouter(source_run["zones"], sources)
+    paths = mobility.batch(router=mobility.outputs.asset(router)).compute()["router"]
+    assert paths["stops_and_lines"].exists()
+
+
 def test_repeated_run_reuses_sqlite_zip_and_router(tmp_path, source_run):
     sources = GTFSSources("2026-09-01", tmp_path / "sources", ["fr"], transport_zones=source_run["zones"])
     router = GTFSRouter(source_run["zones"], sources)

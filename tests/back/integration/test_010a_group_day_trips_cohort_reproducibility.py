@@ -415,6 +415,7 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
     default_feed = tmp_path / "default-service.zip"
     default_feed.write_bytes(b"default timetable")
     setup = make_setup(test_data, congestion=True)
+    setup.parameters.outputs.checkpoint_each_step = True
     setup.parameters.run.n_steps_per_cost_update = 1
     # The file is an identity input only: constructing these requests does not
     # open it as a timetable or run the simulation.
@@ -438,7 +439,7 @@ def test_result_and_cohort_identity_include_other_scenario_timetable(test_data, 
             run.run_context.inputs_hash,
             run.iterations.run_inputs_hash,
             run.pooled_run.inputs_hash,
-            run.pooled_run._pooled_run_checkpoint_hash,
+            run.pooled_run._checkpoint_hash(1),
             metric.inputs_hash,
             run.iteration_state_assets[0].inputs_hash,
             run.iteration_transport_cost_assets[1].congestion_flows.inputs_hash,
@@ -629,6 +630,7 @@ def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_p
     default_road = tmp_path / "default-road.geojson"
     default_road.write_text("default geometry", encoding="utf-8")
     setup = make_setup(test_data, congestion=True)
+    setup.parameters.outputs.checkpoint_each_step = True
     setup.parameters.run.n_steps_per_cost_update = 1
     modifier = NewRoadModifier(mobility.ParameterValue.by_scenario(
         default=str(default_road), project=str(road),
@@ -641,7 +643,7 @@ def test_result_and_cohort_identity_include_other_scenario_road(test_data, tmp_p
         metric = _test_results(cohort, scenarios=["default"]).metrics.trip_count(by_variable="mode")
         return (
             run.run_context.inputs_hash, run.iterations.run_inputs_hash,
-            run.pooled_run._pooled_run_checkpoint_hash,
+            run.pooled_run._checkpoint_hash(1),
             metric.inputs_hash, run.iteration_state_assets[0].inputs_hash,
             run.iteration_transport_cost_assets[1].congestion_flows.inputs_hash,
         )
@@ -1749,6 +1751,12 @@ def test_extended_run_reuses_checkpoint_before_a_future_cost_change(test_data, r
     expected = first.collect()
     first.close()
 
+    # A cost change first used after the saved step must not discard it.
+    setup.modes[0] = mobility.CarMode(
+        zones, generalized_cost_parameters=mobility.GeneralizedCostParameters(
+            cost_of_distance=mobility.ParameterValue.by_step({1: 0.1, 3: 0.3}),
+        ),
+    )
     setup.parameters.run.n_steps = 2
     extended = _test_model(setup, scenarios=["default", "project"])
     batch = mobility.batch(rows=mobility.outputs.plan_steps(extended, scenario="default", steps=1))
@@ -1798,6 +1806,50 @@ def test_failed_checkpoint_replacement_preserves_previous_cohort(test_data, monk
     assert all(path.read_bytes() == content for path, content in old_files.items())
     restored = _test_run(_test_model(setup, scenarios=["default", "project"]), scenario="default")
     assert restored.pooled_run._prepare_checkpoint_resume() == 1
+
+
+def test_unrequested_scenario_edit_during_checkpoint_cannot_publish(test_data, monkeypatch, tmp_path):
+    class IsolatedIterations(Iterations):
+        def __init__(self, *, run_inputs_hash, is_weekday, base_folder):
+            super().__init__(run_inputs_hash=run_inputs_hash, is_weekday=is_weekday, base_folder=tmp_path)
+
+    def write_road(path, end):
+        path.write_text(json.dumps({
+            "type": "FeatureCollection",
+            "features": [{"type": "Feature", "properties": {},
+                          "geometry": {"type": "LineString", "coordinates": [[1.25, 45.83], end]}}],
+        }), encoding="utf-8")
+
+    monkeypatch.setattr("mobility.trips.group_day_trips.core.run.Iterations", IsolatedIterations)
+    baseline, project = tmp_path / "baseline.geojson", tmp_path / "project.geojson"
+    write_road(baseline, [1.251, 45.831])
+    write_road(project, [1.252, 45.832])
+    setup = make_setup(test_data, n_steps=1)
+    setup.parameters.outputs.checkpoint_each_step = True
+    setup.modes[0].inputs["travel_costs"].inputs["speed_modifiers"].append(
+        NewRoadModifier(mobility.ParameterValue.by_scenario(default=str(baseline), project=str(project)))
+    )
+    model = _test_model(setup, scenarios=["default", "project"])
+    batch = mobility.batch(rows=mobility.outputs.plan_steps(model, scenario="default", steps=1))
+    original_save = Run._save_checkpoint
+    edited = []
+
+    def edit_after_save(run, *args):
+        original_save(run, *args)
+        if not edited:
+            write_road(project, [1.254, 45.834])
+            edited.append(True)
+
+    monkeypatch.setattr(Run, "_save_checkpoint", edit_after_save)
+    with pytest.raises(RuntimeError, match="External input changed during execution"):
+        batch.compute()
+    assert edited and not list((tmp_path / "pooled-run-checkpoints").glob("*.json"))
+    monkeypatch.setattr(Run, "_save_checkpoint", original_save)
+    result = batch.compute()["rows"]
+    try:
+        assert result.collect().height > 0
+    finally:
+        result.close()
 
 
 @pytest.mark.usefixtures("internal_asset_execution")
@@ -2491,16 +2543,25 @@ def test_batch_preview_leaves_empty_project_untouched(test_data, tmp_path, monke
 
 
 def test_batch_runs_replications_in_order_with_their_seeds(test_data, monkeypatch):
+    from mobility.transport.costs.transport_costs import TransportCosts
+
     setup = make_setup(test_data, n_steps=1, n_replications=2)
     observed = []
+    selections = []
     original_advance = PooledRunAsset._advance_pooled_run_step
+    original_select = TransportCosts.for_iteration
 
     def record_advance(pool, step, *args, **kwargs):
         members = list(pool.runs.values())
         observed.append((members[0].replication, members[0].parameters.run.seed, len(members), step))
         return original_advance(pool, step, *args, **kwargs)
 
+    def record_select(costs, iteration, scenario=None):
+        selections.append((scenario.name, iteration))
+        return original_select(costs, iteration, scenario=scenario)
+
     monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_advance)
+    monkeypatch.setattr(TransportCosts, "for_iteration", record_select)
     monkeypatch.setattr(Metric, "is_update_needed", lambda self: True)
     request = mobility.batch(trips=mobility.outputs.trip_count(
         setup, scenario="project", steps=1, per_replication=True,
@@ -2509,9 +2570,12 @@ def test_batch_runs_replications_in_order_with_their_seeds(test_data, monkeypatc
     lanes = (preview["pooled_runs"] if preview["pooled_runs"] else
              preview["simulation_plans"][0]["lanes"])
     assert [lane["seed"] for lane in lanes] == [108, 109]
+    assert sorted(selections) == [(scenario, step) for scenario in ("default", "project") for step in (1, 2)]
+    selections.clear()
     result = request.compute()["trips"]
     assert result["replication"].unique().sort().to_list() == [0, 1]
     assert observed == [(0, 108, 2, 1), (1, 109, 2, 1)]
+    assert sorted(selections) == [(scenario, step) for scenario in ("default", "project") for step in (1, 2)]
 
 
 def test_warm_batch_inspects_each_replication_checkpoint_once(test_data, monkeypatch):

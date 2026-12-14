@@ -28,6 +28,15 @@ from mobility.runtime.assets.resolver import AssetResolver, asset_resolution_con
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 
 
+def checkpoint_members(manifest_path, run_keys):
+    generation = manifest_path.stem + "_test"
+    root = manifest_path.parent / "generations" / generation
+    return {"generation": generation, "members": {
+        str(key): {"directory": str(root / str(key)), "event_path": None, "event_hash": None}
+        for key in run_keys
+    }}
+
+
 def test_run_parameter_report_includes_upstream_settings():
     run = object.__new__(Run)
     settings = GroupDayTripsPlanUpdateParameters(n_warmup_steps=3)
@@ -198,7 +207,8 @@ def test_invalid_saved_diagnostics_are_treated_as_missing(tmp_path, contents):
 
 
 @pytest.mark.parametrize("contents,expected_resume", [
-    ('{"version": 6, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', True),
+    ('{"version": 7, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', True),
+    ('{"version": 6, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', False),
     ('{"version": 4, "pooled_run_hash": "other", "iteration": 1, "diagnostics": [], "mnl_flows": {}}', False),
     ('{"version": 4, "pooled_run_hash": "cohort", "iteration": 2, "diagnostics": [], "mnl_flows": {}}', False),
     ('{"version": 4, "pooled_run_hash": "cohort", "iteration": true, "diagnostics": [], "mnl_flows": {}}', False),
@@ -207,18 +217,25 @@ def test_invalid_saved_diagnostics_are_treated_as_missing(tmp_path, contents):
 ])
 def test_checkpoint_manifest_must_match_complete_cohort(tmp_path, contents, expected_resume):
     manifest = tmp_path / "manifest.json"
+    try:
+        data = json.loads(contents)
+        data.update(checkpoint_members(manifest, (0, 1)))
+        contents = json.dumps(data)
+    except ValueError:
+        pass
     manifest.write_text(contents, encoding="utf-8")
     loaders = [lambda: None, lambda: None]
     runs = {
         key: SimpleNamespace(
             iterations=SimpleNamespace(
+                checkpoint_directories={},
                 read_diagnostic=lambda step: {"step": step},
                 iteration=lambda step: SimpleNamespace(
                     checkpoint_assets=lambda: {"state": SimpleNamespace(is_update_needed=lambda: False)},
                     load_state=lambda: None,
                 )
             ),
-            iteration_state_assets=[SimpleNamespace(iteration=1, resume_checkpoint_loader=loaders[key])],
+            iteration_state_assets=[SimpleNamespace(iteration=1, resume_checkpoint_loader=loaders[key], transition_events_asset=None)],
         )
         for key in range(2)
     }
@@ -227,7 +244,7 @@ def test_checkpoint_manifest_must_match_complete_cohort(tmp_path, contents, expe
     coordinator.parameters = SimpleNamespace(
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False), run=SimpleNamespace(n_steps=2)
     )
-    coordinator._pooled_run_checkpoint_hash = "cohort"
+    coordinator._checkpoint_hashes = {1: "cohort", 2: "cohort"}
     coordinator._checkpoint_manifest_path = lambda iteration: manifest
     coordinator._prepare_checkpoint_resume()
     assert all(run.iteration_state_assets[0].resume_checkpoint_loader is not None
@@ -238,15 +255,23 @@ def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
     coordinator = object.__new__(PooledRunAsset)
     InMemoryAsset.__init__(coordinator, {})
     coordinator.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False))
-    coordinator._pooled_run_checkpoint_hash = "cohort"
+    coordinator._checkpoint_hashes = {1: "cohort"}
     target = tmp_path / "manifest.json"
     coordinator._checkpoint_manifest_path = lambda iteration: target
+    def stage(name):
+        root = tmp_path / name
+        root.mkdir()
+        coordinator._checkpoint_stage = {"root": root, "members": {}}
+
+    stage("first")
     coordinator._write_checkpoint_manifest(1)
     assert json.loads(target.read_text(encoding="utf-8")) == {
-        "version": 6, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {}
+        "version": 7, "pooled_run_hash": "cohort", "iteration": 1, "diagnostics": [], "mnl_flows": {},
+        "generation": "first", "members": {},
     }
 
     diagnostics = [{"flow_change_by_mode": [{"category": "car", "trips": 2.0, "flow_change_index": 0.1}]}]
+    stage("second")
     coordinator._write_checkpoint_manifest(1, diagnostics=diagnostics, mnl_flows={0: pl.DataFrame({"volume": [2.0]})})
     saved = json.loads(target.read_text(encoding="utf-8"))
     assert list(saved["diagnostics"][0]["flow_change_by_mode"][0]) == ["category", "trips", "flow_change_index"]
@@ -257,15 +282,69 @@ def test_checkpoint_manifest_is_published_atomically(tmp_path, monkeypatch):
         raise OSError("publication failed")
 
     monkeypatch.setattr("mobility.trips.group_day_trips.core.pooled_run_checkpoints.os.replace", fail_replace)
+    stage("failed")
     with pytest.raises(OSError, match="publication failed"):
         coordinator._write_checkpoint_manifest(1)
     assert target.read_bytes() == original
-    assert {path.name for path in tmp_path.iterdir()} == {"manifest.json", Path(saved["mnl_flows"]["0"]["path"]).name}
+    assert Path(saved["mnl_flows"]["0"]["path"]).is_file()
+
+
+def test_invalid_checkpoint_member_does_not_change_live_locations(tmp_path):
+    coordinator = object.__new__(PooledRunAsset)
+    coordinator.parameters = SimpleNamespace(
+        outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False), run=SimpleNamespace(n_steps=1),
+    )
+    coordinator._checkpoint_hashes = {1: "cohort"}
+    coordinator._checkpoint_manifest_path = lambda step: tmp_path / "manifest.json"
+    coordinator.runs = {}
+    for key in (0, 1):
+        state = SimpleNamespace(iteration=1, transition_events_asset=None)
+        coordinator.runs[key] = SimpleNamespace(
+            iterations=Iterations(run_inputs_hash=str(key), is_weekday=True, base_folder=tmp_path),
+            iteration_state_assets=[state],
+        )
+    manifest = coordinator._checkpoint_manifest_path(1)
+    payload = {"version": 7, "pooled_run_hash": "cohort", "iteration": 1,
+               "diagnostics": [], "mnl_flows": {}, **checkpoint_members(manifest, (0, 1))}
+    payload["members"]["1"]["directory"] = 123
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    assert coordinator._find_checkpoint_resume(needs_mnl_flows=False) == 0
+    assert all(not run.iterations.checkpoint_directories for run in coordinator.runs.values())
+    assert all(run.iteration_state_assets[0].transition_events_asset is None for run in coordinator.runs.values())
+
+
+def test_removing_a_cohort_deletes_all_of_its_checkpoint_generations(tmp_path):
+    def make_coordinator():
+        pool = object.__new__(PooledRunAsset)
+        InMemoryAsset.__init__(pool, {})
+        pool.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=False))
+        pool._checkpoint_hashes = {1: "cohort"}
+        pool.runs = {0: SimpleNamespace(
+            iterations=Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path),
+            iteration_state_assets=[SimpleNamespace(transition_events_asset=None)],
+        )}
+        return pool
+
+    pool = make_coordinator()
+    generations = []
+    for value in (1, 2):
+        pool._begin_checkpoint_stage(1)
+        root = pool._checkpoint_stage["root"]
+        (root / "state").write_text(str(value), encoding="utf-8")
+        pool._write_checkpoint_manifest(1, mnl_flows={0: pl.DataFrame({"value": [value]})})
+        manifest = json.loads(pool._checkpoint_manifest_path(1).read_text(encoding="utf-8"))
+        assert Path(manifest["mnl_flows"]["0"]["path"]).parent == root
+        generations.append(root)
+    unrelated = generations[0].parent / "another_cohort_iteration_1_keep"
+    unrelated.mkdir()
+    make_coordinator().remove_checkpoint_manifests()
+    assert all(not root.exists() for root in generations)
+    assert unrelated.exists()
 
 
 def test_recomputing_a_step_invalidates_later_cohort_markers(tmp_path):
     coordinator = object.__new__(PooledRunAsset)
-    coordinator._pooled_run_checkpoint_hash = "cohort"
+    coordinator._checkpoint_hashes = {1: "cohort", 2: "cohort", 3: "cohort"}
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"cohort_iteration_{step}.json"
     for step in (1, 2, 3):
         coordinator._checkpoint_manifest_path(step).write_text("{}", encoding="utf-8")
@@ -280,15 +359,16 @@ def test_resume_requires_final_inner_flows_only_when_requested(tmp_path):
         outputs=SimpleNamespace(cache_step_events=False), run=SimpleNamespace(n_steps=1),
     )
     coordinator.runs = {0: SimpleNamespace(iterations=SimpleNamespace(read_diagnostic=lambda step: {"step": step}))}
-    coordinator._pooled_run_checkpoint_hash = "cohort"
+    coordinator._checkpoint_hashes = {1: "cohort"}
     manifest = tmp_path / "manifest.json"
     coordinator._checkpoint_manifest_path = lambda step: manifest
     manifest.write_text(json.dumps({
-        "version": 6, "pooled_run_hash": "cohort", "iteration": 1,
+        "version": 7, "pooled_run_hash": "cohort", "iteration": 1,
         "diagnostics": [], "mnl_flows": {"0": {"path": str(tmp_path / "missing.parquet")}},
     }), encoding="utf-8")
-    assert coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False)
-    assert not coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=True)
+    contents = json.loads(manifest.read_text(encoding="utf-8"))
+    assert coordinator._checkpoint_manifest_matches(1, contents, needs_mnl_flows=False)
+    assert not coordinator._checkpoint_manifest_matches(1, contents, needs_mnl_flows=True)
 
 
 def test_resume_requires_recorded_diagnostics_only_for_history_requests(tmp_path):
@@ -298,15 +378,16 @@ def test_resume_requires_recorded_diagnostics_only_for_history_requests(tmp_path
     )
     iterations = Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path)
     coordinator.runs = {0: SimpleNamespace(iterations=iterations)}
-    coordinator._pooled_run_checkpoint_hash = "cohort"
+    coordinator._checkpoint_hashes = {1: "cohort"}
     manifest = tmp_path / "manifest.json"
     coordinator._checkpoint_manifest_path = lambda step: manifest
-    manifest.write_text(json.dumps({"version": 6, "pooled_run_hash": "cohort", "iteration": 1,
+    manifest.write_text(json.dumps({"version": 7, "pooled_run_hash": "cohort", "iteration": 1,
                                     "diagnostics": [], "mnl_flows": {}}), encoding="utf-8")
-    assert coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False)
-    assert not coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False, record_diagnostics=True)
+    contents = json.loads(manifest.read_text(encoding="utf-8"))
+    assert coordinator._checkpoint_manifest_matches(1, contents, needs_mnl_flows=False)
+    assert not coordinator._checkpoint_manifest_matches(1, contents, needs_mnl_flows=False, record_diagnostics=True)
     iterations.write_diagnostic(1, diagnostic_row(1))
-    assert coordinator._checkpoint_manifest_matches(1, needs_mnl_flows=False, record_diagnostics=True)
+    assert coordinator._checkpoint_manifest_matches(1, contents, needs_mnl_flows=False, record_diagnostics=True)
 
 
 @pytest.mark.parametrize("error", [OSError("disk failure"), KeyboardInterrupt()])
@@ -339,7 +420,7 @@ def test_missing_transition_events_disable_resume_for_the_whole_cohort(tmp_path)
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=True),
         run=SimpleNamespace(n_steps=1),
     )
-    coordinator._pooled_run_checkpoint_hash = "cohort"
+    coordinator._checkpoint_hashes = {1: "cohort"}
     coordinator._checkpoint_manifest_path = lambda iteration: tmp_path / "manifest.json"
     states = []
     coordinator.runs = {}
@@ -348,9 +429,17 @@ def test_missing_transition_events_disable_resume_for_the_whole_cohort(tmp_path)
         event_path = tmp_path / f"events-{key}"
         state_path.write_bytes(b"state")
         event_path.write_bytes(b"events")
+        class Event:
+            def __init__(self, path):
+                self.cache_path = path
+                self.inputs_hash = "events"
+
+            def is_update_needed(self):
+                return not self.cache_path.exists()
+
         state = SimpleNamespace(
             iteration=1, resume_checkpoint_loader=lambda: None,
-            transition_events_asset=SimpleNamespace(cache_path=event_path, is_update_needed=lambda path=event_path: not path.exists()),
+            transition_events_asset=Event(event_path),
         )
         states.append(state)
         checkpoint = SimpleNamespace(checkpoint_assets=lambda path=state_path: {
@@ -359,11 +448,15 @@ def test_missing_transition_events_disable_resume_for_the_whole_cohort(tmp_path)
         coordinator.runs[key] = SimpleNamespace(
             iteration_state_assets=[state],
             iterations=SimpleNamespace(
+                checkpoint_directories={},
                 read_diagnostic=lambda step: {"step": step},
                 iteration=lambda iteration, checkpoint=checkpoint: checkpoint,
             ),
         )
 
+    coordinator._begin_checkpoint_stage(1)
+    for state in states:
+        state.transition_events_asset.cache_path.write_bytes(b"events")
     coordinator._write_checkpoint_manifest(1, mnl_flows={key: pl.DataFrame() for key in coordinator.runs})
     coordinator._prepare_checkpoint_resume()
     assert all(state.resume_checkpoint_loader is not None for state in states)
@@ -382,7 +475,7 @@ def test_resume_uses_last_complete_shared_step(tmp_path, missing_kind, missing_s
         outputs=SimpleNamespace(checkpoint_each_step=True, cache_step_events=True),
         run=SimpleNamespace(n_steps=10),
     )
-    coordinator._pooled_run_checkpoint_hash = "cohort"
+    coordinator._checkpoint_hashes = {step: "cohort" for step in range(1, 11)}
     coordinator._checkpoint_manifest_path = lambda step: tmp_path / f"{step}.json"
     coordinator.runs = {}
     for key in (0, 1):
@@ -399,20 +492,23 @@ def test_resume_uses_last_complete_shared_step(tmp_path, missing_kind, missing_s
                 load_state=lambda: None,
             )
         coordinator.runs[key] = SimpleNamespace(
-            iteration_state_assets=states, iterations=SimpleNamespace(iteration=checkpoint, read_diagnostic=lambda step: {"step": step}),
+            iteration_state_assets=states, iterations=SimpleNamespace(checkpoint_directories={}, iteration=checkpoint, read_diagnostic=lambda step: {"step": step}),
         )
     for step in range(1, 11):
         if missing_kind == "manifest" and step == missing_step:
             continue
         flows = {}
         if step == 10:
+            root = tmp_path / "generations" / (coordinator._checkpoint_manifest_path(step).stem + "_test")
+            root.mkdir(parents=True, exist_ok=True)
             for key in (0, 1):
-                path = tmp_path / f"flow-{key}.parquet"
+                path = root / f"flow-{key}.parquet"
                 path.touch()
                 flows[str(key)] = {"path": str(path)}
         coordinator._checkpoint_manifest_path(step).write_text(json.dumps({
-            "version": 6, "pooled_run_hash": "cohort", "iteration": step,
+            "version": 7, "pooled_run_hash": "cohort", "iteration": step,
             "diagnostics": [], "mnl_flows": flows,
+            **checkpoint_members(coordinator._checkpoint_manifest_path(step), (0, 1)),
         }), encoding="utf-8")
     assert coordinator._prepare_checkpoint_resume() == expected
     for run in coordinator.runs.values():
@@ -499,6 +595,7 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
     saved["total_loss"] = 123.0
     run.iterations.write_diagnostic(1, saved)
     coordinator._prepare_checkpoint_resume = lambda **kwargs: 1
+    coordinator._resume_manifests = (json.loads(coordinator._checkpoint_manifest_path(1).read_text()),)
     consumed = []
     recorded = []
     resumed = coordinator._run_steps(resolver=None, step_consumer=lambda step, result: (
@@ -550,6 +647,10 @@ def test_resume_loads_only_requested_states_and_restart_state(
         }), encoding="utf-8")
         for run in runs.values():
             run.iterations.write_diagnostic(step, diagnostic_row(step))
+    coordinator._resume_manifests = tuple(
+        json.loads(coordinator._checkpoint_manifest_path(step).read_text())
+        for step in range(1, resume_step + 1)
+    )
 
     def advance(step, states, **kwargs):
         advanced.append(step)

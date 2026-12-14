@@ -57,30 +57,44 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     bindings = current_bindings.get()
     schedules = bindings.get(("group_day_trips_cost_schedules", id(setup))) if bindings is not None else None
     if schedules is None:
-        schedules = {
-            scenario.scenario_id: tuple(costs.for_iteration(step, scenario=scenario)
-                                        for step in range(1, parameters.run.n_steps + 2))
-            for scenario in scenarios
-        }
+        schedules = setup._coordinator.select_cost_schedules(costs)
+        if bindings is not None:
+            bindings[("group_day_trips_cost_schedules", id(setup))] = schedules
 
-    def distinct_costs(schedule):
-        return tuple({(type(cost), cost.inputs_hash): cost for cost in schedule}.values())
-
-    scenario_inputs = [(scenario, distinct_costs(schedules[scenario.scenario_id]))
+    scenario_inputs = [(scenario, schedules[scenario.scenario_id])
                        for scenario in scenarios]
-    shared_search_inputs_hash = _shared_search_inputs_hash(
-        tuple((scenario.computational_identity(), costs)
-              for scenario, costs in scenario_inputs),
-        setup.activities, modes,
-    )
-    checkpoint_search_hashes = {
-        step: _shared_search_inputs_hash(
-            tuple((scenario.computational_identity(), distinct_costs(schedules[scenario.scenario_id][:step]))
-                  for scenario in scenarios),
+    shared_key = ("group_day_trips_shared_search_hash", id(setup))
+    shared_search_inputs_hash = bindings.get(shared_key) if bindings is not None else None
+    if shared_search_inputs_hash is None:
+        shared_search_inputs_hash = _shared_search_inputs_hash(
+            tuple((scenario.computational_identity(), costs)
+                  for scenario, costs in scenario_inputs),
             setup.activities, modes,
         )
-        for step in range(1, parameters.run.n_steps + 1)
-    }
+        if bindings is not None:
+            bindings[shared_key] = shared_search_inputs_hash
+    checkpoint_search_hashes = None
+    if parameters.outputs.checkpoint_each_step:
+        key = ("group_day_trips_checkpoint_hashes", id(setup))
+        checkpoint_search_hashes = bindings.get(key) if bindings is not None else None
+        if checkpoint_search_hashes is None:
+            prefix = hash_inputs({
+                "version": 2,
+                "members": expanded_scenarios_identity,
+                "activities": [activity.inputs for activity in setup.activities],
+            })
+            checkpoint_search_hashes = {}
+            for step in range(1, parameters.run.n_steps + 1):
+                selected = [schedules[scenario.scenario_id][step - 1] for scenario in scenarios]
+                prefix = hash_inputs({
+                    "previous": prefix,
+                    "costs": tuple((effective_inputs_hash(cost),
+                                    tuple(effective_inputs_hash(mode) for mode in cost.modes))
+                                   for cost in selected),
+                })
+                checkpoint_search_hashes[step] = prefix
+            if bindings is not None:
+                bindings[key] = checkpoint_search_hashes
     logging.info(
         "Pooled run | day_type=%s | scenarios=%s | replication=%s | seed=%s | steps=%s",
         day_type.value, [(item.name, item.sensitivity_case_id) for item in scenarios],

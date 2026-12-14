@@ -81,7 +81,7 @@ def test_waterfall_reports_missing_checkpoint_events_before_resume(tmp_path):
     from mobility.trips.group_day_trips.results.waterfall import _WaterfallMetric
 
     manifest = tmp_path / "checkpoint.json"
-    manifest.write_text(json.dumps({"version": 6, "pooled_run_hash": "run"}))
+    manifest.write_text(json.dumps({"version": 7, "pooled_run_hash": "run"}))
     coordinator = SimpleNamespace(_checkpoint_manifest_path=lambda step: manifest,
                                   _checkpoint_hash=lambda step: "run",
                                   _using_checkpoint_locations=lambda manifest, step: nullcontext())

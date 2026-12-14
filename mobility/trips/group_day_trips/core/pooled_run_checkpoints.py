@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from copy import copy
 
 from .performance_trace import trace_simulation_step
-from mobility.runtime.assets.context import current_resolver
+from mobility.runtime.assets.context import asset_binding_context, current_bindings, current_resolver
 from mobility.runtime.assets.resolver import asset_resolution_context
 
 
@@ -18,15 +18,13 @@ class PooledRunCheckpoints:
     """Checkpoint operations using the pooled runs, parameters and identity."""
 
     def _checkpoint_hash(self, iteration: int) -> str:
-        return getattr(self, "_checkpoint_hashes", {}).get(iteration, self._pooled_run_checkpoint_hash)
+        return self._checkpoint_hashes[iteration]
 
     def _begin_checkpoint_stage(self, iteration: int) -> None:
         """Write a replacement cohort beside, not over, its previous state."""
-        if not all(hasattr(run.iterations, "checkpoint_directories") for run in self.runs.values()):
-            return
         folder = self._checkpoint_manifest_path(iteration).parent / "generations"
         folder.mkdir(parents=True, exist_ok=True)
-        root = pathlib.Path(tempfile.mkdtemp(prefix="checkpoint-", dir=folder))
+        root = pathlib.Path(tempfile.mkdtemp(prefix=f"{self._checkpoint_manifest_path(iteration).stem}_", dir=folder))
         previous = {}
         members = {}
         self._checkpoint_stage = {"iteration": iteration, "root": root,
@@ -69,21 +67,51 @@ class PooledRunCheckpoints:
         self._checkpoint_stage = None
 
     def _apply_checkpoint_locations(self, manifest, iteration):
+        generation = manifest["generation"]
+        prefix = self._checkpoint_manifest_path(iteration).stem + "_"
+        if (not isinstance(generation, str) or pathlib.Path(generation).name != generation
+                or not generation.startswith(prefix)):
+            raise ValueError("Checkpoint generation is invalid.")
+        root = self._checkpoint_manifest_path(iteration).parent / "generations" / generation
+        members = manifest["members"]
+        if not isinstance(members, dict) or set(members) != {str(key) for key in self.runs}:
+            raise ValueError("Checkpoint members do not match the cohort.")
+        for key, member in members.items():
+            if (not isinstance(member, dict) or not {"directory", "event_path", "event_hash"} <= member.keys()
+                    or not isinstance(member.get("directory"), str)
+                    or not isinstance(member.get("event_path"), (str, type(None)))
+                    or not isinstance(member.get("event_hash"), (str, type(None)))
+                    or ((member["event_path"] is None) != (member["event_hash"] is None))):
+                raise ValueError("Checkpoint member paths are invalid.")
+            if pathlib.Path(member["directory"]).resolve() != (root / key).resolve():
+                raise ValueError("Checkpoint state is outside its generation.")
+            if member["event_path"] is not None and pathlib.Path(member["event_path"]).resolve().parent != (root / "events").resolve():
+                raise ValueError("Checkpoint events are outside their generation.")
+        flows = manifest.get("mnl_flows")
+        if not isinstance(flows, dict) or any(
+            not isinstance(item, dict) or not isinstance(item.get("path"), str)
+            or pathlib.Path(item["path"]).resolve().parent != root.resolve()
+            for item in flows.values()
+        ):
+            raise ValueError("Checkpoint flows are outside their generation.")
         previous = {}
+        replacements = {}
         for key, run in self.runs.items():
-            member = manifest.get("members", {}).get(str(key))
-            if member is None or not hasattr(run.iterations, "checkpoint_directories"):
-                continue
+            member = members[str(key)]
             directories = run.iterations.checkpoint_directories
             state = run.iteration_state_assets[iteration - 1]
             previous[key] = (directories.get(iteration), state.transition_events_asset)
-            directories[iteration] = pathlib.Path(member["directory"])
+            event = state.transition_events_asset
             if state.transition_events_asset is not None and member.get("event_path"):
                 event = copy(state.transition_events_asset)
-                event.inputs_hash = member.get("event_hash", event.inputs_hash)
+                event.inputs_hash = member["event_hash"]
                 event.cache_path = pathlib.Path(member["event_path"])
                 event.hash_path = pathlib.Path(member["event_path"]).with_suffix(".inputs-hash")
-                state.transition_events_asset = event
+            replacements[key] = (pathlib.Path(member["directory"]), event)
+        for key, (directory, event) in replacements.items():
+            run = self.runs[key]
+            run.iterations.checkpoint_directories[iteration] = directory
+            run.iteration_state_assets[iteration - 1].transition_events_asset = event
         return previous
 
     @contextmanager
@@ -104,24 +132,32 @@ class PooledRunCheckpoints:
         """Inspect the last complete cohort checkpoint without changing run state."""
         if not self.parameters.outputs.checkpoint_each_step:
             return 0
-        resume_iteration = 0
+        manifests = []
         for iteration in range(1, self.parameters.run.n_steps + 1):
             try:
                 manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
+                if (not isinstance(manifest, dict) or manifest.get("version") != 7
+                        or type(manifest.get("iteration")) is not int
+                        or manifest["iteration"] != iteration
+                        or manifest.get("pooled_run_hash") != self._checkpoint_hash(iteration)):
+                    break
                 with self._using_checkpoint_locations(manifest, iteration):
-                    complete = self._checkpoint_manifest_matches(iteration, needs_mnl_flows=needs_mnl_flows,
+                    complete = self._checkpoint_manifest_matches(iteration, manifest=manifest, needs_mnl_flows=needs_mnl_flows,
                                                                  record_diagnostics=record_diagnostics) and all(
                         not asset.is_update_needed()
                         for run in self.runs.values()
                         for asset in run.iterations.iteration(iteration).checkpoint_assets().values()
                     )
-            except (OSError, ValueError, UnicodeError, KeyError, TypeError, AttributeError):
+            except (OSError, ValueError, UnicodeError, KeyError, TypeError, AttributeError, IndexError):
                 complete = False
             if not complete:
                 break
-            resume_iteration = iteration
+            manifests.append(manifest)
 
-        return resume_iteration
+        bindings = current_bindings.get()
+        if bindings is not None:
+            bindings[("checkpoint_manifests", id(self), needs_mnl_flows, record_diagnostics)] = tuple(manifests)
+        return len(manifests)
 
     def _prepare_checkpoint_resume(self, *, needs_mnl_flows: bool = True, record_diagnostics: bool = False,
                                    resume_iteration: int | None = None) -> int:
@@ -129,18 +165,23 @@ class PooledRunCheckpoints:
         if not self.parameters.outputs.checkpoint_each_step:
             return 0
         self._clear_resume_checkpoint_loaders()
-        if resume_iteration is None:
-            resume_iteration = self._find_checkpoint_resume(
-                needs_mnl_flows=needs_mnl_flows, record_diagnostics=record_diagnostics,
-            )
+        with asset_binding_context():
+            bindings = current_bindings.get()
+            key = ("checkpoint_manifests", id(self), needs_mnl_flows, record_diagnostics)
+            if resume_iteration is None or key not in bindings:
+                available = self._find_checkpoint_resume(
+                    needs_mnl_flows=needs_mnl_flows, record_diagnostics=record_diagnostics,
+                )
+                resume_iteration = available if resume_iteration is None else min(resume_iteration, available)
+            manifests = bindings.get(key, ())[:resume_iteration]
+        self._resume_manifests = manifests
 
         for run in self.runs.values():
             for state_asset in run.iteration_state_assets:
                 if state_asset.iteration <= resume_iteration:
                     state_asset.resume_checkpoint_loader = run.iterations.iteration(state_asset.iteration).load_state
 
-        for iteration in range(1, resume_iteration + 1):
-            manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
+        for iteration, manifest in enumerate(manifests, 1):
             self._apply_checkpoint_locations(manifest, iteration)
 
         if resume_iteration:
@@ -163,13 +204,12 @@ class PooledRunCheckpoints:
             f"{self._checkpoint_hash(iteration)}_iteration_{iteration}.json"
         )
 
-    def _checkpoint_manifest_matches(self, iteration: int, *, needs_mnl_flows: bool = True,
+    def _checkpoint_manifest_matches(self, iteration: int, manifest, *, needs_mnl_flows: bool = True,
                                      record_diagnostics: bool = False) -> bool:
         """Verify the pooled-run identity and required files before resuming."""
-        manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
         return (
             isinstance(manifest, dict)
-            and manifest.get("version") == 6
+            and manifest.get("version") == 7
             and manifest.get("pooled_run_hash") == self._checkpoint_hash(iteration)
             and type(manifest.get("iteration")) is int
             and manifest.get("iteration") == iteration
@@ -202,10 +242,12 @@ class PooledRunCheckpoints:
         try:
             # A previous manifest may still be read by another execution.
             # Give new flow files unique names until the manifest is replaced.
+            stage = self._checkpoint_stage
+            flow_folder = stage["root"]
             for run_key, flows in (mnl_flows or {}).items():
                 fd, name = tempfile.mkstemp(
                     prefix=f"{manifest_path.stem}_mnl_{run_key}_",
-                    suffix=".parquet", dir=manifest_path.parent,
+                    suffix=".parquet", dir=flow_folder,
                 )
                 os.close(fd)
                 path = pathlib.Path(name)
@@ -213,13 +255,13 @@ class PooledRunCheckpoints:
                 flows.write_parquet(path)
                 flow_files[str(run_key)] = {"path": str(path)}
             payload = json.dumps({
-                "version": 6,
+                "version": 7,
                 "pooled_run_hash": self._checkpoint_hash(iteration),
                 "iteration": iteration,
                 "diagnostics": diagnostics or [],
                 "mnl_flows": flow_files,
-                **({"members": self._checkpoint_stage["members"]}
-                   if getattr(self, "_checkpoint_stage", None) is not None else {}),
+                "members": stage["members"],
+                "generation": stage["root"].name,
             })
             fd, temporary_path = tempfile.mkstemp(
                 prefix=f".{manifest_path.name}.", suffix=".tmp", dir=manifest_path.parent
@@ -230,9 +272,8 @@ class PooledRunCheckpoints:
                 resolver.validate_dependencies(self)
             os.replace(temporary_path, manifest_path)
             published = True
-            if getattr(self, "_checkpoint_stage", None) is not None:
-                self._checkpoint_stage = None
-                self._invalidate_checkpoint_manifests_from(iteration + 1)
+            self._checkpoint_stage = None
+            self._invalidate_checkpoint_manifests_from(iteration + 1)
         finally:
             if temporary_path is not None:
                 pathlib.Path(temporary_path).unlink(missing_ok=True)
@@ -242,34 +283,15 @@ class PooledRunCheckpoints:
 
     def _invalidate_checkpoint_manifests_from(self, iteration: int) -> None:
         """Invalidate this and later pooled-run states before recomputing a step."""
-        folder = self._checkpoint_manifest_path(1).parent
-        if getattr(self, "_checkpoint_hashes", None):
-            for step in self._checkpoint_hashes:
-                if step >= iteration:
-                    self._checkpoint_manifest_path(step).unlink(missing_ok=True)
-            return
-        prefix = f"{self._pooled_run_checkpoint_hash}_iteration_"
-        for path in folder.glob(f"{prefix}*.json"):
-            step = path.stem.removeprefix(prefix)
-            if step.isdigit() and int(step) >= iteration:
-                path.unlink(missing_ok=True)
+        for step in self._checkpoint_hashes:
+            if step >= iteration:
+                self._checkpoint_manifest_path(step).unlink(missing_ok=True)
 
     def remove_checkpoint_manifests(self) -> None:
         """Remove this pooled run's completion markers and saved flows."""
-        manifest_folder = self._checkpoint_manifest_path(1).parent
-        if manifest_folder.exists():
-            if getattr(self, "_checkpoint_hashes", None):
-                for step in self._checkpoint_hashes:
-                    manifest = self._checkpoint_manifest_path(step)
-                    manifest.unlink(missing_ok=True)
-                    for flow_path in manifest_folder.glob(f"{manifest.stem}_mnl_*.parquet"):
-                        flow_path.unlink()
-                return
-            for manifest_path in manifest_folder.glob(
-                f"{self._pooled_run_checkpoint_hash}_iteration_*.json"
-            ):
-                manifest_path.unlink()
-            for flow_path in manifest_folder.glob(
-                f"{self._pooled_run_checkpoint_hash}_iteration_*_mnl_*.parquet"
-            ):
-                flow_path.unlink()
+        for step in self._checkpoint_hashes:
+            manifest = self._checkpoint_manifest_path(step)
+            manifest.unlink(missing_ok=True)
+            for folder in (manifest.parent / "generations").glob(f"{manifest.stem}_*"):
+                if folder.is_dir() and not folder.is_symlink():
+                    shutil.rmtree(folder)

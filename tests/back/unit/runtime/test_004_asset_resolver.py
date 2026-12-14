@@ -73,6 +73,22 @@ def test_single_asset_is_executed_by_a_batch(tmp_path):
     assert mobility.batch(value=mobility.outputs.asset(asset)).compute() == {"value": "created-single"}
 
 
+def test_stale_chain_is_rebuilt_without_repeated_descendant_searches(tmp_path, monkeypatch):
+    import networkx as nx
+    import mobility.runtime.assets.resolver as resolver_module
+
+    _reset_counts()
+    node = None
+    for index in range(100):
+        node = _CountingFileAsset(name=f"asset-{index}", cache_folder=tmp_path, child=node)
+    monkeypatch.setattr(nx, "descendants", lambda *args: pytest.fail("repeated descendant search"))
+    monkeypatch.setattr(resolver_module, "record_file_asset_use", lambda asset: None)
+    with asset_resolution_context():
+        assert node._get() == "created-asset-99"
+    assert len(_CountingFileAsset.create_calls) == 100
+    assert all(count == 1 for count in _CountingFileAsset.status_checks.values())
+
+
 def test_persistent_domain_assets_declare_their_policy():
     from mobility.spatial.transport_zones import TransportZones
     from mobility.surveys.survey_plan_steps import MobilitySurveyPlanSteps

@@ -53,6 +53,7 @@ class _FakeRun:
         self.run_context = InMemoryAsset({"context": context_hash})
         self.iterations = SimpleNamespace(
             run_inputs_hash=context_hash,
+            checkpoint_hash_for_step=lambda step: context_hash,
         )
         self.iteration_state_assets = []
         base = Path("cache") / ("weekday" if is_weekday else "weekend")
@@ -86,9 +87,9 @@ class _AssetBox(BaseModel):
 
 
 def _fake_transport_costs(modes):
-    cost = SimpleNamespace(inputs_hash="cost")
-    return SimpleNamespace(modes=modes, for_iterations=lambda *_args: (cost,),
-                           for_iteration=lambda *_args, **_kwargs: cost)
+    cost = InMemoryAsset({"name": "cost"})
+    cost.modes = []
+    return SimpleNamespace(modes=modes, for_iteration=lambda *_args, **_kwargs: cost)
 
 
 def _patch_group_day_trips_wrapper(monkeypatch):
@@ -311,7 +312,7 @@ def test_group_day_trips_wrapper_forwards_opt_in_iteration_checkpoints(monkeypat
 
         population=_make_population("fr"),
         modes=[object()],
-        activities=[object()],
+        activities=[InMemoryAsset({})],
         surveys=[_FakeSurvey("fr")],
         parameters=GroupDayTripsParameters(
             outputs=GroupDayTripsOutputParameters(checkpoint_each_step=True),
@@ -321,6 +322,34 @@ def test_group_day_trips_wrapper_forwards_opt_in_iteration_checkpoints(monkeypat
     weekday_run = wrapper._run_for_scenario("weekday")
 
     assert weekday_run.parameters.outputs.checkpoint_each_step is True
+
+
+@pytest.mark.parametrize("checkpoints,expected_hashes", [(False, 0), (True, 3)])
+def test_checkpoint_prefixes_are_shared_across_replications(monkeypatch, checkpoints, expected_hashes):
+    from mobility.runtime.assets.context import asset_binding_context
+
+    _patch_group_day_trips_wrapper(monkeypatch)
+    model = PopulationGroupDayTrips(
+        population=_make_population("fr"), modes=[object()], activities=[InMemoryAsset({})],
+        surveys=[_FakeSurvey("fr")],
+        parameters=GroupDayTripsParameters(
+            run=GroupDayTripsRunParameters(n_steps=3, n_replications=2),
+            outputs=GroupDayTripsOutputParameters(checkpoint_each_step=checkpoints),
+        ),
+    )
+    calls = []
+    original = group_day_trips_module.hash_inputs
+
+    def count(inputs):
+        if "previous" in inputs:
+            calls.append(inputs)
+        return original(inputs)
+
+    monkeypatch.setattr(group_day_trips_module, "hash_inputs", count)
+    with asset_binding_context():
+        model._run_for_scenario("weekday", replication=0)
+        model._run_for_scenario("weekday", replication=1)
+    assert len(calls) == expected_hashes
 
 
 def test_parameters_seed_for_replication_uses_default_run_index_seeds():

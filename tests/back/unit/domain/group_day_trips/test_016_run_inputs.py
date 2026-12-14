@@ -20,6 +20,9 @@ class _MemoryAsset(InMemoryAsset):
     def __init__(self, name):
         super().__init__({"name": name})
 
+    def for_iteration(self, iteration, scenario=None):
+        return self
+
 
 class _FinalStateAsset(FileAsset):
     def __init__(self, cache_folder):

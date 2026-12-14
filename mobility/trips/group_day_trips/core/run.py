@@ -107,14 +107,10 @@ class Run:
         scenario_context = scenario if isinstance(scenario, Scenario) else Scenario(name=scenario)
         if scenario_context.scenario_id is None:
             scenario_context = scenario_context._for_case(scenario_context.sensitivity_case, 0)
-        if iteration_cost_schedule is not None:
-            selected_costs = tuple({(type(cost), cost.inputs_hash): cost
-                                    for cost in iteration_cost_schedule}.values())
-        else:
-            selected_costs = (transport_costs.for_iterations(
-                (scenario_context,), range(1, parameters.run.n_steps + 2),
-            ) if hasattr(transport_costs, "for_iterations") else (transport_costs,))
-        self.iteration_cost_inputs = selected_costs
+        self.iteration_cost_schedule = (iteration_cost_schedule if iteration_cost_schedule is not None else
+                                        tuple(transport_costs.for_iteration(step, scenario=scenario_context)
+                                              for step in range(1, parameters.run.n_steps + 2)))
+        self.iteration_cost_inputs = tuple({id(cost): cost for cost in self.iteration_cost_schedule}.values())
         parameters_for_cache = parameters.model_dump(mode="python", context={"asset_hash": True})
         parameters_for_cache["outputs"].pop("checkpoint_each_step", None)
         parameters_for_cache["outputs"].pop("record_step_metrics", None)
@@ -153,12 +149,12 @@ class Run:
             # Other cohort members can change this run's shared candidates.
             "shared_search_inputs_hash": shared_search_inputs_hash,
             # Compact candidate checkpoints use a different set of files.
-            "checkpoint_version": 40 if parameters.destination_sequences.sampling_method == "utility" else 35,
+            "checkpoint_version": 41 if parameters.destination_sequences.sampling_method == "utility" else 36,
         }
         checkpoint_run_hash = hash_inputs(checkpoint_run_context)
         checkpoint_base_inputs = {
             key: value for key, value in checkpoint_run_context.items()
-            if key not in {"iteration_cost_inputs", "shared_search_inputs_hash"}
+            if key not in {"modes", "iteration_cost_inputs", "shared_search_inputs_hash"}
         }
         self.population = population
         self.activities = activities
@@ -199,8 +195,7 @@ class Run:
             initial_transport_costs=IterationTransportCostsAsset(
                 is_weekday=is_weekday,
                 iteration=1,
-                transport_costs=transport_costs,
-                scenario=scenario_context,
+                transport_costs=self.iteration_cost_schedule[0],
                 previous_state=None,
                 n_steps_per_cost_update=parameters.run.n_steps_per_cost_update,
             ),
@@ -239,11 +234,12 @@ class Run:
         })
 
     def _save_checkpoint(self, checkpoint, state, rng_state):
-        """Publish each saved state only while its cohort inputs stay valid."""
-        dependency = self.pooled_run if self.pooled_run is not None else self.run_context
+        """Save state into the unpublished cohort checkpoint generation."""
+        if self.pooled_run is None or self.pooled_run._checkpoint_stage is None:
+            raise RuntimeError("Checkpoint state requires an active cohort generation.")
         with asset_resolution_context(get_current_asset_resolver()) as resolver:
-            with resolver.publication_dependencies([dependency]):
-                checkpoint.save_state(state, rng_state)
+            resolver.validate_dependencies(self.pooled_run, checked=resolver.validated_dependencies)
+            checkpoint.save_state(state, rng_state)
 
     def _execute(self) -> RunState:
         """Run the simulation and return its final state."""
@@ -326,8 +322,7 @@ class Run:
             resolved_transport_costs = IterationTransportCostsAsset(
                 is_weekday=is_weekday,
                 iteration=iteration_index,
-                transport_costs=transport_costs,
-                scenario=scenario,
+                transport_costs=self.iteration_cost_schedule[iteration_index - 1],
                 previous_state=(None if iteration_index == 1 else previous_state),
                 n_steps_per_cost_update=parameters.run.n_steps_per_cost_update,
             )

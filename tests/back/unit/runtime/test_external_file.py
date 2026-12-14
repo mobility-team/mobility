@@ -517,47 +517,76 @@ def test_transport_costs_use_updated_inputs_after_a_file_edit(tmp_path):
     assert batch.compute()["costs"]["cost"].to_list() == [20.0]
 
 
-def test_cost_variants_are_shared_across_steps_and_equivalent_cost_objects():
+def test_coordinator_selects_one_ordered_cost_schedule():
     from pydantic import BaseModel
+    from types import SimpleNamespace
 
-    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.context import asset_binding_context, current_bindings
     from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-    from mobility.runtime.parameter_values import ParameterValue
     from mobility.transport.costs.transport_costs import TransportCosts
-    from mobility.transport.modes.core.transport_mode import TransportMode
+    from mobility.trips.group_day_trips.core.coordinator import GroupDayTripsCoordinator
 
     class Parameters(BaseModel):
         name: str = "car"
 
     class Mode(InMemoryAsset):
-        def __init__(self, value):
-            super().__init__({"parameters": Parameters(), "generalized_cost": InMemoryAsset({"value": value})})
+        def __init__(self):
+            super().__init__({"parameters": Parameters(), "generalized_cost": InMemoryAsset({"value": 1})})
             self.calls = []
 
         def for_iteration(self, iteration, scenario=None):
             self.calls.append((scenario, iteration))
             return self
 
-    constant = Mode(1)
+    mode = Mode()
+    scenarios = [SimpleNamespace(scenario_id=0), SimpleNamespace(scenario_id=1)]
+    model = SimpleNamespace(modes=[mode], _transport_costs=TransportCosts([mode]),
+                            expanded_scenarios=scenarios, parameters=SimpleNamespace(run=SimpleNamespace(n_steps=2)))
+    coordinator = object.__new__(GroupDayTripsCoordinator)
+    coordinator.model = model
+    coordinator.validate = lambda: None
+    coordinator._bound_input_identity = None
+    coordinator.pools = {}
     with asset_binding_context():
-        first = TransportCosts([constant]).for_iterations(("default",), range(1, 5))
-        second = TransportCosts([constant]).for_iterations(("default",), range(1, 5))
-    assert first[0] is second[0]
-    # Custom mode implementations may depend on the step without declaring a
-    # ParameterValue, so they are called once per distinct step.
-    assert constant.calls == [("default", step) for step in range(1, 5)]
+        coordinator.bind_inputs()
+        schedules = current_bindings.get()[("group_day_trips_cost_schedules", id(model))]
+        assert all(cost is schedules[0][0] for schedule in schedules.values() for cost in schedule)
+    assert mode.calls == [(scenario, step) for scenario in scenarios for step in (1, 2, 3)]
 
-    native = TransportMode(name="car", ghg_intensity=0.0,
-                           travel_costs=InMemoryAsset({}), generalized_cost=InMemoryAsset({}))
-    with asset_binding_context():
-        costs = TransportCosts([native])
-        assert costs.for_iteration(1, "default") is costs.for_iteration(4, "default")
 
-    varying = Mode(ParameterValue.by_step({1: 1, 3: 2}))
-    with asset_binding_context():
-        TransportCosts([varying]).for_iterations(("default",), range(1, 5))
-        TransportCosts([varying]).for_iterations(("default",), range(1, 5))
-    assert varying.calls == [("default", step) for step in range(1, 5)]
+def test_coordinator_keeps_modes_with_the_same_generalized_cost():
+    from pydantic import BaseModel
+    from types import SimpleNamespace
+
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.transport.costs.transport_costs import TransportCosts
+    from mobility.trips.group_day_trips.core.coordinator import GroupDayTripsCoordinator
+
+    class Parameters(BaseModel):
+        name: str = "car"
+        occupancy: int = 1
+
+    shared_cost = InMemoryAsset({"value": 1})
+    first = InMemoryAsset({"parameters": Parameters(occupancy=1), "generalized_cost": shared_cost})
+    second = InMemoryAsset({"parameters": Parameters(occupancy=2), "generalized_cost": shared_cost})
+
+    class Mode(InMemoryAsset):
+        def for_iteration(self, iteration, scenario=None):
+            return first if iteration == 1 else second
+
+    mode = Mode({"parameters": Parameters(), "generalized_cost": shared_cost})
+    model = SimpleNamespace(modes=[mode], _transport_costs=TransportCosts([mode]),
+                            expanded_scenarios=[SimpleNamespace(scenario_id=0)],
+                            parameters=SimpleNamespace(run=SimpleNamespace(n_steps=1)))
+    coordinator = object.__new__(GroupDayTripsCoordinator)
+    coordinator.model = model
+    coordinator.validate = lambda: None
+    coordinator._bound_input_identity = None
+    coordinator.pools = {}
+    inputs = coordinator.bind_inputs()
+    assert len(inputs) == 2
+    assert inputs[0].inputs_hash == inputs[1].inputs_hash
+    assert [cost.modes[0] for cost in inputs] == [first, second]
 
 
 def test_initial_source_checks_are_shared_but_publication_check_is_fresh(tmp_path, monkeypatch):
@@ -889,12 +918,24 @@ def test_changed_source_cannot_publish_a_valid_cache_marker(tmp_path):
 def test_run_checks_the_complete_cohort_while_saving_a_checkpoint(tmp_path):
     from types import SimpleNamespace
 
+    from mobility.runtime.assets.context import asset_binding_context
     from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.trips.group_day_trips.core.pooled_run_checkpoints import PooledRunCheckpoints
     from mobility.trips.group_day_trips.core.run import Run
 
     path = tmp_path / "other-scenario.gpkg"
     path.write_bytes(b"first")
-    cohort = InMemoryAsset({"other_member": ExternalFile(path).bind_for_execution()})
+    class Pool(InMemoryAsset, PooledRunCheckpoints):
+        def __init__(self):
+            super().__init__({"other_member": ExternalFile(path).bind_for_execution()})
+            self.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True))
+            self._checkpoint_hashes = {1: "pool"}
+            self._checkpoint_stage = {"root": tmp_path, "members": {}}
+
+        def _checkpoint_manifest_path(self, iteration):
+            return tmp_path / "checkpoint.json"
+
+    cohort = Pool()
 
     class CheckpointAsset(FileAsset):
         def __init__(self):
@@ -912,9 +953,11 @@ def test_run_checks_the_complete_cohort_while_saving_a_checkpoint(tmp_path):
     run = object.__new__(Run)
     run.pooled_run = cohort
     checkpoint = SimpleNamespace(save_state=lambda state, rng: asset._get())
-    with pytest.raises(RuntimeError, match="changed during execution"):
+    with asset_binding_context(), asset_resolution_context():
         run._save_checkpoint(checkpoint, None, None)
-    assert not asset.hash_path.exists()
+        with pytest.raises(RuntimeError, match="changed during execution"):
+            cohort._write_checkpoint_manifest(1)
+    assert not cohort._checkpoint_manifest_path(1).exists()
 
 
 def test_changed_source_preserves_a_previously_published_checkpoint(tmp_path):
@@ -933,23 +976,80 @@ def test_changed_source_preserves_a_previously_published_checkpoint(tmp_path):
         def __init__(self):
             super().__init__({"source": source})
             self.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True))
-            self._pooled_run_checkpoint_hash = "pool"
+            self._checkpoint_hashes = {1: "pool"}
 
         def _checkpoint_manifest_path(self, iteration):
             return tmp_path / "checkpoint.json"
 
     pool = Pool()
+    first_stage = tmp_path / "first"
+    first_stage.mkdir()
+    pool._checkpoint_stage = {"root": first_stage, "members": {}}
     with asset_resolution_context():
         pool._write_checkpoint_manifest(1, mnl_flows={0: pl.DataFrame({"value": [1]})})
     manifest = pool._checkpoint_manifest_path(1)
     previous = manifest.read_bytes()
     old_flow = Path(json.loads(previous)["mnl_flows"]["0"]["path"])
     path.write_bytes(b"changed contents")
+    second_stage = tmp_path / "second"
+    second_stage.mkdir()
+    pool._checkpoint_stage = {"root": second_stage, "members": {}}
     with asset_resolution_context(), pytest.raises(RuntimeError, match="changed during execution"):
         pool._write_checkpoint_manifest(1, mnl_flows={0: pl.DataFrame({"value": [2]})})
     assert manifest.read_bytes() == previous
     assert pl.read_parquet(old_flow)["value"].to_list() == [1]
-    assert list(tmp_path.glob("checkpoint_mnl_*.parquet")) == [old_flow]
+    assert list(first_stage.glob("checkpoint_mnl_*.parquet")) == [old_flow]
+    assert not list(second_stage.iterdir())
+
+
+def test_staged_checkpoint_checks_cohort_at_publication(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.trips.group_day_trips.core.pooled_run_checkpoints import PooledRunCheckpoints
+    from mobility.trips.group_day_trips.core.run import Run
+
+    path = tmp_path / "source.txt"
+    path.write_text("source", encoding="utf-8")
+    source = ExternalFile(path).bind_for_execution()
+    calls = []
+    original_metadata = ExternalFile._metadata
+
+    def metadata(item):
+        calls.append(item.path)
+        return original_metadata(item)
+
+    monkeypatch.setattr(ExternalFile, "_metadata", metadata)
+
+    class Pool(InMemoryAsset, PooledRunCheckpoints):
+        def __init__(self):
+            super().__init__({"source": source})
+            self.parameters = SimpleNamespace(outputs=SimpleNamespace(checkpoint_each_step=True))
+            self._checkpoint_hashes = {1: "pool"}
+            self._checkpoint_stage = {"root": tmp_path, "members": {}}
+
+        def _checkpoint_manifest_path(self, iteration):
+            return tmp_path / "checkpoint.json"
+
+    class StateFile(FileAsset):
+        def __init__(self, number):
+            super().__init__({"number": number}, tmp_path / f"state-{number}.txt")
+
+        def create_and_get_asset(self):
+            self.cache_path.write_text("state", encoding="utf-8")
+            return self.cache_path
+
+        def get_cached_asset(self):
+            return self.cache_path
+
+    pool = Pool()
+    run = object.__new__(Run)
+    run.pooled_run = pool
+    checkpoint = SimpleNamespace(save_state=lambda state, rng: [StateFile(i)._get() for i in range(3)])
+    with asset_binding_context(), asset_resolution_context():
+        run._save_checkpoint(checkpoint, None, None)
+        pool._write_checkpoint_manifest(1)
+    assert len(calls) == 3
 
 
 def test_real_pool_checks_sources_of_unselected_members(tmp_path, monkeypatch):
@@ -969,7 +1069,7 @@ def test_real_pool_checks_sources_of_unselected_members(tmp_path, monkeypatch):
         return SimpleNamespace(
             replication=0, scenario=scenario, sensitivity_case_id="base",
             parameters=parameters, run_context=InMemoryAsset({"identity": identity}),
-            iterations=SimpleNamespace(run_inputs_hash=identity),
+            iterations=SimpleNamespace(run_inputs_hash=identity, checkpoint_hash_for_step=lambda step: identity),
         )
 
     selected = run("default", "a")
@@ -978,6 +1078,9 @@ def test_real_pool_checks_sources_of_unselected_members(tmp_path, monkeypatch):
     pool = PooledRunAsset({0: selected, 1: unselected})
     manifest = tmp_path / "checkpoint.json"
     monkeypatch.setattr(pool, "_checkpoint_manifest_path", lambda iteration: manifest)
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    pool._checkpoint_stage = {"root": stage, "members": {}}
     path.write_bytes(b"changed contents")
     with pytest.raises(RuntimeError, match="changed during execution"):
         pool._write_checkpoint_manifest(1)
@@ -989,7 +1092,6 @@ def test_selected_files_are_discovered_from_cost_asset_graph(tmp_path):
     from mobility.runtime.assets.in_memory_asset import InMemoryAsset
     from mobility.runtime.parameter_values import ParameterValue
     from mobility.transport.graphs.modified.modifiers.speed_modifier import NewRoadModifier
-    from mobility.transport.costs.transport_costs import TransportCosts
 
     default = tmp_path / "default.gpkg"
     project = tmp_path / "project.gpkg"
@@ -999,13 +1101,11 @@ def test_selected_files_are_discovered_from_cost_asset_graph(tmp_path):
 
     class Costs:
         modes = ()
-        for_iterations = TransportCosts.for_iterations
-
         def for_iteration(self, iteration, scenario):
             return InMemoryAsset({"modifier": modifier.for_iteration(iteration, scenario)})
 
-    costs = Costs().for_iterations(("default", "project"), (1, 2))
+    costs = [Costs().for_iteration(step, scenario) for scenario in ("default", "project") for step in (1, 2)]
     sources = bound_sources(costs)
-    assert len(costs) == 2
+    assert len(sources) == 2
     assert {source.path for source in sources} == {default, project}
     assert all(source.snapshot is not None for source in sources)

@@ -148,7 +148,6 @@ def test_cost_graph_tracks_the_selected_timetable_at_each_step(tmp_path):
     from mobility.runtime.assets.external_file import ExternalFile
     from mobility.runtime.assets.external_file import bound_sources
     from mobility.runtime.parameter_values import resolve_parameter_values
-    from mobility.transport.costs.transport_costs import TransportCosts
 
     feed = tmp_path / "service.zip"
     feed.write_bytes(b"first")
@@ -158,21 +157,22 @@ def test_cost_graph_tracks_the_selected_timetable_at_each_step(tmp_path):
     )
 
     class Costs:
-        for_iterations = TransportCosts.for_iterations
-
         def for_iteration(self, iteration, scenario):
             selected = resolve_parameter_values(paths, iteration=iteration, scenario=scenario)
             return InMemoryAsset({"sources": [ExternalFile(path).bind_for_execution()
                                               for path in selected or []]})
 
-    assert bound_sources(Costs().for_iterations(("default",), range(1, 4))) == ()
-    first = bound_sources(Costs().for_iterations(("project",), range(1, 4)))
+    def selected(scenario, steps):
+        return [Costs().for_iteration(step, scenario) for step in steps]
+
+    assert bound_sources(selected("default", range(1, 4))) == ()
+    first = bound_sources(selected("project", range(1, 4)))
     assert [source.path for source in first] == [feed]
     feed.write_bytes(b"changed contents")
-    changed = bound_sources(Costs().for_iterations(("project",), range(1, 4)))
+    changed = bound_sources(selected("project", range(1, 4)))
     assert changed[0].inputs_hash != first[0].inputs_hash
     # Final costs may use the timetable selected just after the last step.
-    assert bound_sources(Costs().for_iterations(("project",), range(1, 3)))
+    assert bound_sources(selected("project", range(1, 3)))
 
 
 @pytest.mark.parametrize("generated", [False, True])
@@ -252,7 +252,8 @@ def test_gtfs_files_are_selected_for_each_scenario_and_iteration(
 
     from mobility.runtime.assets.external_file import bound_sources
     from mobility.transport.costs.transport_costs import TransportCosts
-    cohort_costs = TransportCosts([mode]).for_iterations(("default", "serm"), range(1, 7))
+    costs = TransportCosts([mode])
+    cohort_costs = [costs.for_iteration(step, scenario) for scenario in ("default", "serm") for step in range(1, 7)]
     cohort_sources = bound_sources(cohort_costs)
     assert [source.path for source in cohort_sources] == ([] if generated else [extra_feed])
 

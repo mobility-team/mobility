@@ -126,33 +126,40 @@ class GroupDayTripsCoordinator:
             )
         return self.pools[replication]
 
+    def select_cost_schedules(self, costs):
+        """Select and share the costs used at each scenario step."""
+        variants = {}
+        schedules = {}
+        for scenario in self.model.expanded_scenarios:
+            schedule = []
+            for step in range(1, self.model.parameters.run.n_steps + 2):
+                selected = costs.for_iteration(step, scenario=scenario)
+                key = (effective_inputs_hash(selected),
+                       tuple(effective_inputs_hash(mode) for mode in selected.modes))
+                schedule.append(variants.setdefault(key, selected))
+            schedules[scenario.scenario_id] = tuple(schedule)
+        return schedules
+
     def bind_inputs(self):
         """Refresh pools when their selected cost asset identities change."""
         self.validate()
-        if all(hasattr(mode, "for_iteration") for mode in self.model.modes):
-            modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
-                     for mode in self.model.modes]
-            costs = (self.model._transport_costs
-                     if all(a is b for a, b in zip(modes, self.model.modes)) else TransportCosts(modes))
-            schedules = {
-                scenario.scenario_id: tuple(
-                    costs.for_iteration(step, scenario=scenario)
-                    for step in range(1, self.model.parameters.run.n_steps + 2)
-                )
-                for scenario in self.model.expanded_scenarios
-            }
-            inputs = tuple({(type(cost), effective_inputs_hash(cost)): cost
-                            for schedule in schedules.values() for cost in schedule}.values())
-            identity = tuple((scenario.scenario_id,
-                              tuple(effective_inputs_hash(cost) for cost in schedules[scenario.scenario_id]))
-                             for scenario in self.model.expanded_scenarios)
-            bindings = current_bindings.get()
-            if bindings is not None:
-                bindings[("group_day_trips_cost_schedules", id(self.model))] = schedules
-        else:
-            inputs = ()
-            costs = None
-            identity = ()
+        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                 for mode in self.model.modes]
+        costs = (self.model._transport_costs
+                 if all(a is b for a, b in zip(modes, self.model.modes)) else TransportCosts(modes))
+        schedules = self.select_cost_schedules(costs)
+        def cost_identity(cost):
+            return (type(cost), effective_inputs_hash(cost),
+                    tuple(effective_inputs_hash(mode) for mode in cost.modes))
+
+        inputs = tuple({cost_identity(cost): cost
+                        for schedule in schedules.values() for cost in schedule}.values())
+        identity = tuple((scenario.scenario_id,
+                          tuple(cost_identity(cost) for cost in schedules[scenario.scenario_id]))
+                         for scenario in self.model.expanded_scenarios)
+        bindings = current_bindings.get()
+        if bindings is not None:
+            bindings[("group_day_trips_cost_schedules", id(self.model))] = schedules
         if identity != self._bound_input_identity and (
             self._bound_input_identity is not None or self.pools
         ):

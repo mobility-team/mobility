@@ -7,9 +7,6 @@ import logging
 import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.assets.context import current_bindings
-from mobility.runtime.assets.graph import build_asset_graph_from_roots
-from mobility.runtime.parameter_values import _contains_parameter_value
 from mobility.runtime.population_segments import (
     PopulationSegment,
     population_segment_defaults,
@@ -69,25 +66,6 @@ class TransportCosts(InMemoryAsset):
             iteration, before any run-specific congestion state is applied.
         """
 
-        bindings = current_bindings.get()
-        key = None
-        if bindings is not None:
-            mode_hashes = tuple(mode.inputs_hash for mode in self.modes)
-            scenario_key = scenario.computational_identity() if isinstance(scenario, Scenario) else scenario
-            variation_key = ("transport_costs_vary_by_step", mode_hashes)
-            if variation_key not in bindings:
-                graph = build_asset_graph_from_roots(self.modes, include_node_data=False)
-                custom_resolution = any(
-                    callable(getattr(asset, "for_iteration", None))
-                    and not getattr(asset.for_iteration, "__module__", "").startswith("mobility.")
-                    for asset in graph
-                )
-                bindings[variation_key] = _contains_parameter_value(self.modes) or custom_resolution
-            step = iteration if bindings[variation_key] else 1
-            key = ("transport_costs", self.inputs_hash, mode_hashes, repr(scenario_key), step)
-            if key in bindings:
-                return bindings[key]
-
         resolved_modes = [
             mode.for_iteration(
                 iteration,
@@ -95,23 +73,13 @@ class TransportCosts(InMemoryAsset):
             )
             for mode in self.modes
         ]
-        result = TransportCosts(
+        if all(a is b for a, b in zip(resolved_modes, self.modes)):
+            return self
+        return TransportCosts(
             resolved_modes,
             congestion=self.inputs["congestion"],
             road_flow_asset=self.inputs["road_flow_asset"],
         )
-        if bindings is not None:
-            bindings[key] = result
-        return result
-
-    def for_iterations(self, scenarios, iterations):
-        """Return distinct cost assets selected by the scenarios and iterations."""
-        assets = {}
-        for scenario in scenarios:
-            for iteration in iterations:
-                asset = self.for_iteration(iteration, scenario=scenario)
-                assets.setdefault((type(asset), asset.inputs_hash), asset)
-        return tuple(assets.values())
 
     def scenario_costs(self, scenarios: list[Scenario] | None, *, iteration: int) -> pl.DataFrame:
         """Compute free-flow OD costs for each scenario and sensitivity case.

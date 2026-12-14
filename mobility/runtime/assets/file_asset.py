@@ -78,10 +78,12 @@ class FileAsset(Asset):
         if current_bindings.get() is None:
             return path
         version = effective_inputs_hash(self)
+        if version == self.inputs_hash:
+            return path
         prefix = self.inputs_hash + "-"
 
         def select(item):
-            if version == self.inputs_hash or item.name.startswith(version + "-"):
+            if item.name.startswith(version + "-"):
                 return item
             name = item.name[len(prefix):] if item.name.startswith(prefix) else item.name
             return item.with_name(version + "-" + name)
