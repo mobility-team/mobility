@@ -60,6 +60,9 @@ def test_public_transport_declaration_defers_graph_and_preserves_bound_identity(
     assert audits == []
     assert request.compute()["audit"] == [feed]
     assert len(audits) == 1
+    feed.write_bytes(b"changed feed identity")
+    assert request.compute()["audit"] == [feed]
+    assert len(audits) == 2 and audits[0] != audits[1]
     with asset_resolution_context():
         bound = declaration.bind_for_execution()
         direct = pt_module.PublicTransportMode(zones, first_leg_mode=leg, last_leg_mode=leg,

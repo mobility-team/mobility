@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.context import current_bindings
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.graph import effective_inputs_hash
 from mobility.runtime.assets.planning import PreviewRequiresExecution
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
@@ -140,15 +141,18 @@ class GroupDayTripsCoordinator:
                 )
                 for scenario in self.model.expanded_scenarios
             }
-            inputs = tuple({(type(cost), cost.inputs_hash): cost
+            inputs = tuple({(type(cost), effective_inputs_hash(cost)): cost
                             for schedule in schedules.values() for cost in schedule}.values())
+            identity = tuple((scenario.scenario_id,
+                              tuple(effective_inputs_hash(cost) for cost in schedules[scenario.scenario_id]))
+                             for scenario in self.model.expanded_scenarios)
             bindings = current_bindings.get()
             if bindings is not None:
                 bindings[("group_day_trips_cost_schedules", id(self.model))] = schedules
         else:
             inputs = ()
             costs = None
-        identity = tuple(asset.inputs_hash for asset in inputs)
+            identity = ()
         if identity != self._bound_input_identity and (
             self._bound_input_identity is not None or self.pools
         ):

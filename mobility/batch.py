@@ -545,7 +545,7 @@ class Batch:
             with asset_planning_context(), asset_binding_context():
                 source_versions = self._bind_sources(coordinators)
                 plan = build_execution_plan(self.outputs)
-                source_versions.update({str(item.path): item.snapshot for item in plan.graph
+                source_versions.update({str(item.path): item.bind_for_execution().snapshot for item in plan.graph
                                         if isinstance(item, ExternalFile)})
                 preview_succeeded = True
         except PreviewRequiresExecution as exc:
@@ -673,7 +673,7 @@ class Batch:
             with asset_resolution_context() as resolver, asset_binding_context():
                 source_versions = self._bind_sources(coordinators)
                 plan = build_execution_plan(self.outputs, include_descriptions=False)
-                source_versions.update({str(item.path): item.snapshot for item in plan.graph
+                source_versions.update({str(item.path): item.bind_for_execution().snapshot for item in plan.graph
                                         if isinstance(item, ExternalFile)})
                 for node in plan.nodes:
                     if (node.kind == "transition_waterfall" and

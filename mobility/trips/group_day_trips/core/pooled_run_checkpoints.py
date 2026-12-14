@@ -80,9 +80,9 @@ class PooledRunCheckpoints:
             directories[iteration] = pathlib.Path(member["directory"])
             if state.transition_events_asset is not None and member.get("event_path"):
                 event = copy(state.transition_events_asset)
-                event.cache_path = pathlib.Path(member["event_path"])
-                event.hash_path = event.cache_path.with_suffix(".inputs-hash")
                 event.inputs_hash = member.get("event_hash", event.inputs_hash)
+                event.cache_path = pathlib.Path(member["event_path"])
+                event.hash_path = pathlib.Path(member["event_path"]).with_suffix(".inputs-hash")
                 state.transition_events_asset = event
         return previous
 

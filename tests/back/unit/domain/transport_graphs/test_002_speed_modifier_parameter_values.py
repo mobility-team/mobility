@@ -48,7 +48,7 @@ def test_road_geometry_changes_invalidate_modifier_and_run_identity(tmp_path):
     attributes.write_bytes(b"first attributes")
     modifier = speed_modifier.NewRoadModifier(geometry)
     bound = modifier.for_iteration(1)
-    assert bound is not modifier
+    assert bound is modifier
     assert bound.for_iteration(1) is bound
 
     attributes.write_bytes(b"changed attributes")
@@ -289,9 +289,14 @@ def test_path_travel_costs_rebuild_the_graph_chain_for_resolved_modifiers(
     # graph and its downstream costs must still get fresh identities.
     geometry = tmp_path / "roads.geojson"
     geometry.write_text("first", encoding="utf-8")
-    mode.inputs["travel_costs"].inputs["speed_modifiers"] = [
-        speed_modifier.NewRoadModifier(geometry)
-    ]
+    mode = mode_class(
+        transport_zones=InMemoryAsset({}),
+        routing_parameters=PathRoutingParameters(max_beeline_distance=20.0),
+        osm_capacity_parameters=OSMCapacityParameters(mode_name),
+        generalized_cost_parameters=GeneralizedCostParameters(),
+        speed_modifiers=[speed_modifier.NewRoadModifier(geometry)],
+        **({"congestion": True} if congestion else {}),
+    )
     before = mode.for_iteration(1).inputs["travel_costs"].modified_path_graph.inputs_hash
     from mobility.runtime.assets.external_file import ExternalFile
     from mobility.runtime.assets.graph import build_asset_graph

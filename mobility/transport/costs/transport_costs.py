@@ -52,11 +52,6 @@ class TransportCosts(InMemoryAsset):
 
         super().__init__(inputs)
 
-    def _rebind_execution_attributes(self, bind):
-        """Keep the mode objects and their cost inputs aligned after binding."""
-        self.modes = bind(self.modes)
-        self.road_flows = RoadFlowManager(self)
-
     def for_iteration(
         self,
         iteration: int,

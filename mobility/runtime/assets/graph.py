@@ -1,10 +1,13 @@
 import pathlib
+import weakref
 from typing import Any
 
 import networkx as nx
 
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.cache_policy import CachePolicy
+from mobility.runtime.assets.context import current_bindings
+from mobility.runtime.assets.input_hashing import hash_inputs
 
 
 def build_asset_graph(
@@ -159,8 +162,69 @@ def build_upstream_file_asset_graph(root_asset: Asset) -> nx.DiGraph:
 
 def live_dependencies(roots):
     """Find graph nodes that validate live inputs before reuse."""
-    graph = build_asset_graph_from_roots(list(roots), include_node_data=False)
-    return tuple(node for node in graph if callable(getattr(node, "validate_for_reuse", None)))
+    bindings = current_bindings.get()
+    cache = bindings if bindings is not None else {}
+    visiting = set()
+
+    def collect(node):
+        key = ("live_dependencies", id(node), node.inputs_hash)
+        saved = cache.get(key)
+        if saved is not None and saved[0]() is node:
+            return saved[1]
+        if key in visiting:
+            raise RuntimeError("Dependency cycle detected among assets")
+        visiting.add(key)
+        found = {}
+        if callable(getattr(node, "validate_for_reuse", None)):
+            found[asset_graph_key(node)] = node
+        for value in node.inputs.values():
+            for dependency in iter_asset_dependencies(value):
+                for item in collect(dependency):
+                    found[asset_graph_key(item)] = item
+        visiting.remove(key)
+        result = tuple(found.values())
+        cache[key] = (weakref.ref(node), result)
+        return result
+
+    found = {}
+    for root in roots:
+        for item in collect(root):
+            found[asset_graph_key(item)] = item
+    return tuple(found.values())
+
+
+def effective_inputs_hash(root):
+    """Calculate dependency versions once per asset in an execution graph."""
+    bindings = current_bindings.get()
+    cache = bindings if bindings is not None else {}
+    visiting = set()
+
+    def collect(node):
+        key = ("effective_inputs_hash", id(node), node.inputs_hash)
+        saved = cache.get(key)
+        if saved is not None and saved[0]() is node:
+            return saved[1]
+        if key in visiting:
+            raise RuntimeError("Dependency cycle detected among assets")
+        visiting.add(key)
+        changed = False
+        for value in node.inputs.values():
+            for dependency in iter_asset_dependencies(value):
+                version = collect(dependency)
+                if version != dependency.inputs_hash:
+                    changed = True
+        current_hash = getattr(node, "effective_inputs_hash", None)
+        if callable(current_hash):
+            version = current_hash()
+        elif changed:
+            version = hash_inputs(node.inputs, asset_version=collect)
+        else:
+            version = node.inputs_hash
+        visiting.remove(key)
+        cache[key] = (weakref.ref(node), version)
+        return version
+
+    return collect(root)
 
 
 def iter_asset_dependencies(
@@ -249,13 +313,15 @@ def is_file_asset(asset: Asset) -> bool:
 def asset_graph_key(asset: Asset) -> tuple:
     """Return a stable key used to deduplicate equivalent graph assets."""
 
+    version = effective_inputs_hash(asset) if current_bindings.get() is not None else asset.inputs_hash
+
     if is_file_asset(asset):
         return (
             asset.__class__,
-            asset.inputs_hash,
+            version,
             cache_path_value(asset),
         )
-    return (asset.__class__, asset.inputs_hash)
+    return (asset.__class__, version)
 
 
 def asset_graph_node_data(asset: Asset) -> dict[str, Any]:

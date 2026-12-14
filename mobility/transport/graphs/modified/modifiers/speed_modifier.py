@@ -9,7 +9,6 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.assets.binding import rebind_in_memory_asset
 from mobility.runtime.assets.external_file import declare_external_files, select_external_file
 from mobility.runtime.parameter_values import (
     ParameterValue,
@@ -73,6 +72,8 @@ class SpeedModifier(InMemoryAsset):
         parameters = inputs["parameters"]
         path = getattr(parameters, "zones_geometry_file_path", None)
         self._geometry_sources = declare_external_files(path)
+        if isinstance(path, (str, pathlib.Path)):
+            inputs = {**inputs, "geometry_source": select_external_file(path, self._geometry_sources)}
         super().__init__(inputs)
         for field_name in parameters.__class__.model_fields:
             setattr(self, field_name, getattr(parameters, field_name))
@@ -94,16 +95,16 @@ class SpeedModifier(InMemoryAsset):
         if isinstance(path, (str, pathlib.Path)):
             source = select_external_file(path, self._geometry_sources,
                                           self.inputs.get("geometry_source"))
-        if source is None and resolved_parameters == parameters:
+        existing_source = self.inputs.get("geometry_source")
+        if (resolved_parameters == parameters and
+                (source is existing_source or
+                 (source is not None and existing_source is not None
+                  and source.inputs_hash == existing_source.inputs_hash))):
             return self
-        inputs = {name: value for name, value in self.inputs.items()
-                  if name not in {"parameters", "geometry_sources", "geometry_source"}}
-        inputs["parameters"] = resolved_parameters
-        if source is not None:
-            inputs["geometry_source"] = source
-        attributes = {field: getattr(resolved_parameters, field)
-                      for field in resolved_parameters.__class__.model_fields}
-        return rebind_in_memory_asset(self, inputs, attributes=attributes)
+        kwargs = {"parameters": resolved_parameters}
+        if "transport_zones" in self.inputs:
+            kwargs["transport_zones"] = self.inputs["transport_zones"]
+        return type(self)(**kwargs)
 
     def _check_parameters_are_resolved(self) -> None:
         """Fail clearly when a modifier is used before selecting run values."""

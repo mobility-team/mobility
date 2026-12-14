@@ -14,7 +14,7 @@ from mobility.transport.modes.public_transport.public_transport_travel_costs imp
 )
 from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.assets.external_file import declare_external_files
-from mobility.runtime.assets.binding import bind_asset_graph
+from mobility.runtime.assets.graph import effective_inputs_hash
 from mobility.runtime.assets.planning import is_planning
 from mobility.transport.modes.public_transport.public_transport_generalized_cost import PublicTransportGeneralizedCost
 from mobility.transport.modes.core.modal_transfer import (
@@ -227,7 +227,7 @@ class PublicTransportMode(TransportMode):
         ):
             if deferred:
                 return self
-            if bind_asset_graph(self) is self:
+            if effective_inputs_hash(self) == self.inputs_hash:
                 return self
 
         travel_costs = self.inputs["travel_costs"]

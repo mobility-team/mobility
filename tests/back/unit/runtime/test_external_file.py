@@ -101,7 +101,7 @@ def test_failed_batch_restores_previous_pool_and_source_baseline(monkeypatch):
     assert batch._source_versions == {"input": "old"}
 
 
-def test_same_batch_rebinds_downstream_asset_after_source_edit(tmp_path):
+def test_same_batch_refreshes_downstream_asset_after_source_edit(tmp_path):
     import mobility
 
     path = tmp_path / "input.txt"
@@ -150,7 +150,343 @@ def test_same_batch_rebinds_downstream_asset_after_source_edit(tmp_path):
     assert (asset.inputs_hash, asset.cache_path) == (original_hash, original_path)
 
 
-def test_transport_costs_use_rebound_mode_inputs_after_a_file_edit(tmp_path):
+def test_source_versions_in_cache_markers_invalidate_shared_graph(tmp_path):
+    import os
+    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.runtime.assets.resolver import asset_resolution_context
+
+    path = tmp_path / "source.txt"
+    path.write_text("old", encoding="utf-8")
+    original_stat = path.stat()
+    builds = []
+
+    class ReadSource(InMemoryAsset):
+        def create_and_get_asset(self):
+            return self.source._get().read_text(encoding="utf-8")
+
+    class CachedText(FileAsset):
+        def __init__(self, dependency, name):
+            super().__init__({"dependency": dependency}, tmp_path / name)
+
+        def create_and_get_asset(self):
+            value = self.dependency._get()
+            self.cache_path.write_text(value, encoding="utf-8")
+            builds.append(self.cache_path)
+            return value
+
+        def get_cached_asset(self):
+            return self.cache_path.read_text(encoding="utf-8")
+
+    prepared = CachedText(ReadSource({"source": ExternalFile(path)}), "prepared.txt")
+    first, second = CachedText(prepared, "first.txt"), CachedText(prepared, "second.txt")
+
+    def compute(*assets):
+        with asset_binding_context(), asset_resolution_context():
+            return [asset._get() for asset in assets]
+
+    assert compute(first, second) == ["old", "old"]
+    assert compute(first, second) == ["old", "old"]
+    assert len(builds) == 3
+    path.write_text("new content", encoding="utf-8")
+    assert compute(first) == ["new content"]
+    assert compute(second) == ["new content"]
+    assert compute(first, second) == ["new content", "new content"]
+    assert len(builds) == 6
+    path.write_text("old", encoding="utf-8")
+    os.utime(path, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+    assert compute(first, second) == ["old", "old"]
+    assert len(builds) == 6
+
+    original_build = first.create_and_get_asset
+
+    def edit_during_build():
+        value = original_build()
+        path.write_text("edited during build", encoding="utf-8")
+        return value
+
+    with asset_binding_context():
+        first.hash_path.unlink()
+    first.create_and_get_asset = edit_during_build
+    with pytest.raises(RuntimeError, match="External input changed during execution"):
+        compute(first)
+    with asset_binding_context():
+        assert not first.hash_path.exists()
+
+
+def test_dependency_versions_visit_shared_dependencies_once(tmp_path, monkeypatch):
+    from mobility.runtime.assets import graph
+    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+
+    path = tmp_path / "source.txt"
+    path.write_text("source", encoding="utf-8")
+    source = ExternalFile(path)
+    shared = InMemoryAsset({"source": source})
+    first = InMemoryAsset({"shared": shared, "name": "first"})
+    second = InMemoryAsset({"shared": shared, "name": "second"})
+    original = graph.iter_asset_dependencies
+    visits = []
+
+    def count(value, **kwargs):
+        if value is source:
+            visits.append(value)
+        yield from original(value, **kwargs)
+
+    monkeypatch.setattr(graph, "iter_asset_dependencies", count)
+    with asset_binding_context():
+        first_version = graph.effective_inputs_hash(first)
+        assert graph.effective_inputs_hash(second) != first_version
+        assert graph.effective_inputs_hash(first) == first_version
+    assert len(visits) == 1
+    visits.clear()
+    with asset_binding_context():
+        assert graph.live_dependencies((first,)) == (source,)
+        assert graph.live_dependencies((second,)) == (source,)
+        assert graph.live_dependencies((first,)) == (source,)
+    assert len(visits) == 1
+
+
+def test_dependency_caches_do_not_keep_transient_assets_alive():
+    import gc
+    import weakref
+    from mobility.runtime.assets import graph
+    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+
+    with asset_binding_context():
+        asset = InMemoryAsset({"name": "temporary"})
+        reference = weakref.ref(asset)
+        graph.effective_inputs_hash(asset)
+        graph.live_dependencies((asset,))
+        del asset
+        gc.collect()
+        assert reference() is None
+
+
+def test_cache_versions_also_work_for_non_file_inputs(tmp_path):
+    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.runtime.assets.input_hashing import hash_inputs
+    from mobility.runtime.assets.resolver import asset_resolution_context
+
+    class ChangingInput(InMemoryAsset):
+        def __init__(self):
+            super().__init__({"name": "changing input"})
+            self.current = "old"
+
+        def effective_inputs_hash(self):
+            return hash_inputs({"current": self.current})
+
+        def create_and_get_asset(self):
+            return self.current
+
+    class CachedValue(FileAsset):
+        def __init__(self, dependency):
+            super().__init__({"dependency": dependency}, tmp_path / "value.txt")
+
+        def create_and_get_asset(self):
+            value = self.dependency._get()
+            self.cache_path.write_text(value, encoding="utf-8")
+            return value
+
+        def get_cached_asset(self):
+            return self.cache_path.read_text(encoding="utf-8")
+
+    dependency = ChangingInput()
+    asset = CachedValue(dependency)
+    with asset_binding_context(), asset_resolution_context():
+        assert asset._get() == "old"
+    dependency.current = "new"
+    with asset_binding_context(), asset_resolution_context():
+        assert asset._get() == "new"
+
+
+def test_dependency_versions_preserve_positions_in_nested_inputs():
+    from mobility.runtime.assets.graph import effective_inputs_hash
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.runtime.assets.input_hashing import hash_inputs
+
+    class ChangingInput(InMemoryAsset):
+        def __init__(self, value):
+            super().__init__({"name": "same declaration"})
+            self.current = value
+
+        def effective_inputs_hash(self):
+            return hash_inputs({"current": self.current})
+
+    first, second = ChangingInput("first"), ChangingInput("second")
+    left = InMemoryAsset({"nested": {"a": first, "b": second}})
+    right = InMemoryAsset({"nested": {"b": first, "a": second}})
+    assert left.inputs_hash == right.inputs_hash
+    assert effective_inputs_hash(left) != effective_inputs_hash(right)
+
+
+def test_dependency_version_matches_new_asset_with_selected_source(tmp_path):
+    from mobility.runtime.assets.context import asset_binding_context
+    from mobility.runtime.assets.graph import asset_graph_key, effective_inputs_hash
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+
+    path = tmp_path / "source.txt"
+    path.write_text("source", encoding="utf-8")
+    source = ExternalFile(path)
+    original = InMemoryAsset({"source": source})
+    with asset_binding_context():
+        selected = InMemoryAsset({"source": source.bind_for_execution()})
+        assert effective_inputs_hash(original) == selected.inputs_hash
+        assert asset_graph_key(original) == asset_graph_key(selected)
+
+
+def test_equivalent_selected_dependencies_share_one_cached_file(tmp_path):
+    from mobility.runtime.assets.context import asset_binding_context
+
+    path = tmp_path / "source.txt"
+    path.write_text("source", encoding="utf-8")
+    source = ExternalFile(path)
+    builds = []
+
+    class CachedText(FileAsset):
+        def __init__(self, dependency):
+            super().__init__({"source": dependency}, tmp_path / "result.txt")
+
+        def create_and_get_asset(self):
+            builds.append(self.cache_path)
+            self.cache_path.write_text(self.source._get().read_text(encoding="utf-8"), encoding="utf-8")
+            return self.cache_path
+
+        def get_cached_asset(self):
+            return self.cache_path
+
+    declared = CachedText(source)
+    with asset_binding_context(), asset_resolution_context():
+        selected = CachedText(source.bind_for_execution())
+        assert declared._get() == selected._get()
+    assert len(builds) == 1
+
+
+def test_dependency_versions_are_checked_in_a_fresh_process(tmp_path):
+    import subprocess
+    import sys
+
+    path = tmp_path / "source.txt"
+    path.write_text("old", encoding="utf-8")
+    script = tmp_path / "read_source.py"
+    script.write_text('''
+import pathlib
+import sys
+from mobility.runtime.assets.context import asset_binding_context
+from mobility.runtime.assets.external_file import ExternalFile
+from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.resolver import asset_resolution_context
+
+folder = pathlib.Path(sys.argv[1])
+class CachedText(FileAsset):
+    def __init__(self):
+        super().__init__({"source": ExternalFile(folder / "source.txt")}, folder / "cached.txt")
+    def create_and_get_asset(self):
+        result = self.source._get().read_text(encoding="utf-8")
+        self.cache_path.write_text(result, encoding="utf-8")
+        (folder / "builds.txt").open("a", encoding="utf-8").write("x")
+        return result
+    def get_cached_asset(self):
+        return self.cache_path.read_text(encoding="utf-8")
+
+with asset_binding_context(), asset_resolution_context():
+    (folder / "result.txt").write_text(CachedText()._get(), encoding="utf-8")
+''', encoding="utf-8")
+
+    def compute():
+        subprocess.run([sys.executable, str(script), str(tmp_path)], check=True, capture_output=True)
+        return (tmp_path / "result.txt").read_text(encoding="utf-8")
+
+    assert compute() == "old"
+    path.write_text("new content", encoding="utf-8")
+    assert compute() == "new content"
+    assert compute() == "new content"
+    assert (tmp_path / "builds.txt").read_text(encoding="utf-8") == "xx"
+
+
+@pytest.mark.parametrize("custom_path", [False, True])
+def test_previous_returned_path_survives_source_edit(tmp_path, custom_path):
+    import mobility
+
+    source_path = tmp_path / "source.txt"
+    source_path.write_text("old", encoding="utf-8")
+
+    class CachedPath(FileAsset):
+        def __init__(self):
+            super().__init__({"source": ExternalFile(source_path)}, tmp_path / "output.txt")
+
+        def create_and_get_asset(self):
+            self.cache_path.write_text(self.source._get().read_text(encoding="utf-8"), encoding="utf-8")
+            return self.cache_path
+
+        def get_cached_asset(self):
+            return self.cache_path
+
+    asset = CachedPath()
+    if custom_path:
+        asset.cache_path = tmp_path / "custom-output.txt"
+        asset.hash_path = tmp_path / "custom-output.inputs-hash"
+    batch = mobility.batch(output=mobility.outputs.asset(asset))
+    old = batch.compute()["output"]
+    assert not asset.is_update_needed()
+    source_path.write_text("new content", encoding="utf-8")
+    new = batch.compute()["output"]
+    assert new.read_text(encoding="utf-8") == "new content"
+    assert old.read_text(encoding="utf-8") == "old"
+    asset.remove()
+    assert not new.exists()
+
+
+def test_overlapping_source_versions_do_not_overwrite_each_other(tmp_path):
+    import threading
+    import mobility
+
+    path = tmp_path / "source.txt"
+    path.write_text("old", encoding="utf-8")
+    ready = threading.Event()
+    release = threading.Event()
+    errors = []
+
+    class CachedPath(FileAsset):
+        def __init__(self):
+            super().__init__({"source": ExternalFile(path)}, tmp_path / "output.txt")
+
+        def create_and_get_asset(self):
+            value = self.source._get().read_text(encoding="utf-8")
+            if threading.current_thread().name == "old-build":
+                ready.set()
+                assert release.wait(10)
+            self.cache_path.write_text(value, encoding="utf-8")
+            return self.cache_path
+
+        def get_cached_asset(self):
+            return self.cache_path
+
+    batch = mobility.batch(output=mobility.outputs.asset(CachedPath()))
+
+    def build_old():
+        try:
+            batch.compute()
+        except Exception as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=build_old, name="old-build")
+    thread.start()
+    try:
+        assert ready.wait(10)
+        path.write_text("new content", encoding="utf-8")
+        new = batch.compute()["output"]
+    finally:
+        release.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert len(errors) == 1 and "changed during execution" in str(errors[0])
+    assert new.read_text(encoding="utf-8") == "new content"
+
+
+def test_transport_costs_use_updated_inputs_after_a_file_edit(tmp_path):
     import mobility
     import polars as pl
     from pydantic import BaseModel

@@ -18,6 +18,7 @@ from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planni
 from mobility.runtime.assets.graph import (
     asset_graph_key,
     build_asset_graph,
+    effective_inputs_hash,
     live_dependencies,
     is_file_asset,
 )
@@ -101,6 +102,7 @@ class AssetResolver:
         )
         if rebuilt_value is not _REQUESTED_ASSET_WAS_NOT_REBUILT:
             return rebuilt_value
+        self.validate_dependencies(requested_asset, checked=self.validated_dependencies)
         return requested_asset.get_cached_asset(*args, **kwargs)
 
     def get_temporary_file_asset(
@@ -264,6 +266,8 @@ class AssetResolver:
     @contextmanager
     def publication_dependencies(self, assets: list[Asset]) -> Iterator[None]:
         """Include shared computation inputs in cache-publication checks."""
+        for asset in assets:
+            self.validate_dependencies(asset, checked=self.validated_dependencies)
         start = len(self._publication_dependencies)
         self._publication_dependencies.extend(assets)
         try:
@@ -710,6 +714,8 @@ class AssetResolver:
             asset.inputs_hash,
         )
         policy = getattr(asset, "cache_policy", CachePolicy.PERSISTENT)
+        # Capture dependency versions before the builder opens them.
+        effective_inputs_hash(asset)
         if policy is not CachePolicy.PERSISTENT:
             # File format and cache lifetime are independent: give the same
             # builder execution-owned paths without changing its durable identity.

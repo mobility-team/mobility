@@ -110,11 +110,20 @@ class ExternalFile(Asset):
         if self._metadata() != self.snapshot:
             raise RuntimeError(f"External input changed during execution: {self.path}")
 
+    def effective_inputs_hash(self):
+        """Return the file identity selected for this execution."""
+        return self.bind_for_execution().inputs_hash
+
     def validate_for_reuse(self):
         """Check the file before a dependent artifact is reused or published."""
-        self.check_unchanged()
+        source = self.bind_for_execution() if current_bindings.get() is not None else self
+        source.check_unchanged()
 
     def _resolve(self, resolver, *args, **kwargs):
+        if current_bindings.get() is not None:
+            source = self.bind_for_execution()
+            source.check_unchanged()
+            return source.path
         if self.snapshot is None:
             return self.bind_for_execution().path
         self.check_unchanged()

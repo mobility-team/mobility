@@ -5,6 +5,7 @@ import warnings
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.graph import effective_inputs_hash
 from mobility.runtime.assets.context import current_bindings
 from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes, prepare_scenarios
 from mobility.transport.costs.transport_costs import TransportCosts
@@ -29,11 +30,18 @@ class DayType(StrEnum):
 
 def _shared_search_inputs_hash(scenario_inputs, activities, modes):
     """Identify all shared-search inputs that can change a member's state."""
-    return hash_inputs({
+    inputs = {
         "members": scenario_inputs,
         "activities": [activity.inputs for activity in activities],
         "modes": [mode.inputs for mode in modes],
-    })
+    }
+    versions = tuple((identity, tuple(effective_inputs_hash(cost) for cost in costs))
+                     for identity, costs in scenario_inputs)
+    if any(version != cost.inputs_hash
+           for (_, costs), (_, hashes) in zip(scenario_inputs, versions)
+           for cost, version in zip(costs, hashes)):
+        inputs["cost_versions"] = versions
+    return hash_inputs(inputs)
 
 
 def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
