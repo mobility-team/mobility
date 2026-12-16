@@ -3,7 +3,7 @@
 from mobility.trips.group_day_trips.core.pooled_run_result import current_pooled_run_result
 
 
-def comparison_selection(model, *, reference, steps, scenarios):
+def comparison_selection(model, *, reference, steps, scenarios, include_reference=False):
     """Resolve selected steps, scenarios and the within-model reference."""
     from .plots import select_scenarios
 
@@ -25,7 +25,7 @@ def comparison_selection(model, *, reference, steps, scenarios):
                      if item.name == reference_scenario}
         if not needed <= available:
             raise ValueError("The reference scenario is missing a selected sensitivity case.")
-        if reference_case is None:
+        if reference_case is None and not include_reference:
             selected_scenarios = [name for name in selected_scenarios if name != reference_scenario]
             if not selected_scenarios:
                 raise ValueError("A comparison needs at least one non-reference scenario.")

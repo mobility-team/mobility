@@ -133,18 +133,40 @@ calibration and trip-count loss and `1e-12` for entropy.
 
 ## Comparing scenarios
 
-Compare scenarios within one configured model using a scenario reference:
+Compare a policy with an enabled reference scenario from the same model:
 
 ```python
-mobility.outputs.trip_count(day_trips,
-    by_zone="home_zone", by_variable="mode", steps=[1, 2],
-    reference=("scenario", "default"),
-)
+comparison = mobility.batch(
+    trips=mobility.outputs.trip_count(
+        day_trips, scenario="project", by_variable="mode",
+        compare_with=mobility.Scenario(name="default"),
+    ),
+).compute()["trips"]
 ```
 
-Each replication is compared with the same replication of the reference
-scenario. The result reports the mean and sample standard deviation of paired
-absolute and relative gaps, plus the number of contributing pairs. Relative
+This example assumes `day_trips` declares enabled `default` and `project`
+scenarios. The table matches replications, steps, day types and sensitivity
+cases. It reports both means, their difference (`gap`), its paired sample
+standard deviation (`gap_std`), and the number of contributing pairs
+(`n_pairs`). `relative_gap` is the difference between the means divided by the
+reference mean. For example, means of 55 baseline trips and 50 policy trips
+give `(50 - 55) / 55 = -9.1%`. This can differ from the average of percentages
+calculated separately for each seed. A zero reference mean gives a null
+relative gap, but those pairs still contribute to the means and count. A pair
+with an undefined value is excluded from both means; a group with no defined
+pairs has null means and zero pairs. The sample standard deviation is null
+when fewer than two pairs contribute.
+
+`compare_with` supports summary tables for `trip_count`, `travel_distance`
+and `travel_time`. Select one scenario with `scenario`, or omit it to include
+all scenarios, including the reference. It supports totals and metric-total
+shares for the study area; person normalization and zone-normalized shares
+are not yet supported. Plots, per-replication tables and explicit reference
+sensitivity cases still use the tuple reference API described below.
+
+The older `reference=("scenario", "default")` tables keep their existing
+results during the warning period. Each replication is compared with the same
+replication of the reference scenario, and their relative gaps are averaged. Relative
 gaps use the signed reference as the denominator and are undefined when it is
 zero. `n_pairs` counts all pairs, while `n_relative_pairs` counts pairs with a
 defined relative gap. Standard deviations are undefined with fewer than two

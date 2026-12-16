@@ -2,12 +2,14 @@
 
 from dataclasses import dataclass
 import inspect
+import warnings
 from typing import Any
 
 import pandas as pd
 import polars as pl
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.scenarios import Scenario
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.results.assets.metric import Metric
@@ -42,12 +44,40 @@ class Output:
         return scenario
 
 
+def _prepare_scenario_comparison(output, options):
+    """Validate the public comparison and warn for replaceable old calls."""
+    comparison = options.get("compare_with")
+    reference = options.get("reference")
+    if comparison is not None:
+        if reference is not None:
+            raise ValueError("Use either reference or compare_with, not both.")
+        if not isinstance(comparison, Scenario):
+            raise TypeError("compare_with must be a Scenario.")
+        if not comparison.enabled or comparison.name not in output.model.scenarios:
+            raise ValueError("compare_with must name an enabled scenario in this model.")
+    elif (isinstance(reference, tuple) and len(reference) == 2
+          and reference[0] == "scenario" and options.get("output", "table") == "table"
+          and not options.get("per_replication", False)
+          and options.get("reference_view", "gap") == "gap"
+          and options.get("change", "absolute") == "absolute"
+          and options.get("normalize_by") != "person_count"
+          and not (options.get("normalize_by") == "metric_total" and options.get("normalize_scope") == "zone")
+          and not isinstance(options.get("scenarios"), (tuple, list))):
+        warnings.warn(
+            f"Scenario tuple references will change in a future release. Use "
+            f"compare_with=Scenario(name={reference[1]!r}) for a side-by-side table; "
+            "its relative gap compares the two means, rather than averaging pair percentages.",
+            FutureWarning, stacklevel=3,
+        )
+
+
 class MetricOutput(Output):
     """A metric depending on a grouped day-trip simulation."""
 
     def bind(self):
         scenario = self._validate_model()
         options = dict(self.options)
+        _prepare_scenario_comparison(self, options)
         selected = options.pop("scenario")
         if selected is not None:
             if "scenarios" in options:
@@ -90,6 +120,8 @@ class ConfiguredOutput(Output):
     def bind(self):
         scenario = self._validate_model()
         options = dict(self.options)
+        if self.kind == "travel_distance":
+            _prepare_scenario_comparison(self, options)
         options.pop("scenario")
         if self.kind in _TABLE_OUTPUTS:
             return TableOutput(self.kind, self.model, self.options).bind()

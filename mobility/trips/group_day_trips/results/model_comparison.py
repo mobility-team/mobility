@@ -14,7 +14,7 @@ def model_comparison(
     builder, name, *, reference, change, by_zone, by_variable, normalize_by,
     normalize_scope, reference_view, inner_zone_residents_only, steps, home_zone_ids, csp,
     modes, output, show_sensitivity, per_replication, scenarios, width, height, labels,
-    n_largest, min_value, min_share, max_line_width, min_line_width,
+    n_largest, min_value, min_share, max_line_width, min_line_width, side_by_side=False,
 ):
     """Plan matching-step, paired comparisons within one model."""
     from .metrics import METRIC_SPECS
@@ -22,7 +22,7 @@ def model_comparison(
 
     model = builder.results
     selected_steps, selected_scenarios, reference_scenario, reference_case = comparison_selection(
-        model, reference=reference, steps=steps, scenarios=scenarios,
+        model, reference=reference, steps=steps, scenarios=scenarios, include_reference=side_by_side,
     )
     reference_source = f"scenario:{reference_scenario}" + (f":{reference_case}" if reference_case is not None else "")
     validate_output(output)
@@ -102,10 +102,41 @@ def model_comparison(
                     & (pl.col("sensitivity_case") == (case if reference_case is None else reference_case))
                     & (pl.col("step") == step)
                 ).select([*join_columns, pl.col(metric_column).alias("reference_value")])
-                joined = paired_values(
-                    domain, source, baseline, keys=join_columns,
-                    value=metric_column, reference_value="reference_value",
-                ).with_columns(
+                if side_by_side:
+                    # Preserve nulls in present rows: an undefined denominator is not zero.
+                    source = source.with_columns(pl.lit(True).alias("source_present"))
+                    baseline = baseline.with_columns(pl.lit(True).alias("reference_present"))
+                    joined = domain.join(source, on=join_columns, how="left").join(
+                        baseline, on=join_columns, how="left"
+                    )
+                    for column, marker, table in ((metric_column, "source_present", source),
+                                                   ("reference_value", "reference_present", baseline)):
+                        if normalize_by == "metric_total":
+                            defined = table.group_by("replication").agg(
+                                pl.col(column).is_not_null().any().alias("denominator_known")
+                            )
+                            joined = joined.join(defined, on="replication", how="left")
+                            can_fill = pl.col("denominator_known").fill_null(False)
+                        else:
+                            can_fill = pl.lit(True)
+                        joined = joined.with_columns(
+                            pl.when(pl.col(marker).is_null() & can_fill).then(0.0)
+                            .otherwise(pl.col(column)).alias(column)
+                        )
+                        if normalize_by == "metric_total":
+                            joined = joined.drop("denominator_known")
+                    valid = pl.col(metric_column).is_not_null() & pl.col("reference_value").is_not_null()
+                    joined = joined.with_columns(
+                        pl.when(valid).then(pl.col(metric_column)).otherwise(None).alias(metric_column),
+                        pl.when(valid).then(pl.col("reference_value")).otherwise(None).alias("reference_value"),
+                    )
+                    joined = joined.with_columns(gap=pl.col(metric_column) - pl.col("reference_value"))
+                else:
+                    joined = paired_values(
+                        domain, source, baseline, keys=join_columns,
+                        value=metric_column, reference_value="reference_value",
+                    )
+                joined = joined.with_columns(
                     seed=pl.col("replication").replace_strict({
                         item: model.parameters.run.seed_for_replication(item) for item in model.replications
                     }),
@@ -115,6 +146,18 @@ def model_comparison(
                 rows.append(joined)
         paired = pl.concat(rows, how="diagonal_relaxed")
         key_columns = ["scenario", "sensitivity_case", "day_type", "step", *group_columns]
+        if side_by_side:
+            return paired.group_by(key_columns).agg(
+                pl.col(metric_column).mean(),
+                pl.col("reference_value").mean().alias(f"{metric_column}_reference"),
+                pl.col("gap").mean(), pl.col("gap").std().alias("gap_std"),
+                pl.col("gap").count().cast(pl.UInt32).alias("n_pairs"),
+            ).with_columns(
+                pl.when(pl.col(f"{metric_column}_reference") != 0)
+                .then(pl.col("gap") / pl.col(f"{metric_column}_reference"))
+                .otherwise(None).alias("relative_gap"),
+                reference_source=pl.lit(reference_source),
+            ).sort(key_columns)
         if per_replication:
             return paired.with_columns(
                 reference_source=pl.lit(reference_source),
@@ -154,7 +197,7 @@ def model_comparison(
                "scenarios": tuple(selected_scenarios),
                "replications": list(model.replications), "steps": selected_steps, "view": reference_view,
                "per_replication": per_replication,
-               "pair_domain_version": 6},
+               "pair_domain_version": 6, "side_by_side": side_by_side},
         compute=compare, selected_iterations=selected_steps,
     )
     metric.require_completed_steps = True
