@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import hashlib
 import json
+import logging
 from typing import TYPE_CHECKING
 
 import polars as pl
@@ -293,6 +294,46 @@ class ScopedRunTable(InMemoryAsset):
                     table = table.filter(pl.col("step") == iteration)
             else:
                 table = output_asset._get().lazy()
+            if self.table_name == "plan_steps" and not empty_iteration:
+                # Only warn when stay-home allocations account for each demand
+                # group. Empty or incomplete results are not evidence of zero trips.
+                schema = table.collect_schema().names()
+                if {"demand_group_id", "activity_seq_id", "n_persons"}.issubset(schema):
+                    summary = table.group_by("demand_group_id").agg(
+                        pl.col("n_persons").filter(pl.col("activity_seq_id") == 0).sum().alias("home"),
+                        pl.col("n_persons").filter(pl.col("activity_seq_id") != 0).sum().alias("trips"),
+                    ).collect(engine="streaming")
+                    if not summary.height or summary["trips"].sum() == 0:
+                        demand = run_context.run._table_asset("demand_groups")._get().lazy()
+                        population = demand.group_by("demand_group_id").agg(
+                            pl.col("n_persons").sum().alias("population")
+                        ).collect(engine="streaming")
+                        coverage = population.join(summary, on="demand_group_id", how="full", coalesce=True)
+                        represented = population["population"].sum()
+                        complete = (represented > 0 and coverage.select(
+                            ((pl.col("population") - pl.col("home")).abs() <= 1e-8)
+                            .fill_null(False).all()
+                        ).item())
+                        if represented > 0 and not complete:
+                            raise ValueError(
+                                "Plan steps do not account for the represented population for "
+                                f"scenario {run_context.scenario}, day {run_context.day_type}, "
+                                f"step {iteration}, replication {run_context.replication}."
+                            )
+                        resolver = get_current_asset_resolver()
+                        scope = (run_context.scenario, run_context.sensitivity_case_id,
+                                 run_context.day_type, last_iteration if self.uses_last_iteration else iteration,
+                                 run_context.replication)
+                        warned = getattr(resolver, "zero_trip_warnings", set()) if resolver else set()
+                        if complete and scope not in warned:
+                            logging.warning(
+                                "No trips were represented for scenario %s, sensitivity case %s, "
+                                "day %s, step %s, replication %s. Trip shares are undefined; "
+                                "check the run inputs and immobility results.", *scope,
+                            )
+                            warned.add(scope)
+                            if resolver is not None:
+                                resolver.zero_trip_warnings = warned
             if empty_iteration:
                 table = table.limit(0)
             if self.table_name in {"iteration_metrics", "transitions"}:

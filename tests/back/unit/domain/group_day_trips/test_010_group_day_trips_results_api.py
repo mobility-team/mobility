@@ -469,6 +469,47 @@ def test_metric_counts_replication_with_no_matching_trips(tmp_path, grouped):
     assert metric["n_replications"].to_list() == [2]
 
 
+def test_metric_total_share_is_undefined_for_zero_replication():
+    values = pl.DataFrame({
+        "scenario": ["default", "default", "default", "default"],
+        "sensitivity_case": ["base"] * 4,
+        "day_type": ["weekday"] * 4,
+        "step": [1] * 4,
+        "replication": [0, 0, 1, 1],
+        "mode": ["car", "walk", "car", "walk"],
+        "trip_count": [0.0, 0.0, 0.0, 2.0],
+    })
+    shares = GroupDayTripsResultMetrics._with_metric_total_share_by_replication(
+        values, denominator_columns=[], group_columns=["mode"],
+        value_column="trip_count", output_column="share",
+    ).sort(["replication", "mode"])
+    assert shares["share"].to_list() == [None, None, 0.0, 1.0]
+
+
+def test_zero_trip_run_keeps_counts_and_immobility(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run.frames["plan_steps"] = run.frames["plan_steps"].with_columns(pl.lit(0).alias("activity_seq_id"))
+    for step, frame in run._iteration_plan_steps.items():
+        run._iteration_plan_steps[step] = frame.with_columns(pl.lit(0).alias("activity_seq_id"))
+    count = resolve_for_test(results.metrics.trip_count())
+    immobility = resolve_for_test(results.metrics.immobility())
+    assert count["trip_count"].to_list() == [0.0]
+    assert immobility["p_immobility"].to_list() == [1.0, 1.0]
+    assert "No trips were represented" in caplog.text
+
+
+def test_incomplete_stay_home_rows_do_not_trigger_zero_trip_warning(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run._iteration_plan_steps[2] = run._iteration_plan_steps[2].head(1).with_columns(
+        pl.lit(0).alias("activity_seq_id")
+    )
+    with pytest.raises(ValueError, match="do not account for the represented population"):
+        resolve_for_test(results.metrics.trip_count(steps=2))
+    assert "No trips were represented" not in caplog.text
+
+
 def test_final_trip_counts_use_allocation_without_final_costs(tmp_path, monkeypatch):
     results = _results(tmp_path, replication=0)
     run = results.first_run

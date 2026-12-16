@@ -57,7 +57,7 @@ def modal_share_evolution(
             .with_columns(pl.col("n_trips").sum().over(scope).alias("total_trips"))
             .with_columns(pl.when(pl.col("total_trips") > 0)
                           .then(pl.col("n_trips") / pl.col("total_trips"))
-                          .otherwise(0.0).alias("modal_share"))
+                          .otherwise(None).alias("modal_share"))
         )
 
     def calculate():
@@ -94,15 +94,16 @@ def modal_share_evolution(
                     values = {row["mode"]: row for row in selected.iter_rows(named=True)}
                     references = {} if baseline is None else {row["mode"]: row for row in baseline.iter_rows(named=True)}
                     for mode in requested_modes:
-                        value = values.get(mode, {"n_trips": 0.0, "modal_share": 0.0})
+                        value = values.get(mode, {"n_trips": 0.0, "modal_share": 0.0 if values else None})
                         row = {"scenario": scenario, "sensitivity_case": case, "day_type": model.day_type,
                                "step": step, "replication": replication, "mode": mode,
                                "n_trips": value["n_trips"], "modal_share": value["modal_share"]}
                         if baseline is not None:
-                            ref = references.get(mode, {"n_trips": 0.0, "modal_share": 0.0})
+                            ref = references.get(mode, {"n_trips": 0.0, "modal_share": 0.0 if references else None})
                             row.update(n_trips_reference=ref["n_trips"], modal_share_reference=ref["modal_share"],
                                        n_trips_delta=value["n_trips"] - ref["n_trips"],
-                                       modal_share_delta=value["modal_share"] - ref["modal_share"])
+                                       modal_share_delta=(value["modal_share"] - ref["modal_share"]
+                                                          if value["modal_share"] is not None and ref["modal_share"] is not None else None))
                         rows.append(row)
         paired = pl.DataFrame(rows)
         keys = ["scenario", "sensitivity_case", "day_type", "step", "mode"]
