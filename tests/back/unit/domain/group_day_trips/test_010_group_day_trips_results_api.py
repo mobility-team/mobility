@@ -3376,11 +3376,13 @@ def test_od_flow_mode_counts_include_empty_replications(tmp_path):
     results = _results(tmp_path, n_replications=2)
     for context in results.run_contexts:
         if context.replication == 1:
-            context.run._iteration_plan_steps[1] = context.run._iteration_plan_steps[1].head(0)
+            context.run._iteration_plan_steps[1] = context.run._iteration_plan_steps[1].with_columns(
+                pl.lit(0).alias("activity_seq_id"), pl.lit("stay_home").alias("mode")
+            )
     values = resolve_for_test(results.metrics.od_flows(mode="count", steps=1)).sort("mode")
-    assert values["mode"].to_list() == ["car", "walk"]
-    assert values["count"].to_list() == [0.5, 0.5]
-    assert values["n_replications"].to_list() == [2, 2]
+    assert values["mode"].to_list() == ["car", "stay_home", "walk"]
+    assert values["count"].to_list() == [0.5, 1.0, 0.5]
+    assert values["n_replications"].to_list() == [2, 2, 2]
 
 
 def test_origin_destination_metric_plot_uses_flow_map_helper(tmp_path, monkeypatch):
