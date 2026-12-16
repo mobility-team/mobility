@@ -285,6 +285,14 @@ class PopulationGroupDayTrips:
                 f"Missing survey coverage for: {', '.join(missing_countries)}. "
                 f"Provided survey countries: {', '.join(sorted(survey_countries))}."
             )
+        for country in sorted(population_countries):
+            country_surveys = [survey for survey in surveys if survey.inputs["parameters"].country == country]
+            if len(country_surveys) > 1:
+                names = ", ".join(survey.inputs["parameters"].survey_name for survey in country_surveys)
+                raise ValueError(
+                    f"PopulationGroupDayTrips received multiple surveys for country {country}: {names}. "
+                    "Provide exactly one survey for each population country."
+                )
         unused_countries = sorted(survey_countries - population_countries)
         if unused_countries:
             warnings.warn(
