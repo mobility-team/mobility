@@ -10,6 +10,8 @@ import polars as pl
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.transport.costs.transport_costs import TransportCosts
+from mobility.surveys import SurveyPlanAssets
+from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import PopulationWeightedSurveyReferenceSteps
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.scoped_tables import ScopedRunTable
 
@@ -149,6 +151,27 @@ class ParametersOutput(Output):
         return assets[0][1]._get()
 
 
+class SurveyReferencePopulationCoverageOutput(Output):
+    """Survey support by home zone, without running the trip simulation."""
+
+    def bind(self):
+        self.model._validate_model_scope()
+        surveys = self.model._prepare_surveys(self.model.population, self.model.surveys)
+        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                 for mode in self.model.modes]
+        survey_assets = SurveyPlanAssets(
+            surveys=surveys, activities=self.model.activities, modes=modes,
+        )
+        reference = PopulationWeightedSurveyReferenceSteps(
+            population=self.model.population, survey_plan_assets=survey_assets,
+            is_weekday=self.model.day_type == "weekday",
+        )
+        return None, None, ((None, reference),)
+
+    def resolve(self, assets):
+        return assets[0][1].population_coverage
+
+
 class TransportCostsOutput(Output):
     """Free-flow costs, independent of simulation advancement."""
 
@@ -188,6 +211,11 @@ class AssetOutput(Output):
 
     def resolve(self, assets):
         return assets[0][1]._get()
+
+
+def survey_reference_population_coverage(model):
+    """Report exact, fallback and uncovered survey population by home zone."""
+    return SurveyReferencePopulationCoverageOutput("survey_reference_population_coverage", model, {})
 
 
 def trip_count(model, *, scenario=None, steps="last", **options):

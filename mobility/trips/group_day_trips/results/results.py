@@ -398,6 +398,16 @@ class GroupDayTripsResultPlanner:
         return self.survey_reference_plan_steps.unsupported_demand_mass
 
     @property
+    def survey_reference_population_coverage(self):
+        """Return exact, pooled and uncovered weights by home zone.
+
+        When uncovered weight is positive, comparisons with the full modeled
+        population do not represent the same population. Filter home zones to
+        check coverage for a smaller area.
+        """
+        return self.survey_reference_plan_steps.population_coverage
+
+    @property
     def transport_zones(self):
         """Return the transport-zone asset used by this result scope."""
         try:

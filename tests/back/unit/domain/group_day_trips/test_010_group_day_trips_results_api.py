@@ -2121,16 +2121,23 @@ def test_external_reference_person_count_uses_reference_population(tmp_path, mon
         name="outer_scope_reference_plan_steps",
         frame=pl.DataFrame(
             {
-                "activity_seq_id": [1, 1],
-                "home_zone_id": ["z1", "z2"],
-                "country": ["fr", "fr"],
-                "activity": ["work", "shop"],
-                "mode": ["car", "walk"],
-                "travel_time": [1.0, 1.0],
-                "distance": [8.0, 4.0],
-                "n_persons": [2.0, 8.0],
+                "activity_seq_id": [1, 1, 1],
+                "individual_id": [1, 2, 3],
+                "day_id": [10, 20, 30],
+                "home_zone_id": ["z1", "z1", "z2"],
+                "country": ["fr", "fr", "fr"],
+                "activity": ["work", "work", "shop"],
+                "mode": ["car", "car", "walk"],
+                "travel_time": [1.0, 1.0, 1.0],
+                "distance": [8.0, 8.0, 4.0],
+                "n_persons": [2.0, 2.0, 8.0],
             }
         ),
+    )
+
+    reference_plan_steps.population_coverage = pl.DataFrame(
+        {"home_zone_id": ["z1", "z2"], "support": ["uncovered", "uncovered"],
+         "n_persons": [1.0, 100.0]}
     )
 
     def run(
@@ -2183,11 +2190,12 @@ def test_external_reference_person_count_uses_reference_population(tmp_path, mon
         n_replications=1,
     )
 
-    trip_count = resolve_for_test(results.metrics.trip_count(
-        normalize_by="person_count",
-        normalize_scope="study_area",
-        reference="external",
-    ))
+    with pytest.warns(UserWarning, match="does not cover 1 people in inner zones"):
+        trip_count = resolve_for_test(results.metrics.trip_count(
+            normalize_by="person_count",
+            normalize_scope="study_area",
+            reference="external",
+        ))
 
     assert trip_count["trip_count_per_person"].to_list() == pytest.approx([1.0])
     assert trip_count["trip_count_per_person_reference"].to_list() == pytest.approx([1.0])
