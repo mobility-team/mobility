@@ -510,6 +510,46 @@ def test_incomplete_stay_home_rows_do_not_trigger_zero_trip_warning(tmp_path, ca
     assert "No trips were represented" not in caplog.text
 
 
+def test_modal_share_evolution_keeps_zero_trip_shares_undefined(tmp_path):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+        pl.lit(0).alias("activity_seq_id")
+    )
+    shares = resolve_for_test(results.metrics.modal_share_evolution(steps=1, modes=["car"]))
+    assert shares["n_trips"].to_list() == [0.0]
+    assert shares["modal_share"].to_list() == [None]
+
+
+def test_zero_trip_warning_is_once_per_scope_in_batch(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+        pl.lit(0).alias("activity_seq_id")
+    )
+    results.get_all(
+        count=results.metrics.trip_count(steps=1),
+        immobility=results.metrics.immobility(steps=1),
+    )
+    warnings = [record for record in caplog.records if "No trips were represented" in record.message]
+    assert len(warnings) == 1
+    assert "weekday" in warnings[0].message and "replication 0" in warnings[0].message
+
+
+def test_zero_trip_coverage_allows_rounding_for_large_weights(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run.frames["demand_groups"] = run.frames["demand_groups"].with_columns(
+        (pl.col("n_persons") * 1e9).alias("n_persons")
+    )
+    run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+        pl.lit(0).alias("activity_seq_id"),
+        (pl.col("n_persons") * 1e9 + 0.1).alias("n_persons"),
+    )
+    resolve_for_test(results.metrics.trip_count(steps=1))
+    assert "No trips were represented" in caplog.text
+
+
 def test_final_trip_counts_use_allocation_without_final_costs(tmp_path, monkeypatch):
     results = _results(tmp_path, replication=0)
     run = results.first_run
