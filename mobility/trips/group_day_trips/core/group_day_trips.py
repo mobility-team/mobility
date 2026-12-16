@@ -150,7 +150,7 @@ class PopulationGroupDayTrips:
                 Must contain at least one `Activity` and include `HomeActivity`
                 and `OtherActivity`.
             surveys: Mobility surveys providing empirical activity programs. Must
-                contain at least one `MobilitySurvey`.
+                contain exactly one `MobilitySurvey` for each population country.
             parameters: Grouped day-trip settings. If omitted, default settings
                 are used.
             scenarios: The scenarios to simulate together. Omitting them selects
