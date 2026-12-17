@@ -10,6 +10,8 @@ import polars as pl
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.transport.costs.transport_costs import TransportCosts
+from mobility.surveys import SurveyPlanAssets
+from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import PopulationWeightedSurveyReferenceSteps
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.scoped_tables import ScopedRunTable
 
@@ -149,6 +151,36 @@ class ParametersOutput(Output):
         return assets[0][1]._get()
 
 
+class SurveyReferencePopulationCoverageOutput(Output):
+    """Survey support by home zone, without running the trip simulation."""
+
+    def bind(self):
+        self.model._validate_model_scope()
+        surveys = self.model._prepare_surveys(self.model.population, self.model.surveys)
+        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                 for mode in self.model.modes]
+        survey_assets = SurveyPlanAssets(
+            surveys=surveys, activities=self.model.activities, modes=modes,
+        )
+        reference = PopulationWeightedSurveyReferenceSteps(
+            population=self.model.population, survey_plan_assets=survey_assets,
+            is_weekday=self.model.day_type == "weekday",
+        )
+        return None, None, ((None, reference),)
+
+    def resolve(self, assets):
+        coverage = assets[0][1].population_coverage
+        return (
+            coverage.group_by("home_zone_id")
+            .agg(
+                pl.col("n_persons").filter(pl.col("support") == "exact").sum().alias("exact_match_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback").sum().alias("fallback_population"),
+                pl.col("n_persons").filter(pl.col("support") == "uncovered").sum().alias("uncovered_population"),
+            )
+            .sort("home_zone_id")
+        )
+
+
 class TransportCostsOutput(Output):
     """Free-flow costs, independent of simulation advancement."""
 
@@ -188,6 +220,22 @@ class AssetOutput(Output):
 
     def resolve(self, assets):
         return assets[0][1]._get()
+
+
+def survey_reference_population_coverage(model):
+    """Return survey coverage as population counts for each home zone.
+
+    Use this output before simulation or in the same batch as travel indicators::
+
+        coverage = mobility.batch(
+            coverage=mobility.outputs.survey_reference_population_coverage(model),
+        ).compute()["coverage"]
+
+    Filter home_zone_id to the same zones as the comparison. For example, a
+    zone may have exact_match_population=100, fallback_population=50 and
+    uncovered_population=0. Missing categories are reported as zero.
+    """
+    return SurveyReferencePopulationCoverageOutput("survey_reference_population_coverage", model, {})
 
 
 def trip_count(model, *, scenario=None, steps="last", **options):

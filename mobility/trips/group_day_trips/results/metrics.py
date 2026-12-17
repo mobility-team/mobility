@@ -1744,6 +1744,9 @@ class GroupDayTripsResultMetrics:
                 "n_cars",
                 "activity_seq_id",
                 "time_seq_id",
+                "survey_name",
+                "individual_id",
+                "day_id",
             ]
             if column in reference_schema
         ]

@@ -394,7 +394,7 @@ def execute_plan(plan, resolver=None):
 
 def _simulation_models(node):
     """Find models referenced directly or through an existing result asset."""
-    if node.model is not None and node.kind not in {"transport_costs", "parameters"}:
+    if node.model is not None and node.kind not in {"transport_costs", "parameters", "survey_reference_population_coverage"}:
         return [node.model]
     if node.kind != "asset":
         return []
