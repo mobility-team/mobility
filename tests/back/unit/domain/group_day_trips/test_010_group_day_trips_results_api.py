@@ -5278,7 +5278,8 @@ def test_scenario_comparison_zero_reference_is_undefined(tmp_path):
     assert row["n_pairs"] == 2 and row["n_relative_pairs"] == 0
 
 
-def test_comparison_rejects_unavailable_step_using_execution_metadata(tmp_path):
+@pytest.mark.parametrize("side_by_side", [False, True])
+def test_comparison_rejects_unavailable_step_using_execution_metadata(tmp_path, side_by_side):
     results = _results(tmp_path, scenarios=["default", "test"])
 
     class Coordinator(InMemoryAsset):
@@ -5296,7 +5297,9 @@ def test_comparison_rejects_unavailable_step_using_execution_metadata(tmp_path):
     coordinators = {replication: Coordinator(replication) for replication in results.replications}
     for context in results.run_contexts:
         context.run.pooled_run = coordinators[context.replication]
-    request = results.metrics.trip_count(reference=("scenario", "default"), steps=2)
+    options = ({"compare_with": Scenario(name="default")} if side_by_side else
+               {"reference": ("scenario", "default")})
+    request = results.metrics.trip_count(steps=2, **options)
     with pytest.raises(ValueError, match="did not complete required steps.*2"):
         resolve_for_test(request)
 
@@ -5734,3 +5737,138 @@ def test_batch_binds_additional_model_outputs(tmp_path, monkeypatch):
     assert list(result["parameters"]["scenario"]) == ["default"]
     assert result["groups"].collect().height > 0
     result["groups"].close()
+
+@pytest.mark.parametrize("metric", ["trip_count", "travel_distance", "travel_time"])
+def test_side_by_side_scenario_comparison_includes_reference(tmp_path, metric):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    values = resolve_for_test(getattr(results.metrics, metric)(
+        by_variable="mode", compare_with=Scenario(name="default"),
+    ))
+    assert set(values["scenario"]) == {"default", "test"}
+    reference = values.filter(pl.col("scenario") == "default")
+    assert reference["gap"].to_list() == [0.0] * reference.height
+    assert reference["n_pairs"].to_list() == [2] * reference.height
+    if metric == "travel_distance":
+        row = values.filter((pl.col("scenario") == "test") & (pl.col("mode") == "car")).row(0, named=True)
+        assert row["relative_gap"] == pytest.approx(row["gap"] / row["travel_distance_reference"])
+        assert row["relative_gap"] != pytest.approx(0.225)
+
+
+def test_side_by_side_zero_reference_and_undefined_share(tmp_path):
+    factory = _run_factory(tmp_path)
+
+    def run(day_type, *, scenario=None, replication=0):
+        name = scenario.name if isinstance(scenario, Scenario) else scenario
+        result = factory(day_type, scenario=scenario, replication=replication)
+        if name == "default":
+            result.frames["plan_steps"] = result.frames["plan_steps"].filter(pl.col("mode") != "car")
+            result._iteration_plan_steps[2] = result._iteration_plan_steps[2].filter(pl.col("mode") != "car")
+        return result
+
+    results = _TestResultScope(run=run, day_type="weekday", scenarios=["default", "test"], n_replications=2)
+    result = resolve_for_test(results.metrics.trip_count(
+        by_variable="mode", scenarios="test", compare_with=Scenario(name="default"),
+    ))
+    row = result.filter(pl.col("mode") == "car").row(0, named=True)
+    assert row["trip_count_reference"] == 0
+    assert row["n_pairs"] == 2
+    assert row["relative_gap"] is None
+
+
+def test_side_by_side_rejects_mixed_and_unsupported_options(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    with pytest.raises(ValueError, match="either reference or compare_with"):
+        results.metrics.trip_count(reference=("scenario", "default"), compare_with=Scenario(name="default"))
+    with pytest.raises(ValueError, match="summary tables"):
+        results.metrics.trip_count(compare_with=Scenario(name="default"), per_replication=True)
+    with pytest.raises(ValueError, match="enabled scenario"):
+        results.metrics.trip_count(compare_with=Scenario(name="missing"))
+
+
+def test_side_by_side_share_changes_use_percentage_points(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    values = resolve_for_test(results.metrics.trip_count(
+        by_variable="mode", scenarios="test", normalize_by="metric_total",
+        normalize_scope="study_area", compare_with=Scenario(name="default"),
+    ))
+    assert "relative_gap" not in values.columns
+    assert "gap" not in values.columns
+    for row in values.iter_rows(named=True):
+        assert row["gap_pp"] == pytest.approx(
+            100 * (row["trip_count_share"] - row["trip_count_share_reference"])
+        )
+
+
+@pytest.mark.parametrize("all_zero", [False, True])
+def test_side_by_side_excludes_undefined_share_from_both_means(tmp_path, all_zero):
+    factory = _run_factory(tmp_path)
+
+    def run(day_type, *, scenario=None, replication=0):
+        name = scenario.name if isinstance(scenario, Scenario) else scenario
+        result = factory(day_type, scenario=scenario, replication=replication)
+        if name == "default" and (replication == 0 or all_zero):
+            result._iteration_plan_steps[2] = result._iteration_plan_steps[2].with_columns(
+                pl.lit(0).alias("activity_seq_id")
+            )
+        return result
+
+    results = _TestResultScope(run=run, day_type="weekday", scenarios=["default", "test"], n_replications=2)
+    row = resolve_for_test(results.metrics.trip_count(
+        by_variable="mode", scenarios="test", normalize_by="metric_total", normalize_scope="study_area",
+        compare_with=Scenario(name="default"),
+    )).filter(pl.col("mode") == "car").row(0, named=True)
+    assert row["n_pairs"] == (0 if all_zero else 1)
+    if all_zero:
+        assert row["trip_count_share"] is None
+        assert row["trip_count_share_reference"] is None
+    assert row["gap_std_pp"] is None
+
+
+def test_public_scenario_comparison_warning_and_binding(tmp_path):
+    import warnings
+    from mobility import outputs
+
+    results = _results(tmp_path, scenarios=["default", "test"])
+    model = SimpleNamespace(
+        scenarios=results.scenarios, _planner=results,
+        _validate_model_scope=lambda: None,
+    )
+    for factory in (outputs.trip_count, outputs.travel_time, outputs.travel_distance):
+        with pytest.warns(FutureWarning, match="compare_with=Scenario"):
+            factory(model, reference=("scenario", "default")).bind()
+        with pytest.warns(FutureWarning, match="percentage points"):
+            factory(model, reference=("scenario", "default"), by_variable="mode",
+                    normalize_by="metric_total", normalize_scope="study_area").bind()
+        _, metric, _ = factory(model, scenario="test", compare_with=Scenario(name="default")).bind()
+        assert resolve_for_test(metric).height == 1
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            factory(model, reference=("scenario", "default"), per_replication=True).bind()
+        assert not any(isinstance(item.message, FutureWarning) for item in caught)
+
+
+def test_public_batch_resolves_side_by_side_comparison(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={
+            item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
+            for item in scenarios
+        })
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+    )
+    result = batch_for_model(model, {
+        "comparison": day_trip_outputs.travel_distance(
+            scenario="test", by_variable="mode", compare_with=Scenario(name="default"),
+        ),
+    }).compute()["comparison"]
+    assert set(result["scenario"]) == {"test"}
+    assert "relative_gap" in result.columns

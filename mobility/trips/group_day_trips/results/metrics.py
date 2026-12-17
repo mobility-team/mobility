@@ -226,6 +226,7 @@ class GroupDayTripsResultMetrics:
         normalize_by: NormalizeBy | None = None,
         normalize_scope: NormalizeScope | None = None,
         reference: MetricReference = None,
+        compare_with=None,
         reference_view: ReferenceView = "gap",
         inner_zone_residents_only: bool = False,
         steps: IterationSelector = "last",
@@ -249,6 +250,24 @@ class GroupDayTripsResultMetrics:
         _survey_comparison: bool = False,
     ) -> Metric | RenderedRequest:
         """Declare a metric table or plot for later execution."""
+        side_by_side = compare_with is not None
+        if side_by_side:
+            from mobility.runtime.scenarios import Scenario
+            if name not in {"trip_count", "travel_distance", "travel_time"}:
+                raise ValueError("compare_with is available for trip_count, travel_distance and travel_time.")
+            if isinstance(scenarios, (tuple, list)):
+                raise ValueError("compare_with accepts one selected scenario at a time.")
+            if reference is not None:
+                raise ValueError("Use either reference or compare_with, not both.")
+            if not isinstance(compare_with, Scenario):
+                raise TypeError("compare_with must be a Scenario.")
+            if not compare_with.enabled or compare_with.name not in self.results.scenarios:
+                raise ValueError("compare_with must name an enabled scenario in this model.")
+            if output != "table" or per_replication or reference_view != "gap" or change != "absolute":
+                raise ValueError("compare_with currently supports summary tables only.")
+            if normalize_by == "person_count" or (normalize_by == "metric_total" and normalize_scope == "zone"):
+                raise ValueError("compare_with does not yet support this normalization scope.")
+            reference = ("scenario", compare_with.name)
         if isinstance(reference, tuple) and reference and reference[0] == "model":
             raise ValueError("Model references have been removed; use a scenario reference within this model.")
         if change not in {"absolute", "relative"}:
@@ -260,7 +279,7 @@ class GroupDayTripsResultMetrics:
         if isinstance(reference, tuple) and len(reference) in (2, 3) and reference[0] == "scenario":
             from .model_comparison import model_comparison
             return model_comparison(
-                self, name, reference=reference,
+                self, name, reference=reference, side_by_side=side_by_side,
                 change=change, by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
                 normalize_scope=normalize_scope, reference_view=reference_view,
                 inner_zone_residents_only=inner_zone_residents_only, steps=steps,
