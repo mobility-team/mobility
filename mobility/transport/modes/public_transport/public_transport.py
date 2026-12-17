@@ -1,14 +1,19 @@
+from __future__ import annotations
+
+from mobility.runtime.scenarios import Scenario
+
 import logging
 
 from typing import List
 
-from mobility.runtime.parameter_values import SensitivityCase, resolve_parameter_values
+from mobility.runtime.parameter_values import bind_sensitivity_names, resolve_parameter_values
 from mobility.spatial.transport_zones import TransportZones
 from mobility.transport.modes.core.transport_mode import TransportMode, TransportModeParameters
 from mobility.transport.modes.core.mode_registry import ModeRegistry
 from mobility.transport.modes.public_transport.public_transport_graph import PublicTransportRoutingParameters
 from mobility.transport.modes.public_transport.public_transport_travel_costs import PublicTransportTravelCosts
 from mobility.transport.modes.public_transport.public_transport_generalized_cost import PublicTransportGeneralizedCost
+from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
 from mobility.transport.modes.core.modal_transfer import (
     IntermodalTransfer,
     default_intermodal_transfer_for_mode,
@@ -86,6 +91,12 @@ class PublicTransportMode(TransportMode):
                 "explicit `gtfs_reference_date` and `gtfs_sources_folder`."
             )
 
+        mode_name = (
+            f'{first_leg_mode.inputs["parameters"].name}/public_transport/'
+            f'{last_leg_mode.inputs["parameters"].name}'
+        )
+        routing_parameters = bind_sensitivity_names(routing_parameters, f"{mode_name}.routing")
+
         travel_costs = PublicTransportTravelCosts(
             transport_zones=transport_zones,
             parameters=routing_parameters,
@@ -123,11 +134,7 @@ class PublicTransportMode(TransportMode):
             last_parameters=last_leg_mode.inputs["generalized_cost"].inputs["parameters"],
         )
 
-        name = (
-            first_leg_mode.inputs["parameters"].name
-            + "/public_transport/"
-            + last_leg_mode.inputs["parameters"].name
-        )
+        name = mode_name
         vehicle = first_leg_mode.inputs["parameters"].vehicle
 
         if last_leg_mode.inputs["parameters"].name != first_leg_mode.inputs["parameters"].name:
@@ -162,8 +169,7 @@ class PublicTransportMode(TransportMode):
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "PublicTransportMode":
         """Return a PT mode with all leg parameters resolved for one iteration."""
         
@@ -172,24 +178,20 @@ class PublicTransportMode(TransportMode):
             routing_parameters,
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
         generalized_cost = self.inputs["generalized_cost"]
         resolved_mid_parameters = resolve_parameter_values(
             generalized_cost.inputs["mid_parameters"],
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
         resolved_first_leg_mode = self.first_leg_mode.for_iteration(
             iteration,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
         resolved_last_leg_mode = self.last_leg_mode.for_iteration(
             iteration,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
 
         if (
@@ -198,7 +200,13 @@ class PublicTransportMode(TransportMode):
             and resolved_first_leg_mode is self.first_leg_mode
             and resolved_last_leg_mode is self.last_leg_mode
         ):
-            return self
+            router = (self.inputs["travel_costs"].inputs["intermodal_graph"]
+                      .inputs["public_transport_graph"].inputs["gtfs_router"])
+            if all(
+                GTFSData.file_sha256(path) == fingerprint
+                for path, fingerprint in router.inputs["additional_gtfs_hashes"].items()
+            ):
+                return self
 
         travel_costs = self.inputs["travel_costs"]
 

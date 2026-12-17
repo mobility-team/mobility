@@ -1,12 +1,23 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
-from mobility.runtime.parameter_values import DEFAULT_SCENARIO, SensitivityCase
-from mobility.runtime.scenarios import Scenarios
+from mobility.runtime.assets.graph import asset_graph_key, build_asset_graph
+from mobility.runtime.assets.resolver import (
+    asset_resolution_context,
+)
+from mobility.runtime.scenarios import Scenario
+from mobility.runtime.temporary import managed_temporary_disk_usage, temporary_disk_limit
+from mobility.trips.group_day_trips.core.pooled_run_result import current_pooled_run_result
 
-from .diagnostics import GroupDayTripsResultDiagnostics
+from .artifacts import publish_artifacts
+from .assets.metric import Metric
+from .assets.scoped_tables import ScopedRunTable
+from .rendered_request import RenderedRequest
+from .result_table import ResultTable
+from .selection import last_iteration_for_run, validate_iterations
+from .simulation_runner import SimulationRunner
 from .metrics import GroupDayTripsResultMetrics
 from .tables import GroupDayTripsResultTables
 
@@ -15,28 +26,32 @@ IterationSelector = str | int | list[int] | range
 
 @dataclass(frozen=True)
 class ResultRun:
-    """One concrete run included in a result set."""
+    """One expanded scenario in a day type and replication."""
 
     run: object
-    scenario: str
-    sensitivity_case: SensitivityCase | None
-    sensitivity_case_id: str
+    scenario_context: Scenario
     day_type: str
     replication: int
 
+    @property
+    def scenario(self) -> str:
+        return self.scenario_context.name
 
-class GroupDayTripsResults:
-    """Analysis entry point for one or more scenarios, one day type, and one or more runs."""
+    @property
+    def sensitivity_case_id(self) -> str:
+        return self.scenario_context.sensitivity_case_id
+
+
+class _GroupDayTripsScope:
+    """Internal planning scope for a fixed set of simulation members."""
 
     def __init__(
         self,
         *,
         run: Callable,
         day_type: str,
-        scenarios: str | list[str] | tuple[str, ...] | None,
         n_replications: int,
-        scenario_manifest: Scenarios | None = None,
-        sensitivity_cases: list[SensitivityCase | None] | None = None,
+        expanded_scenarios: tuple[Scenario, ...] | list[Scenario],
         replication: int | None = None,
         replications: list[int] | range | None = None,
     ) -> None:
@@ -46,27 +61,244 @@ class GroupDayTripsResults:
 
         self._run = run
         self.day_type = str(day_type)
-        self.scenarios = self._validate_scenarios(scenarios)
-        self.scenario_manifest = scenario_manifest
-        if self.scenario_manifest is not None:
-            self.scenario_manifest.validate_requested(self.scenarios)
+        self.expanded_scenarios = tuple(expanded_scenarios)
+        if not self.expanded_scenarios:
+            raise ValueError("The model needs at least one expanded scenario.")
+        self.scenario_definitions = {item.name: item for item in self.expanded_scenarios}
+        self.scenarios = list(self.scenario_definitions)
+        cases = {item.sensitivity_case_id: item.sensitivity_case for item in self.expanded_scenarios}
+        self.sensitivity_cases = list(cases.values())
         self.n_replications = int(n_replications)
-        self.sensitivity_cases = (
-            [None]
-            if sensitivity_cases is None
-            else list(sensitivity_cases)
-        )
-        if not self.sensitivity_cases:
-            raise ValueError("GroupDayTripsResults needs at least one sensitivity case.")
         self.replications = self._validate_replications(
             replication=replication,
             replications=replications,
         )
         self._run_contexts: list[ResultRun] | None = None
 
-        self.tables = GroupDayTripsResultTables(self)
-        self.metrics = GroupDayTripsResultMetrics(self)
-        self.diagnostics = GroupDayTripsResultDiagnostics(self)
+        self._table_builder = GroupDayTripsResultTables(self)
+        self._metric_builder = GroupDayTripsResultMetrics(self)
+
+    def _execute_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest], *, publish=True) -> dict[str, Any]:
+        """Resolve named metrics, tables and plots together."""
+        if not requests:
+            return {}
+
+        self._validate_requests(requests)
+        planned = {name: request.metric if isinstance(request, RenderedRequest) else request
+                   for name, request in requests.items()}
+
+        # A result batch owns its transient execution; it must not release
+        # unrelated values held by a surrounding asset-resolution context.
+        with asset_resolution_context() as resolver:
+            try:
+                values_by_request = SimulationRunner(
+                    requests=list(planned.values()),
+                    resolver=resolver,
+                ).execute()
+            finally:
+                resolver.release_transient_values()
+
+        try:
+            rendered = {
+                name: (request.render(values_by_request[asset_graph_key(planned[name])])
+                       if isinstance(request, RenderedRequest)
+                       else values_by_request[asset_graph_key(planned[name])])
+                for name, request in requests.items()
+            }
+            return publish_artifacts(rendered) if publish else rendered
+        except Exception:
+            for value in values_by_request.values():
+                if isinstance(value, ResultTable):
+                    value.close()
+            raise
+
+    def _validate_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> None:
+        """Check that all named requests belong to this result scope."""
+        for name, request in requests.items():
+            if not isinstance(request, (Metric, ScopedRunTable, RenderedRequest)):
+                raise TypeError(
+                    f"Request {name!r} should be a metric, table or plot request, "
+                    f"received {request.__class__.__name__}."
+                )
+            if request.results is not self:
+                raise ValueError(
+                    f"Request {name!r} belongs to a different "
+                    "configured model."
+                )
+
+    def explain(self, /, **requests: Metric | ScopedRunTable | RenderedRequest) -> dict[str, Any]:
+        """Describe requested work and check existing files without running it."""
+        return self._explain_requests(requests)
+
+    def _explain_requests(self, requests: dict[str, Metric | ScopedRunTable | RenderedRequest]) -> dict[str, Any]:
+        """Describe the named requests in this scope."""
+        self._validate_requests(requests)
+        rendered_types = {name: request.result_type for name, request in requests.items()
+                          if isinstance(request, RenderedRequest)}
+        rendered_metadata = {name: request.explain_metadata for name, request in requests.items()
+                             if isinstance(request, RenderedRequest)}
+        requests = {name: request.metric if isinstance(request, RenderedRequest) else request
+                    for name, request in requests.items()}
+        contexts = []
+        seen_contexts = set()
+        for request in SimulationRunner._unique_requests(list(requests.values())):
+            if isinstance(request, Metric) and any(
+                isinstance(dependency, Metric) for dependency in request.inputs["dependencies"]
+            ):
+                continue
+            owner = request.results
+            request_contexts = request.run_contexts if isinstance(request, ScopedRunTable) else owner.run_contexts
+            for context in request_contexts:
+                if id(context.run) not in seen_contexts:
+                    contexts.append((context, owner))
+                    seen_contexts.add(id(context.run))
+        SimulationRunner.validate_external_inputs(context.run for context, _ in contexts)
+        lanes = {}
+        lane_coordinators = {}
+        for context, owner in contexts:
+            coordinator = getattr(context.run, "pooled_run", None)
+            runs = getattr(coordinator, "runs", {}).values() if coordinator else [context.run]
+            members = [
+                {"scenario": getattr(run, "scenario", context.scenario),
+                 "sensitivity_case": getattr(run, "sensitivity_case_id", context.sensitivity_case_id)}
+                for run in runs
+            ]
+            if not members:
+                members = [{"scenario": context.scenario, "sensitivity_case": context.sensitivity_case_id}]
+            lane_key = (id(coordinator) if coordinator is not None else id(owner), context.replication)
+            lane = lanes.setdefault(lane_key, {
+                "replication": context.replication,
+                "seed": getattr(context.run.parameters.run, "seed", None),
+                "cohort": members,
+                "configured_steps": int(context.run.parameters.run.n_steps),
+            })
+            lane_coordinators[lane_key] = coordinator
+            if getattr(owner, "owner", owner) is not self:
+                lane["reference_model"] = True
+            for member in members:
+                if member not in lane["cohort"]:
+                    lane["cohort"].append(member)
+
+        def metric_keys(request):
+            if not isinstance(request, Metric):
+                return set()
+            keys = {asset_graph_key(request)}
+            for dependency in request.inputs["dependencies"]:
+                if isinstance(dependency, Metric):
+                    keys.update(metric_keys(dependency))
+            return keys
+
+        outputs = {}
+        for name, request in requests.items():
+            is_metric = isinstance(request, Metric)
+            # Match the resolver's dependency check, but never rebuild a file.
+            graph = build_asset_graph(
+                request, include_root=is_metric, file_assets_only=True,
+                include_node_data=False,
+            )
+            cached = is_metric and all(not asset.is_update_needed() for asset in graph.nodes)
+            outputs[name] = {
+                "type": rendered_types.get(name, "metric" if is_metric else "table"),
+                "name": request.inputs["name"] if is_metric else request.table_name,
+                "steps": list(request.selected_iterations),
+                "columns": None if is_metric or request.columns is None else list(request.columns),
+                "query": request.inputs.get("query") if is_metric else None,
+                "cache": ("valid" if cached else "needs computation") if is_metric else "transient",
+                "inputs": sorted({
+                    getattr(asset, "table_name", asset.__class__.__name__)
+                    for asset in request.planned_outputs
+                }),
+                "storage": "metric cache" if is_metric else "temporary files owned by the result",
+            }
+            outputs[name].update(rendered_metadata.get(name, {}))
+            if rendered_types.get(name) == "plot":
+                outputs[name]["rendering"] = "after metric resolution"
+            if is_metric:
+                outputs[name]["shared_with"] = [
+                    other_name for other_name, other in requests.items()
+                    if other_name != name and isinstance(other, Metric)
+                    and bool(metric_keys(other) & metric_keys(request))
+                ]
+        needs_run = any(item["cache"] != "valid" for item in outputs.values())
+        needs_simulation = any(
+            outputs[name]["cache"] != "valid"
+            and not SimulationRunner._uses_initial_state_only(request)
+            for name, request in requests.items()
+        )
+        scheduled_by_output = {
+            name: SimulationRunner._simulation_inputs([request])
+            if outputs[name]["cache"] != "valid" else []
+            for name, request in requests.items()
+        }
+        for lane_key, lane in lanes.items():
+            coordinator = lane_coordinators[lane_key]
+            lane_outputs = {
+                name: SimulationRunner._requests_for_coordinator(inputs, coordinator)
+                for name, inputs in scheduled_by_output.items()
+            }
+            lane_requests = SimulationRunner._unique_requests(
+                [request for inputs in lane_outputs.values() for request in inputs]
+            )
+            lane_needs_simulation = bool(lane_requests)
+            final_costs, inner_flows = (
+                SimulationRunner._final_requirements(lane_requests, lane["configured_steps"])
+                if lane_needs_simulation else (False, False)
+            )
+            lane["final_costs"] = "planned" if final_costs else "not needed"
+            lane["inner_flow_diagnostics"] = "planned" if inner_flows else "not needed"
+            lane["computations"] = (
+                [
+                    "Prepare inputs and initial cohort state",
+                    "Advance the cohort through configured steps, using valid checkpoints when available",
+                ]
+                if lane_needs_simulation else []
+            )
+            lane["step_outputs"] = {
+                step: [
+                    name for name, inputs in lane_outputs.items()
+                    if any(step in request.selected_iterations for request in inputs)
+                ]
+                for step in sorted({
+                    step for inputs in lane_outputs.values()
+                    for request in inputs for step in request.selected_iterations
+                })
+            }
+            output_parameters = getattr(getattr(coordinator, "parameters", None), "outputs", None)
+            full_events = getattr(output_parameters, "cache_step_events", False)
+            requested_steps = list(lane["step_outputs"])
+            stop_step = (max(requested_steps) if requested_steps and not final_costs and not inner_flows
+                         and not full_events else lane["configured_steps"])
+            lane["simulation_steps"] = stop_step if lane_needs_simulation else 0
+            lane["record_step_metrics"] = bool(
+                getattr(output_parameters, "record_step_metrics", False)
+                or any(isinstance(request, ScopedRunTable) and request.table_name == "iteration_metrics"
+                       for request in lane_requests)
+            )
+            if lane_needs_simulation:
+                lane["computations"][1] = f"Advance the cohort through step {stop_step}, using valid checkpoints when available"
+        return {
+            "day_type": self.day_type,
+            "lanes": list(lanes.values()),
+            "outputs": outputs,
+            "simulation": (
+                "Required; valid checkpoints may supply saved steps. "
+                "Each selected replication includes its complete scenario cohort."
+                if needs_simulation else (
+                    "No simulation is required; requested inputs are available without advancing the cohort."
+                    if needs_run else "No simulation is required for these cached outputs."
+                )
+            ),
+            "temporary_storage": {
+                "managed_bytes": managed_temporary_disk_usage(),
+                "limit_bytes": temporary_disk_limit(),
+                "note": (
+                    "Result sizes are not estimated. Polars spill and some external-tool files "
+                    "are not tracked. Existing path-cost caches are outside the temporary limit. "
+                    "Path-cost and shared congestion outputs are checked after R finishes writing; "
+                    "map frames are checked after rendering."
+                ),
+            },
+        }
 
     @property
     def run_contexts(self) -> list[ResultRun]:
@@ -75,26 +307,27 @@ class GroupDayTripsResults:
             self._run_contexts = [
                 ResultRun(
                     run=self._run(
-                        self.day_type,
-                        scenario=scenario,
-                        sensitivity_case=sensitivity_case,
-                        replication=replication,
+                        self.day_type, scenario=variant, replication=replication,
                     ),
-                    scenario=scenario,
-                    sensitivity_case=sensitivity_case,
-                    sensitivity_case_id=(
-                        "base"
-                        if sensitivity_case is None
-                        else sensitivity_case.case_id
-                    ),
+                    scenario_context=variant,
                     day_type=self.day_type,
                     replication=replication,
                 )
-                for scenario in self.scenarios
-                for sensitivity_case in self.sensitivity_cases
+                for variant in self.expanded_scenarios
                 for replication in self.replications
             ]
-        return self._run_contexts
+        return list(self._run_contexts)
+
+    def _select_replications(self, replications):
+        """Plan selected lanes while keeping each lane's complete scenario cohort."""
+        selected = sorted(set(replications))
+        if selected == sorted(self.replications):
+            return self
+        selections = self.__dict__.setdefault("_replication_selections", {})
+        key = tuple(selected)
+        if key not in selections:
+            selections[key] = _ReplicationSelection(self, selected)
+        return selections[key]
 
     @property
     def first_run(self):
@@ -103,7 +336,8 @@ class GroupDayTripsResults:
 
     def uses_last_iteration(self, iterations: IterationSelector = "last") -> bool:
         """Return whether a result query uses normal final run outputs."""
-        return self._validate_iterations(iterations) == "last"
+        parsed_iterations = self._validate_iterations(iterations)
+        return parsed_iterations == "last"
 
     def selected_iterations(self, iterations: IterationSelector = "last") -> list[int]:
         """Return concrete iteration numbers for one result query."""
@@ -116,13 +350,18 @@ class GroupDayTripsResults:
 
     @property
     def last_iteration(self) -> int:
-        """Return the configured last model iteration."""
+        """Return the configured maximum outer iteration count without running the model."""
         try:
-            return int(self.first_run.parameters.run.n_iterations)
+            return max(
+                int(run_context.run.parameters.run.n_steps)
+                for run_context in self.run_contexts
+            )
         except AttributeError as exc:
             raise TypeError(
-                "Iteration-scoped results need runs with parameters.run.n_iterations."
+                "Iteration-scoped results need runs with parameters.run.n_steps."
             ) from exc
+
+    _last_iteration_for_run = staticmethod(last_iteration_for_run)
 
     def has_multiple_iterations(self, iterations: IterationSelector = "last") -> bool:
         """Return whether one result query contains several iterations."""
@@ -130,13 +369,11 @@ class GroupDayTripsResults:
 
     @property
     def scenario_titles(self) -> dict[str, str]:
-        """Return display titles for selected scenarios."""
-        if self.scenario_manifest is None:
+        """Return display titles for selected scenario members."""
+        definitions = {item.name: item for item in self.expanded_scenarios}
+        if not any(item.title is not None for item in definitions.values()):
             return {}
-        return {
-            scenario: self.scenario_manifest.get(scenario).display_title
-            for scenario in self.scenarios
-        }
+        return {name: item.display_title for name, item in definitions.items()}
 
     @property
     def survey_reference_plan_steps(self):
@@ -187,6 +424,8 @@ class GroupDayTripsResults:
             replications = range(self.n_replications)
 
         selected_replications = [int(replication) for replication in replications]
+        if len(selected_replications) != len(set(selected_replications)):
+            raise ValueError("replications should not contain duplicates.")
         invalid_replications = [
             replication
             for replication in selected_replications
@@ -194,96 +433,30 @@ class GroupDayTripsResults:
         ]
         if invalid_replications:
             raise ValueError(
-                "GroupDayTripsResults.replications should contain replication "
+                "replications should contain replication "
                 "indices between 0 and n_replications - 1. "
                 f"Received {invalid_replications} with "
                 f"n_replications={self.n_replications}."
             )
         if not selected_replications:
-            raise ValueError("GroupDayTripsResults needs at least one replication.")
+            raise ValueError("The model needs at least one replication.")
         return selected_replications
 
-    def _validate_scenarios(
-        self,
-        scenarios: str | list[str] | tuple[str, ...] | None,
-    ) -> list[str]:
-        """Return validated scenario names included in this result set."""
-        if scenarios is None:
-            selected_scenarios = [DEFAULT_SCENARIO]
-        elif isinstance(scenarios, str):
-            selected_scenarios = [scenarios]
-        elif isinstance(scenarios, (list, tuple)):
-            selected_scenarios = list(scenarios)
-        else:
-            raise TypeError(
-                "GroupDayTripsResults.scenarios should be None, one scenario name, "
-                "or a list of scenario names."
-            )
-
-        if not selected_scenarios:
-            raise ValueError("GroupDayTripsResults needs at least one scenario.")
-        if not all(isinstance(scenario, str) for scenario in selected_scenarios):
-            raise TypeError("GroupDayTripsResults.scenarios should only contain scenario names.")
-
-        duplicate_scenarios = sorted(
-            scenario
-            for scenario in set(selected_scenarios)
-            if selected_scenarios.count(scenario) > 1
-        )
-        if duplicate_scenarios:
-            raise ValueError(
-                "GroupDayTripsResults.scenarios should not contain duplicate names. "
-                f"Received duplicates: {duplicate_scenarios}."
-            )
-
-        return selected_scenarios
-
-    def _validate_iterations(
-        self,
-        iterations: IterationSelector,
-    ) -> str | list[int]:
+    def _validate_iterations(self, iterations: IterationSelector) -> str | list[int]:
         """Return a validated iteration selector."""
-        if isinstance(iterations, str):
-            if iterations in {"last", "all"}:
-                return iterations
-            raise ValueError(
-                'iterations should be "last", "all", one iteration number, '
-                "or a list/range of iteration numbers."
-            )
-        if isinstance(iterations, int):
-            selected_iterations = [iterations]
-        elif isinstance(iterations, range):
-            selected_iterations = list(iterations)
-        elif isinstance(iterations, list):
-            selected_iterations = list(iterations)
-        else:
-            raise TypeError(
-                'iterations should be "last", "all", one iteration number, '
-                "or a list/range of iteration numbers."
-            )
+        last_iteration = 0 if isinstance(iterations, str) else self.last_iteration
+        return validate_iterations(iterations, last_iteration)
 
-        if not selected_iterations:
-            raise ValueError("GroupDayTripsResults needs at least one iteration.")
-        if not all(isinstance(iteration, int) for iteration in selected_iterations):
-            raise TypeError("iterations should only contain integer iteration numbers.")
-        invalid_iterations = [
-            iteration
-            for iteration in selected_iterations
-            if iteration < 1
-        ]
-        if invalid_iterations:
-            raise ValueError(
-                "iterations should contain positive iteration numbers. "
-                f"Received {invalid_iterations}."
-            )
-        duplicate_iterations = sorted(
-            iteration
-            for iteration in set(selected_iterations)
-            if selected_iterations.count(iteration) > 1
-        )
-        if duplicate_iterations:
-            raise ValueError(
-                "iterations should not contain duplicate values. "
-                f"Received duplicates: {duplicate_iterations}."
-            )
-        return selected_iterations
+
+class _ReplicationSelection(_GroupDayTripsScope):
+    """A request's lane selection, owned and validated by its configured model."""
+
+    def __init__(self, owner, replications):
+        self.owner = owner
+        self.replications = list(replications)
+        self._run_contexts = None
+        self._metric_builder = GroupDayTripsResultMetrics(self)
+        self._table_builder = GroupDayTripsResultTables(self)
+
+    def __getattr__(self, name):
+        return getattr(self.owner, name)

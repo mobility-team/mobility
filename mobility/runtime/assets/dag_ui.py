@@ -273,18 +273,27 @@ def group_day_trips_dag_roots(
     scenario_names = selected_group_day_trips_scenarios(group_day_trips, scenarios)
     replication_ids = selected_group_day_trips_replications(group_day_trips, replications)
     selected_day_types = selected_group_day_trips_day_types(group_day_trips, day_types)
+    missing_scenarios = sorted(set(scenario_names) - set(group_day_trips.scenarios))
+    missing_replications = sorted(set(replication_ids) - set(group_day_trips.replications))
+    missing_day_types = sorted(set(selected_day_types) - {group_day_trips.day_type})
+    if missing_scenarios or missing_replications or missing_day_types:
+        raise ValueError(
+            "DAG selection must be part of the configured model. "
+            f"Unknown scenarios: {missing_scenarios}; replications: {missing_replications}; "
+            f"day types: {missing_day_types}."
+        )
 
     roots = []
-    for scenario in scenario_names:
-        for replication in replication_ids:
-            for day_type in selected_day_types:
-                roots.append(
-                    group_day_trips.run(
-                        day_type,
-                        scenario=scenario,
-                        replication=replication,
-                    )
-                )
+    for context in group_day_trips.run_contexts:
+        if (context.scenario not in scenario_names or context.replication not in replication_ids
+                or context.day_type not in selected_day_types):
+            continue
+        root = context.run.final_iteration_state
+        root.scenario = context.scenario
+        root.replication = context.replication
+        root.is_weekday = context.day_type == "weekday"
+        root.sensitivity_case_id = context.sensitivity_case_id
+        roots.append(root)
     return roots
 
 
@@ -297,11 +306,7 @@ def selected_group_day_trips_scenarios(
     if scenarios is not None:
         return list(scenarios)
 
-    scenario_names = ["default"]
-    for scenario_name in getattr(group_day_trips.scenarios, "names", []):
-        if scenario_name not in scenario_names:
-            scenario_names.append(scenario_name)
-    return scenario_names
+    return list(group_day_trips.scenarios)
 
 
 def selected_group_day_trips_replications(
@@ -312,7 +317,7 @@ def selected_group_day_trips_replications(
 
     if replications is not None:
         return list(replications)
-    return list(range(group_day_trips.parameters.run.n_replications))
+    return list(group_day_trips.replications)
 
 
 def selected_group_day_trips_day_types(
@@ -324,10 +329,7 @@ def selected_group_day_trips_day_types(
     if day_types is not None:
         return list(day_types)
 
-    selected_day_types = ["weekday"]
-    if group_day_trips.parameters.periods.simulate_weekend:
-        selected_day_types.append("weekend")
-    return selected_day_types
+    return [group_day_trips.day_type]
 
 
 def show_asset_dag(

@@ -408,6 +408,9 @@ def test_metric_flows_draws_top_od_lines_with_proportional_widths():
         min_line_width=0.1,
         hover_columns=["travel_time_std"],
         labels=False,
+        flow_color="red",
+        flow_opacity=0.7,
+        zones_color="#cccccc",
     )
 
     flow_traces = [
@@ -421,6 +424,7 @@ def test_metric_flows_draws_top_od_lines_with_proportional_widths():
         if trace.type == "scattergeo" and trace.showlegend
     ]
     assert len(flow_traces) == 3
+    assert all(trace.line.color == "red" and trace.opacity == 0.7 for trace in flow_traces)
     assert sorted(trace.line.width for trace in flow_traces) == pytest.approx([2.0, 4.0, 8.0])
     assert [trace.name for trace in legend_traces] == ["25", "50", "100"]
     assert [trace.line.width for trace in legend_traces] == pytest.approx([2.0, 4.0, 8.0])
@@ -430,6 +434,25 @@ def test_metric_flows_draws_top_od_lines_with_proportional_widths():
     assert fig.layout.width >= 1240
     assert fig.layout.geo.projection.type == "azimuthal equal area"
     assert fig.layout.geo2.projection.type == "azimuthal equal area"
+
+
+def test_metric_flows_accepts_custom_city_labels():
+    from shapely.geometry import Point
+
+    labels = gpd.GeoDataFrame(
+        {"local_admin_unit_name": ["First", "Second"], "prominence": [1, 3]},
+        geometry=[Point(2.0, 48.0), Point(2.1, 48.1)], crs="EPSG:4326",
+    )
+    values = pl.DataFrame({"origin_zone_id": ["1"], "destination_zone_id": ["2"],
+                           "scenario": ["default"], "trip_count": [10.0]})
+    fig = TransportZoneMaps(_zones()).metric_flows(
+        values, value_column="trip_count", origin_column="origin_zone_id", destination_column="destination_zone_id",
+        save_name="flows", labels=False, label_data=labels, label_sizes=(12, 8, 5), label_color="red",
+    )
+    label_traces = [trace for trace in fig.data if trace.type == "scattergeo" and trace.mode == "text"]
+    assert label_traces[-1].textfont.color == "red"
+    assert list(label_traces[-1].textfont.size) == [12, 5]
+    assert list(label_traces[-1].text) == ["First", "Second"]
 
 
 def test_metric_flows_drops_lines_below_render_width_threshold():
@@ -625,21 +648,20 @@ def test_population_density_map_writes_expected_svg(monkeypatch, tmp_path):
 
 
 def test_opportunity_density_map_uses_run_opportunity_capacity(tmp_path):
-    opportunities_path = tmp_path / "opportunities.parquet"
-    pl.DataFrame(
-        {
-            "to": [1, 2, 2],
-            "activity": ["work", "work", "leisure"],
-            "opportunity_capacity": [10.0, 30.0, 1000.0],
-        }
-    ).write_parquet(opportunities_path)
-
     class ActivityLike:
         name = "work"
         has_opportunities = True
 
     class RunLike:
-        cache_path = {"opportunities": opportunities_path}
+        def table(self, name):
+            assert name == "opportunities"
+            return pl.DataFrame(
+                {
+                    "to": [1, 2, 2],
+                    "activity": ["work", "work", "leisure"],
+                    "opportunity_capacity": [10.0, 30.0, 1000.0],
+                }
+            )
 
     fig = opportunity_density_map(_zones(), ActivityLike(), RunLike(), labels=False)
 
@@ -648,75 +670,62 @@ def test_opportunity_density_map_uses_run_opportunity_capacity(tmp_path):
     assert fig.layout.legend.title.text == "Opportunity hours/km2"
 
 
-def test_opportunity_density_map_runs_model_when_opportunities_are_missing(tmp_path):
-    opportunities_path = tmp_path / "opportunities.parquet"
-
+def test_opportunity_density_map_requests_opportunities_from_run(tmp_path):
     class ActivityLike:
         name = "work"
         has_opportunities = True
 
     class RunLike:
-        cache_path = {"opportunities": opportunities_path}
         calls = 0
 
-        def get(self):
+        def table(self, name):
+            assert name == "opportunities"
             self.calls += 1
-            pl.DataFrame(
+            return pl.DataFrame(
                 {
                     "to": [1],
                     "activity": ["work"],
                     "opportunity_capacity": [10.0],
                 }
-            ).write_parquet(opportunities_path)
+            )
 
     run = RunLike()
 
     opportunity_density_map(_zones(), ActivityLike(), run, labels=False)
 
     assert run.calls == 1
-    assert opportunities_path.exists()
 
 
-def test_opportunity_density_map_rejects_missing_run_cache_path():
+def test_opportunity_density_map_rejects_run_without_table_method():
     class ActivityLike:
         name = "work"
         has_opportunities = True
 
-    with pytest.raises(TypeError, match="cache_path"):
+    with pytest.raises(TypeError, match="table"):
         opportunity_density_map(_zones(), ActivityLike(), object(), labels=False)
 
 
 def test_model_opportunity_density_requires_capacity_column(tmp_path):
-    opportunities_path = tmp_path / "opportunities.parquet"
-    pl.DataFrame(
-        {
-            "to": [1],
-            "activity": ["work"],
-            "n_opp": [10.0],
-        }
-    ).write_parquet(opportunities_path)
-
     class ActivityLike:
         name = "work"
         has_opportunities = True
 
     class RunLike:
-        cache_path = {"opportunities": opportunities_path}
+        def table(self, name):
+            assert name == "opportunities"
+            return pl.DataFrame(
+                {
+                    "to": [1],
+                    "activity": ["work"],
+                    "n_opp": [10.0],
+                }
+            )
 
     with pytest.raises(ValueError, match="opportunity_capacity"):
         opportunity_density_map(_zones(), ActivityLike(), RunLike(), labels=False)
 
 
 def test_opportunity_density_map_writes_expected_svg(monkeypatch, tmp_path):
-    opportunities_path = tmp_path / "opportunities.parquet"
-    pl.DataFrame(
-        {
-            "to": [1],
-            "activity": ["work"],
-            "opportunity_capacity": [25.0],
-        }
-    ).write_parquet(opportunities_path)
-
     class TransportZonesLike:
         inputs_hash = "abc123"
 
@@ -728,7 +737,15 @@ def test_opportunity_density_map_writes_expected_svg(monkeypatch, tmp_path):
         has_opportunities = True
 
     class RunLike:
-        cache_path = {"opportunities": opportunities_path}
+        def table(self, name):
+            assert name == "opportunities"
+            return pl.DataFrame(
+                {
+                    "to": [1],
+                    "activity": ["work"],
+                    "opportunity_capacity": [25.0],
+                }
+            )
 
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
 
@@ -754,14 +771,6 @@ def test_opportunity_density_map_rejects_activity_without_opportunities():
 
 def test_labels_are_the_same_across_report_maps(monkeypatch, tmp_path):
     population_groups_path = tmp_path / "population_groups.parquet"
-    opportunities_path = tmp_path / "opportunities.parquet"
-    pl.DataFrame(
-        {
-            "to": [1, 2],
-            "activity": ["work", "work"],
-            "opportunity_capacity": [25.0, 75.0],
-        }
-    ).write_parquet(opportunities_path)
 
     class PopulationLike:
         def get(self):
@@ -772,7 +781,15 @@ def test_labels_are_the_same_across_report_maps(monkeypatch, tmp_path):
         has_opportunities = True
 
     class RunLike:
-        cache_path = {"opportunities": opportunities_path}
+        def table(self, name):
+            assert name == "opportunities"
+            return pl.DataFrame(
+                {
+                    "to": [1, 2],
+                    "activity": ["work", "work"],
+                    "opportunity_capacity": [25.0, 75.0],
+                }
+            )
 
     monkeypatch.setattr(
         pd,

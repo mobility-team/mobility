@@ -14,7 +14,7 @@ import pytest
     ],
     scope="session",
 )
-def test_project_cache_cleanup_after_real_group_day_trips_run(tmp_path):
+def test_project_cache_cleanup_after_real_group_day_trips_run(tmp_path, use_truststore):
     """Cleanup removes stale files after a real model script changed and reran."""
     package_folder = Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"])
     project_folder = Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
@@ -32,6 +32,7 @@ def test_project_cache_cleanup_after_real_group_day_trips_run(tmp_path):
         script.write_text(
             f"""
 import mobility
+from mobility.group_day_trips import outputs
 
 SAMPLE_SIZE = {sample_size}
 SCENARIO_NAME = {scenario_name!r}
@@ -43,6 +44,7 @@ mobility.set_params(
     package_data_folder_path=PACKAGE_FOLDER,
     project_data_folder_path=PROJECT_FOLDER,
     r_packages=False,
+    inject_into_ssl={use_truststore!r},
 )
 
 transport_zones = mobility.TransportZones("fr-87085", radius=10.0)
@@ -50,6 +52,7 @@ survey = mobility.EMPMobilitySurvey()
 population = mobility.Population(transport_zones, sample_size=SAMPLE_SIZE)
 
 population_trips = mobility.PopulationGroupDayTrips(
+    outputs={{"plan_steps": outputs.plan_steps()}},
     population=population,
     modes=[mobility.CarMode(transport_zones)],
     activities=[
@@ -58,21 +61,16 @@ population_trips = mobility.PopulationGroupDayTrips(
         mobility.OtherActivity(population=population),
     ],
     surveys=[survey],
-    scenarios=mobility.Scenarios(
-        [
-            mobility.Scenario(name=SCENARIO_NAME),
-        ]
-    ),
+    scenarios=[mobility.Scenario(name=SCENARIO_NAME)],
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(
-            n_iterations=1,
-            n_iter_per_cost_update=0,
+            n_steps=1,
+            n_steps_per_cost_update=0,
             seed=0,
         ),
         outputs=mobility.GroupDayTripsOutputParameters(
-            cache_iteration_events=True,
+            cache_step_events=True,
         ),
-        periods=mobility.GroupDayTripsPeriodParameters(simulate_weekend=False),
         destination_sequences=mobility.GroupDayTripsDestinationSequenceParameters(
             dest_prob_cutoff=0.9,
             cost_uncertainty_sd=1.0,
@@ -84,9 +82,12 @@ population_trips = mobility.PopulationGroupDayTrips(
     ),
 )
 
-plan_steps = population_trips.run("weekday", scenario=SCENARIO_NAME).get()["plan_steps"].collect()
-with open(RESULT_FILE, "w", encoding="utf-8") as file:
-    file.write(str(plan_steps.height))
+plan_steps = population_trips.get()["plan_steps"]
+try:
+    with open(RESULT_FILE, "w", encoding="utf-8") as file:
+        file.write(str(plan_steps.collect().height))
+finally:
+    plan_steps.close()
 """,
             encoding="utf-8",
         )

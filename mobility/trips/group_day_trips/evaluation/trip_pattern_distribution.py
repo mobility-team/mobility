@@ -206,31 +206,3 @@ class PopulationWeightedTripPatternDistribution(FileAsset):
         )
         distribution.write_parquet(self.cache_path)
         return self.get_cached_asset()
-
-
-class ObservedTripPatternDistribution(FileAsset):
-    """Persist the observed final trip-pattern distribution."""
-
-    def __init__(self, *, run: FileAsset, is_weekday: bool) -> None:
-        project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
-        cache_path = (
-            project_folder
-            / "group_day_trips"
-            / f"observed_trip_pattern_distribution_{'weekday' if is_weekday else 'weekend'}.parquet"
-        )
-        inputs = {
-            "version": 1,
-            "run": run,
-            "is_weekday": is_weekday,
-        }
-        self.run = run
-        self.is_weekday = is_weekday
-        super().__init__(inputs, cache_path)
-
-    def get_cached_asset(self) -> pl.LazyFrame:
-        return pl.scan_parquet(self.cache_path)
-
-    def create_and_get_asset(self) -> pl.LazyFrame:
-        distribution = build_trip_pattern_distribution(self.run.get_cached_asset()["plan_steps"])
-        distribution.write_parquet(self.cache_path)
-        return self.get_cached_asset()

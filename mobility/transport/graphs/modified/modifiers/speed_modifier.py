@@ -1,4 +1,9 @@
+from __future__ import annotations
+
+from mobility.runtime.scenarios import Scenario
+
 import geopandas as gpd
+import hashlib
 import pathlib
 from typing import Annotated
 
@@ -7,7 +12,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.parameter_values import (
     ParameterValue,
-    SensitivityCase,
     SensitivityValue,
     resolve_parameter_values,
 )
@@ -19,6 +23,22 @@ VariableFloat = float | ParameterValue | SensitivityValue
 VariableInt = int | ParameterValue | SensitivityValue
 VariablePath = pathlib.Path | str | ParameterValue | SensitivityValue
 VariableString = str | ParameterValue | SensitivityValue
+
+
+def geometry_file_hashes(path):
+    """Fingerprint a GIS file and the sidecars belonging to a shapefile."""
+    path = pathlib.Path(path)
+    paths = sorted(path.parent.glob(f"{path.stem}.*")) if path.suffix.lower() == ".shp" else [path]
+    if path not in paths:
+        paths.append(path)
+    hashes = {}
+    for item in paths:
+        if not item.is_file():
+            hashes[str(item)] = None
+            continue
+        with item.open("rb") as file:
+            hashes[str(item)] = hashlib.file_digest(file, "sha256").hexdigest()
+    return hashes
 
 
 class BorderCrossingSpeedModifierParameters(BaseModel):
@@ -65,16 +85,18 @@ class SpeedModifier(InMemoryAsset):
     """Base class for road graph changes that can vary during a run."""
 
     def __init__(self, inputs: dict):
-        super().__init__(inputs)
         parameters = inputs["parameters"]
+        path = getattr(parameters, "zones_geometry_file_path", None)
+        if isinstance(path, (str, pathlib.Path)):
+            inputs = {**inputs, "geometry_file_hashes": geometry_file_hashes(path)}
+        super().__init__(inputs)
         for field_name in parameters.__class__.model_fields:
             setattr(self, field_name, getattr(parameters, field_name))
 
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "SpeedModifier":
         """Return this modifier with plain values for one run iteration."""
         parameters = self.inputs["parameters"]
@@ -82,15 +104,19 @@ class SpeedModifier(InMemoryAsset):
             parameters,
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
-        if resolved_parameters == parameters:
+        path = getattr(resolved_parameters, "zones_geometry_file_path", None)
+        geometry_unchanged = (
+            not isinstance(path, (str, pathlib.Path))
+            or self.inputs.get("geometry_file_hashes") == geometry_file_hashes(path)
+        )
+        if resolved_parameters == parameters and geometry_unchanged:
             return self
 
         constructor_inputs = {
             name: value
             for name, value in self.inputs.items()
-            if name != "parameters"
+            if name not in {"parameters", "geometry_file_hashes"}
         }
         return self.__class__(
             **constructor_inputs,

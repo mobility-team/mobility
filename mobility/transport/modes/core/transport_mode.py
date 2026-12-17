@@ -1,7 +1,10 @@
+from __future__ import annotations
+
+from mobility.runtime.scenarios import Scenario
+
 from typing import Annotated, List
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.parameter_values import SensitivityCase
 from mobility.transport.costs.generalized_cost import GeneralizedCost
 from mobility.transport.costs.travel_costs_asset import TravelCostsBase
 from pydantic import BaseModel, ConfigDict, Field
@@ -92,8 +95,7 @@ class TransportMode(InMemoryAsset):
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "TransportMode":
         """Return this mode with its own parameter values resolved.
 
@@ -110,7 +112,6 @@ class TransportMode(InMemoryAsset):
             resolved_travel_costs = travel_costs.for_iteration(
                 iteration,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
             )
         else:
             resolved_travel_costs = travel_costs
@@ -119,7 +120,6 @@ class TransportMode(InMemoryAsset):
             iteration,
             travel_costs=resolved_travel_costs,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
         if (
             resolved_generalized_cost is generalized_cost

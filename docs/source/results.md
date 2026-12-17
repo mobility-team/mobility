@@ -1,224 +1,341 @@
-# Results And Indicators
+# Results and indicators
 
-For project work, use `population_trips.results(...)` as the main results entry point.
-
-It can gather one or several scenarios, and one or several replications, for the same day type:
+Declare the outputs you need when creating `PopulationGroupDayTrips`, then
+call `get()` once. Mobility plans the requests together so they can share the
+simulation. The [quickstart](quickstart.md) shows a complete setup.
 
 ```python
-results = population_trips.results(
-    "weekday",
-    scenarios=["default", "project"],
+from mobility.group_day_trips import outputs
+
+day_trips = mobility.PopulationGroupDayTrips(
+    population=population,
+    modes=[car, walk, bicycle],
+    activities=activities,
+    surveys=[survey],
+    outputs={
+        "trips_by_mode": outputs.trip_count(by_variable="mode"),
+        "distance_by_mode": outputs.travel_distance(by_variable="mode"),
+        "plan_steps": outputs.plan_steps(columns=["scenario", "mode", "from", "to"]),
+        "trips_plot": outputs.trip_count(by_variable="mode", output="plot"),
+    },
+)
+
+plan = day_trips.explain()  # Inspect the work without running it.
+results = day_trips.get()
+trips = results["trips_by_mode"]
+plot = results["trips_plot"]
+plan_steps = results["plan_steps"]
+```
+
+The required `outputs` dictionary must contain at least one declaration. Its
+keys name the returned results. Output declarations do not run
+the simulation. `get()` reduces supported metrics and writes requested tables
+as simulation steps become available; some dependencies can require separate
+work. Requesting initial demand groups alone does not run the behavior model.
+Metric tables are cached; raw tables are transient.
+
+Exporting Plotly plots as images, or rendering animation frames, requires a
+compatible browser. See [Plotly's static image export documentation](https://plotly.com/python/static-image-export/)
+for setup. Returning a plot as a figure does not require a browser.
+
+When every requested simulation output selects numbered steps, the model can
+stop after the highest selected step. Requests for the final result, full
+history, or captured transition events run all configured steps.
+
+`explain()` describes the expanded scenarios, seeds, selected
+steps, inputs, current cache status and planned result storage. The pooled runs can
+share candidate plans, so a scenario simulated together with others can have
+different results from the same scenario simulated alone. Output filters and
+plot display options do not change the expanded scenarios.
+
+## Waterfalls and diagnostic views
+
+A transition waterfall requires `GroupDayTripsOutputParameters(cache_step_events=True)`.
+Declare separate summary, detail and plot views to share the same calculation:
+
+```python
+outputs.transition_waterfall(quantity="utility", view="summary")
+outputs.transition_waterfall(quantity="utility", view="detail")
+outputs.transition_waterfall(quantity="utility", view="plot", steps=[2, 4])
+```
+
+The full captured transition history establishes the step-zero baseline. A
+`steps` selection filters the displayed steps after that calculation, so a
+later utility step does not become the baseline. `explain()` reports whether
+event capture is enabled. Table views include scenario, sensitivity case, day
+type and replication. Plot output is a figure for one run or a dictionary
+keyed by `(scenario, sensitivity_case, day_type, replication)` for several.
+
+`outputs.calibration_loss`, `outputs.trip_pattern_entropy` and
+`outputs.trip_count_distribution` provide diagnostic views. Use
+`view="history"` to read recorded step metrics. For calibration loss the
+recorded `total_loss` includes trip-count loss; a recomputed calibration summary
+reports calibration loss alone. History views reject `epsilon` and
+`group_columns`, which apply to supported recomputed views. Use `steps` to
+select recorded or recomputed steps.
+
+Step diagnostics are not recorded by default. Requesting a history or
+`step_metrics` output records diagnostics during that calculation. To keep them
+for later requests even when they are not among the outputs, set
+`GroupDayTripsOutputParameters(record_step_metrics=True)`. If history was not
+recorded previously, requesting it may run the missing steps again; valid
+checkpoints can supply earlier state. Reading an already cached output does not
+run the simulation or create diagnostic records.
+
+Each diagnostic table carries `scenario`, `sensitivity_case`, `day_type`,
+`replication` and `step` columns. The remaining columns depend on its view:
+
+| Declaration | Recomputed views | Recorded history |
+| --- | --- | --- |
+| `calibration_loss` | `expected_marginals`, `observed_marginals`, `comparison`, `metric_losses`, `total_loss`, `marginal_losses`, `total_loss_for_group`, `summary` | `total_loss`, `activity_loss`, `distance_bin_loss`, `time_bin_loss`, `mode_loss`, and `trip_count_loss` when recorded |
+| `trip_pattern_entropy` | `expected_distribution`, `observed_distribution`, `comparison`, `expected_entropy`, `observed_entropy`, `summary` | `observed_entropy` |
+| `trip_count_distribution` | `expected_distribution`, `observed_distribution`, `comparison`, `total_loss`, `summary` | `trip_count_loss` |
+
+For example, `outputs.calibration_loss(view="comparison", group_columns=["mode"])`
+compares modeled and survey marginals by mode; `view="total_loss_for_group"`
+returns a `total_loss_for_group` column. Supported calibration grouping columns
+are `activity`, `distance_bin`, `time_bin` and `mode`. Distribution comparisons
+include modeled and expected values or probabilities, while scalar views return
+a column named for the requested view. `epsilon` defaults to `1e-9` for
+calibration and trip-count loss and `1e-12` for entropy.
+
+## Comparing independent models
+
+For metrics such as `trip_count` and `mean_utility`, an independent configured
+model can supply the reference. Name its scenario and sensitivity case:
+
+```python
+outputs.trip_count(
+    by_zone="home_zone", by_variable="mode", steps=[1, 2],
+    reference=("model", reference_model, "default", "base"),
+    replication_pairs=[(0, 0), (1, 1)],
 )
 ```
 
-The returned object gives access to:
+The comparison uses the same numbered step on each side and reports paired
+mean gaps, standard deviations and `n_pairs`. By default, replication indices
+are paired with the same indices in the reference model. Explicit pairs map a
+current-model replication to a reference-model replication. Both models must
+use the same day type and transport-zone identifiers. If either side has not
+completed a requested step, the comparison raises an error identifying that
+run and the missing steps. `explain()` includes the reference runs in its plan.
 
-- `results.metrics`,
-- `results.diagnostics`,
-- `results.tables`.
+## Mode-share evolution
 
-Use `population_trips.run(...)` when you need to execute or inspect one concrete run. Use `population_trips.results(...)` when you want indicators.
+For separate maps of selected steps, use for example
+`outputs.zone_map(metric="modal_share", mode="car", by_zone="home_zone", steps="all")`.
+It also accepts scenario or model references, paired-replication options,
+`inner_zones_only`, `color_range`, `clamp_outliers`, and map label settings.
+It returns a figure for one scope or a dictionary keyed by scenario,
+sensitivity case, day type and step. An explicit `destination` path template
+exports each figure; templates for multiple maps must identify each scope.
+Map titles include a global value or paired change computed from the relevant
+trip or population totals where supported. Global annotations are omitted for
+non-modal metric-total normalization, whose map shares do not define a single
+global value.
 
-Most result metrics are population-weighted. Trip counts sum the represented people attached to simulated trips. Distance, time, cost, and emissions multiply each trip quantity by the represented-person weight before aggregation. When several replications are selected, metric values are averaged across replications and standard-deviation columns describe the spread across replications.
+`outputs.modal_share_evolution(steps="all", modes=[...])` returns trip counts
+and mode shares for each selected step. Public-transport modes are grouped by
+default before the share is calculated. Set `aggregate_public_transport=False`
+to keep them separate. Add a scenario or independent-model `reference` to
+calculate paired changes, and use `output="plot"` for a stacked-bar or line
+chart. To compare sensitivity cases in the same scenario, use for example
+`reference=("scenario", "default", "base")`. The same selector works for
+metric, demand-group, zone-map and animation comparisons; the selected
+reference case is included in the output with a zero change against itself.
 
-## Common Indicators
+`outputs.od_flows(mode="public_transport", steps="last")` returns the largest
+origin–destination flows, excluding trips within one zone by default. Set
+`include_intrazonal=True` to include them. Use `output="plot"` for a map, with
+`color`, `opacity`, `zones_color`, and optional `label_data`, `label_sizes` and
+`label_color` to control its appearance. `mode="count"` returns unweighted
+plan-step row counts by mode. A plot is exported only when `destination` is set.
+For labels ranked by represented departures, pass a plan-step table and the
+transport-zone asset to `mobility.reports.prominent_cities`, then use the
+returned GeoDataFrame as `label_data`.
 
-Trip count:
+## Network geometry and animations
 
-```python
-results.metrics.trip_count(
-    by_variable="mode",
-    iterations="last",
-    output="table",
-)
-```
+`outputs.routing(routes)` and `outputs.public_transport_network()` return
+geospatial data without running the behavior model. `outputs.car_traffic()`
+uses the selected simulation steps. Add `destination="path.gpkg"` for an
+explicit GeoPackage export. For multiple scenarios, replications or steps,
+include placeholders such as `{scenario}`, `{replication}` and `{step}` in the
+destination so every file has a distinct path. Existing files are protected
+unless `overwrite=True` is supplied.
 
-Travel distance:
+`outputs.modal_share_delta_animation(reference=..., modes=[...])` returns GIF
+bytes keyed by scenario, sensitivity case, day type and mode. Supply a destination
+template ending in `.gif` to export the animations. `explain()` reports the
+requested exports and required simulation work without rendering them.
 
-```python
-results.metrics.travel_distance(
-    by_variable="mode",
-    iterations="last",
-    output="table",
-)
-```
+## Raw tables and their lifetime
 
-Travel time:
+`outputs.plan_steps()`, `demand_groups()`, `costs()`, `transitions()`,
+`step_metrics()` and `adaptive_search_diagnostics()` declare raw tables.
+Many accept `steps="last"`, `steps="all"`, a step number or a list of steps,
+and `columns=[...]` to limit the returned columns. Unknown columns are errors.
 
-```python
-results.metrics.travel_time(
-    by_variable="activity",
-    iterations="last",
-    output="table",
-)
-```
-
-Greenhouse gas emissions:
-
-```python
-results.metrics.ghg_emissions(
-    by_variable="mode",
-    iterations="last",
-    output="table",
-)
-```
-
-These indicators can also be read with `output="plot"` when you want a visual check of a table.
-
-Metric tables usually contain:
-
-- `scenario`,
-- `day_type`,
-- `iteration`,
-- optional grouping columns such as `mode`, `activity`, or a zone id,
-- one metric column, such as `trip_count`, `travel_distance`, `travel_time`, `cost`, or `ghg_emissions`.
-
-If several replications are selected, the result can also contain uncertainty columns such as standard deviations or replication counts depending on the metric.
-
-Typical units are:
-
-- `trip_count`: represented trips for the selected day type,
-- `travel_distance`: passenger-kilometres,
-- `travel_time`: passenger-hours,
-- `cost`: generalized-cost units defined by the mode parameters,
-- `ghg_emissions`: kgCO2e when the mode emission factors are in kgCO2e per passenger-kilometre.
-
-## Group Results
-
-The main grouping arguments are:
-
-- `by_variable`, for dimensions such as `"mode"`, `"activity"`, `"distance_bin"`, `"time_bin"`, or `"csp"`,
-- `by_zone`, for `"home_zone"`, `"origin_zone"`, or `"destination_zone"`.
-
-If you need to decode survey categories such as `csp`, see the [definitions page](definitions.md).
-
-Example:
+Raw tables own temporary files in the project data folder. Their views share
+the same lifetime; closing one closes the owner and its views. `collect()`
+returns an independent Polars DataFrame, while `save()` writes a persistent
+Parquet file:
 
 ```python
-results.metrics.trip_count(
-    by_zone="home_zone",
-    by_variable="mode",
-    iterations="last",
-    output="plot",
-    inner_zone_residents_only=True,
-)
+import polars as pl
+
+car_steps = plan_steps.filter(pl.col("mode") == "car").collect()
+plan_steps.save("plan_steps.parquet")
+plan_steps.close()
 ```
 
-`inner_zone_residents_only=True` is useful when the model has a large routing area but the study focuses on residents inside the main perimeter.
+`filter`, `select`, `sort` and `group_by(...).agg(...)` can operate on views
+before collecting. Large tables can need substantial temporary disk space. Set
+`mobility.set_params(temporary_disk_limit_gb=20)` to limit Mobility-managed
+temporary files; Polars spill and some external-tool scratch files are not
+fully covered by that limit.
 
-## Normalize Results
+## Common indicators
 
-You can normalize by population:
+Use the following declarations inside the model's `outputs` dictionary:
 
 ```python
-results.metrics.travel_distance(
-    by_variable="mode",
-    normalize_by="person_count",
-    normalize_scope="study_area",
-    iterations="last",
-    output="table",
-)
+{
+    "trips": outputs.trip_count(by_variable="mode"),
+    "distance": outputs.travel_distance(by_variable="mode"),
+    "time": outputs.travel_time(by_variable="activity"),
+    "cost": outputs.cost(by_variable="mode"),
+    "emissions": outputs.ghg_emissions(by_variable="mode"),
+}
 ```
 
-You can also compute shares:
+Metrics are population-weighted: trip counts sum represented people, while
+distance, time, cost and emissions weight each trip by represented people.
+With several replications, metrics report the mean and, where available, the
+standard deviation across replications. Typical units are represented trips,
+passenger-kilometres, passenger-hours, the generalized-cost units configured by
+the modes, and kgCO2e when emission factors use kgCO2e per passenger-kilometre.
+
+`by_variable` can select dimensions such as `mode`, `activity`,
+`distance_bin`, `time_bin` or `csp`. `by_zone` accepts `home_zone`,
+`origin_zone` or `destination_zone`. Use `inner_zone_residents_only=True` to
+focus on residents inside the study perimeter. See [definitions](definitions.md)
+for survey categories.
+
+Normalize indicators per represented person or as shares:
 
 ```python
-results.metrics.trip_count(
-    by_variable="mode",
-    normalize_by="metric_total",
-    normalize_scope="study_area",
-    iterations="last",
-    output="table",
-)
+{
+    "distance_per_person": outputs.travel_distance(
+        by_variable="mode", normalize_by="person_count", normalize_scope="study_area",
+    ),
+    "mode_share": outputs.trip_count(
+        by_variable="mode", normalize_by="metric_total", normalize_scope="study_area",
+    ),
+}
 ```
 
-## Compare A Scenario To A Reference
+Use `output="plot"` for a supported chart or map. Plot requests are resolved
+with the other outputs; table and plot requests for the same metric share its
+calculation. A plot normally shows the base sensitivity case for each scenario.
+Set `show_sensitivity=True` to show separate scenario and sensitivity-case
+series. Some plots can be crowded with many cases.
+
+## Scenarios and sensitivity
+
+Pass the declared `mobility.Scenario` objects to `PopulationGroupDayTrips`
+as `scenarios=[...]`. Omit it for the default scenario. Enabled scenarios run
+together for every seed; include the reference scenario when requesting a gap:
 
 ```python
-comparison = results.metrics.travel_distance(
-    by_variable="mode",
-    iterations="last",
-    reference=("scenario", "default"),
-    output="table",
-)
+{
+    "distance_gap": outputs.travel_distance(
+        by_variable="mode", reference=("scenario", "default"),
+    ),
+}
 ```
 
-This compares each selected scenario to the `default` scenario. With the default `reference_view="gap"`, values are returned as scenario minus reference. Use `reference_view="values"` when you want model and reference values side by side.
+The default reference view is the scenario minus reference gap. Use
+`reference_view="values"` to request both values. Some indicators also
+support `reference="external"` for comparison with the travel survey.
 
-Some metrics can also be compared with survey references:
+`SensitivityValue` declarations in model inputs add the base and declared
+one-parameter-at-a-time variations to every declared scenario. Their
+cases appear in metric and raw tables under `sensitivity_case`. Generated
+names identify supported mode-cost, mode-routing and activity parameters;
+other unnamed parameter locations currently require an explicit name.
+`explain()` shows the cases and number of scenario/case/seed members before
+execution. Adding sensitivity values can therefore increase work even when a
+plot hides the variations.
+
+Metrics are averaged across replications by default. Request
+`outputs.trip_count(by_variable="mode", per_replication=True)` to keep one
+value per seed. Per-replication model-reference comparisons return the paired
+values and replication indices in a table. A paired uncertainty cannot be
+inferred from separately averaged values alone.
+
+## Diagnostics and first checks
+
+For a new model, request indicators and diagnostics together:
 
 ```python
-results.metrics.trip_count(
-    by_variable="mode",
-    iterations="last",
-    reference="external",
-    output="plot",
-)
+{
+    "trips": outputs.trip_count(by_variable="mode"),
+    "distance": outputs.travel_distance(by_variable="mode"),
+    "emissions": outputs.ghg_emissions(by_variable="mode"),
+    "step_metrics": outputs.step_metrics(steps="all"),
+    "immobility": outputs.immobility(reference="external"),
+    "activity_durations": outputs.activity_duration_distribution(reference="external"),
+    "activity_time": outputs.activity_time_series(reference="external"),
+    "parameters": outputs.parameters(),
+}
 ```
 
-External references are available for some dimensions and final-iteration results. They are mainly available for survey-comparable indicators such as trip counts, distances, times, immobility, activity-duration distributions, and activity time series. Model-only quantities such as generalized cost usually have no external reference.
+`outputs.travel_indicators(by_variable="mode")` returns trip counts, travel
+time and distance together, compared with the survey and normalized by the
+modeled inner-zone population. Set `normalize=False` for totals, or omit
+`by_variable` for a country-level table. `output="plot"` provides a grouped
+comparison for one step; an explicit `destination` exports the figure.
 
-## Survey-Comparable Checks
+For activity durations and time series, set `inner_zone_residents_only=True`
+to compare only residents of inner zones in both the model and survey. The
+survey comparison can also be requested for selected earlier steps. Use
+`output="plot", plot_mode="activity_panels"` on the time series to compare
+model and survey occupancy in one panel per activity.
 
-Some checks are especially useful for comparing the model with survey evidence:
+Recomputed calibration, entropy and trip-count diagnostics also accept
+`observed_plan_steps` as an unscoped Polars DataFrame or an asset that returns
+a Polars frame. The same supplied data is used for each selected scenario,
+replication and step. Calibration uses canonical calibration plan-step columns;
+entropy and trip-count diagnostics use raw ordered plan steps. A DataFrame is
+snapshotted and identified by its content, so an observed-only calculation does
+not need to run the simulation. Recorded `view="history"` and expected-only
+views do not accept this option.
 
-```python
-results.metrics.immobility(reference="external")
-results.metrics.activity_duration_distribution(reference="external")
-results.metrics.activity_time_series(reference="external")
-```
+`outputs.immobility(reference="external", steps="all")` compares each step
+with the survey. Use `output="plot"` with one selected step for a comparison
+by country and socio-professional category. For demand-group trip counts,
+`inner_zone_residents_only=True` selects inner-zone residents, and
+`output="plot"` maps trips per person; `mask_outliers=True` hides values
+outside 1.5 interquartile ranges on that map.
+The same `mask_outliers` option is available for opportunity-occupation maps.
+The quartiles include zones without a value as zero.
 
-These checks compare modelled behaviour with the survey reference used by the run. Use them as a first check before local validation.
+Exports in one `get()` call are staged before publication. If publishing fails,
+the batch is rolled back; if restoring a replaced file also fails, the error
+identifies the retained backup so it can be recovered.
 
-## Iterations And Replications
+`outputs.demand_group_metric(metric="travel_distance")` returns weighted
+totals and per-person values by home zone, CSP and car ownership. The metric
+can be `trip_count`, `travel_distance`, `travel_time`, `cost` or
+`ghg_emissions`. It accepts scenario or model references, explicit replication
+pairs and `per_replication=True`; comparisons report the number of pairs and
+the standard deviation of their gaps. For a zone-level map, request
+`outputs.zone_map(metric="travel_distance", normalize_by="person_count",
+normalize_scope="zone", mask_outliers=True)` alongside the table.
 
-Use `iterations="last"` for final-iteration indicators after checking the iteration diagnostics.
-
-Use `iterations="all"` when you want to inspect how an indicator changes during the run:
-
-```python
-results.metrics.trip_count(
-    by_variable="mode",
-    iterations="all",
-    output="plot",
-)
-```
-
-If the setup has several replications, `population_trips.results(...)` selects all of them by default. You can select one replication with `replication=0`, or several with `replications=[0, 1]`.
-
-## First Results Checklist
-
-For a new project setup, start with these checks:
-
-1. `trip_count(by_variable="mode")`: are the main modes present, and do totals match the scale expected from the population sample?
-2. `travel_distance(by_variable="mode")`: are distances in the expected order of magnitude for the territory?
-3. `ghg_emissions(by_variable="mode")`: are emissions consistent with the modes and emission factors used?
-4. `trip_count(by_zone="home_zone", by_variable="mode")`: do maps or zone tables reveal missing areas, boundary effects, or unexpected spatial concentration?
-5. `diagnostics.iteration_metrics(iterations="all")`: do indicators behave consistently across iterations?
-6. `immobility(reference="external")`: does immobility remain close to the survey reference for the relevant groups?
-7. `activity_duration_distribution(reference="external")`: do activity durations keep a credible shape?
-
-These checks are a first screen before calibration, validation against independent observations, sensitivity tests, or scenario interpretation.
-
-## Raw Plan Steps On One Run
-
-When you need to inspect one concrete run, keep the `Run` object returned by `population_trips.run(...)`:
-
-```python
-weekday_run = population_trips.run("weekday")
-weekday_plan_steps = weekday_run.get()["plan_steps"].collect()
-```
-
-This is useful for checking raw simulated plan steps. For indicators, diagnostics, scenario comparison, and project reporting, prefer `population_trips.results(...)`.
-
-## Diagnostics
-
-Diagnostics help check whether the model behaves as expected:
-
-```python
-diagnostics = results.diagnostics.iteration_metrics(
-    iterations="all",
-).collect()
-```
-
-Use diagnostics when a scenario result looks surprising, when the model varies across iterations, or when you need to check that a scenario gap is larger than iteration variation.
+Check that totals and distances are plausible, expected modes and zones are
+present, and diagnostics behave consistently across steps. Survey comparisons
+are a first screen, not a replacement for validation against independent local
+observations. Parameter reports are returned as pandas DataFrames; raw model
+tables use the managed table interface described above.
