@@ -63,10 +63,15 @@ def _prepare_scenario_comparison(output, options):
           and options.get("normalize_by") != "person_count"
           and not (options.get("normalize_by") == "metric_total" and options.get("normalize_scope") == "zone")
           and not isinstance(options.get("scenarios"), (tuple, list))):
+        result_description = (
+            "its change is reported in percentage points."
+            if options.get("normalize_by") == "metric_total" else
+            "its relative gap compares the two means, rather than averaging pair percentages."
+        )
         warnings.warn(
             f"Scenario tuple references will change in a future release. Use "
             f"compare_with=Scenario(name={reference[1]!r}) for a side-by-side table; "
-            "its relative gap compares the two means, rather than averaging pair percentages.",
+            + result_description,
             FutureWarning, stacklevel=3,
         )
 

@@ -147,12 +147,19 @@ def model_comparison(
         paired = pl.concat(rows, how="diagonal_relaxed")
         key_columns = ["scenario", "sensitivity_case", "day_type", "step", *group_columns]
         if side_by_side:
-            return paired.group_by(key_columns).agg(
+            summary = paired.group_by(key_columns).agg(
                 pl.col(metric_column).mean(),
                 pl.col("reference_value").mean().alias(f"{metric_column}_reference"),
                 pl.col("gap").mean(), pl.col("gap").std().alias("gap_std"),
                 pl.col("gap").count().cast(pl.UInt32).alias("n_pairs"),
-            ).with_columns(
+            )
+            if normalize_by == "metric_total":
+                return summary.rename({"gap": "gap_pp", "gap_std": "gap_std_pp"}).with_columns(
+                    (pl.col("gap_pp") * 100).alias("gap_pp"),
+                    (pl.col("gap_std_pp") * 100).alias("gap_std_pp"),
+                    reference_source=pl.lit(reference_source),
+                ).sort(key_columns)
+            return summary.with_columns(
                 pl.when(pl.col(f"{metric_column}_reference") != 0)
                 .then(pl.col("gap") / pl.col(f"{metric_column}_reference"))
                 .otherwise(None).alias("relative_gap"),
@@ -197,7 +204,8 @@ def model_comparison(
                "scenarios": tuple(selected_scenarios),
                "replications": list(model.replications), "steps": selected_steps, "view": reference_view,
                "per_replication": per_replication,
-               "pair_domain_version": 6, "side_by_side": side_by_side},
+               "pair_domain_version": 6, "side_by_side": side_by_side,
+               **({"share_comparison_version": 2} if side_by_side and normalize_by == "metric_total" else {})},
         compute=compare, selected_iterations=selected_steps,
     )
     metric.require_completed_steps = True

@@ -148,14 +148,21 @@ This example assumes `day_trips` declares enabled `default` and `project`
 scenarios. The table matches replications, steps, day types and sensitivity
 cases. It reports both means, their difference (`gap`), its paired sample
 standard deviation (`gap_std`), and the number of contributing pairs
-(`n_pairs`). `relative_gap` is the difference between the means divided by the
-reference mean. For example, means of 55 baseline trips and 50 policy trips
-give `(50 - 55) / 55 = -9.1%`. This can differ from the average of percentages
+(`n_pairs`). For totals, `relative_gap` is the difference between the means divided by the
+reference mean. For example, pairs of 10 to 20 and 100 to 80 trips give means
+of 55 baseline and 50 policy trips, a change of -5 trips, a relative change of
+`(50 - 55) / 55 = -9.1%`, two pairs, and a paired standard deviation of 21.2 trips.
+This can differ from the average of percentages
 calculated separately for each seed. A zero reference mean gives a null
 relative gap, but those pairs still contribute to the means and count. A pair
 with an undefined value is excluded from both means; a group with no defined
 pairs has null means and zero pairs. The sample standard deviation is null
 when fewer than two pairs contribute.
+
+For metric-total shares, the means remain fractions. `gap_pp` and `gap_std_pp`
+give the paired mean change and its sample standard deviation in percentage
+points, with no relative-change statistic. For example, 20% to 25% is a
+change of +5 percentage points.
 
 `compare_with` supports summary tables for `trip_count`, `travel_distance`
 and `travel_time`. Select one scenario with `scenario`, or omit it to include

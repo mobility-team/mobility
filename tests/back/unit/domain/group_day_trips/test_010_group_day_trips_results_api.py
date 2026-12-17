@@ -5704,6 +5704,20 @@ def test_side_by_side_rejects_mixed_and_unsupported_options(tmp_path):
         results.metrics.trip_count(compare_with=Scenario(name="missing"))
 
 
+def test_side_by_side_share_changes_use_percentage_points(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    values = resolve_for_test(results.metrics.trip_count(
+        by_variable="mode", scenarios="test", normalize_by="metric_total",
+        normalize_scope="study_area", compare_with=Scenario(name="default"),
+    ))
+    assert "relative_gap" not in values.columns
+    assert "gap" not in values.columns
+    for row in values.iter_rows(named=True):
+        assert row["gap_pp"] == pytest.approx(
+            100 * (row["trip_count_share"] - row["trip_count_share_reference"])
+        )
+
+
 @pytest.mark.parametrize("all_zero", [False, True])
 def test_side_by_side_excludes_undefined_share_from_both_means(tmp_path, all_zero):
     factory = _run_factory(tmp_path)
@@ -5726,7 +5740,7 @@ def test_side_by_side_excludes_undefined_share_from_both_means(tmp_path, all_zer
     if all_zero:
         assert row["trip_count_share"] is None
         assert row["trip_count_share_reference"] is None
-    assert row["gap_std"] is None
+    assert row["gap_std_pp"] is None
 
 
 def test_public_scenario_comparison_warning_and_binding(tmp_path):
@@ -5741,6 +5755,9 @@ def test_public_scenario_comparison_warning_and_binding(tmp_path):
     for factory in (outputs.trip_count, outputs.travel_time, outputs.travel_distance):
         with pytest.warns(FutureWarning, match="compare_with=Scenario"):
             factory(model, reference=("scenario", "default")).bind()
+        with pytest.warns(FutureWarning, match="percentage points"):
+            factory(model, reference=("scenario", "default"), by_variable="mode",
+                    normalize_by="metric_total", normalize_scope="study_area").bind()
         _, metric, _ = factory(model, scenario="test", compare_with=Scenario(name="default")).bind()
         assert resolve_for_test(metric).height == 1
         with warnings.catch_warnings(record=True) as caught:
