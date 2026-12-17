@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from mobility.runtime.scenarios import Scenario
+
 import os
 import pathlib
 import logging
@@ -16,7 +18,6 @@ from mobility.runtime.assets.resolver import (
     get_current_asset_resolver,
 )
 from mobility.runtime.parameter_values import (
-    SensitivityCase,
     bind_sensitivity_names,
     collect_sensitivity_values,
     resolve_parameter_values,
@@ -288,8 +289,7 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
     def for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "PathTravelCosts":
         """Return the path-cost variant selected for one iteration."""
         routing_parameters = self.inputs["routing_parameters"]
@@ -297,7 +297,6 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
             routing_parameters,
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
 
         speed_modifiers = self.inputs["speed_modifiers"]
@@ -305,7 +304,6 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
             modifier.for_iteration(
                 iteration,
                 scenario=scenario,
-                sensitivity_case=sensitivity_case,
             )
             for modifier in speed_modifiers
         ]

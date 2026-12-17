@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+
 import pathlib
 import shutil
 import tempfile
@@ -24,8 +27,6 @@ from .debug_logs import (
     log_step_dropout_diagnostics,
 )
 from .stable_key_index import StableKeyIndex, add_ordered_key_hashes
-from mobility.activities.activity import resolve_activity_parameters
-from mobility.runtime.parameter_values import SensitivityCase
 from mobility.trips.group_day_trips.core.progress import get_group_day_trips_progress
 from .demand_subgroups import DEMAND_UNIT_COLS
 
@@ -90,8 +91,6 @@ class DestinationSequences(InMemoryAsset):
         generation_requests: pl.DataFrame | None = None,
         activities: list[Any] | None = None,
         resolved_activity_parameters: dict[str, Any] | None = None,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
         transport_zones: Any = None,
         transport_costs: Any = None,
         population_segments: list[Any] | None = None,
@@ -112,22 +111,7 @@ class DestinationSequences(InMemoryAsset):
         self.activity_sequences = activity_sequences
         self.generation_requests = generation_requests
         self.activities = activities
-        self.resolved_activity_parameters = (
-            resolved_activity_parameters
-            if resolved_activity_parameters is not None
-            else (
-                resolve_activity_parameters(
-                    activities,
-                    iteration,
-                    scenario=scenario,
-                    sensitivity_case=sensitivity_case,
-                )
-                if activities is not None
-                else None
-            )
-        )
-        self.scenario = scenario
-        self.sensitivity_case = sensitivity_case
+        self.resolved_activity_parameters = resolved_activity_parameters
         self.transport_zones = transport_zones
         self.transport_costs = transport_costs
         self.population_segments = population_segments or []
@@ -162,7 +146,6 @@ class DestinationSequences(InMemoryAsset):
                         else 24),
             "is_weekday": is_weekday,
             "iteration": iteration,
-            "sensitivity_case": sensitivity_case,
             "activity_sequences_asset": activity_sequences,
             "generation_request_profile_pairs": generation_request_profile_pairs,
             "previous_state": previous_state,

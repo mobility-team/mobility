@@ -5,7 +5,7 @@ import pytest
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
 from mobility.transport.costs.path.path_travel_costs import _bind_mode_modifier_sensitivities
-from mobility.runtime.scenarios import collect_parameter_value_changes
+from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes
 from mobility.transport.costs.parameters.generalized_cost_parameters import (
     GeneralizedCostParameters,
 )
@@ -27,7 +27,7 @@ def test_unnamed_modifier_sensitivity_gets_a_stable_mode_path():
     sensitivity = bound.parameters.max_speed
     assert modifier.parameters.max_speed.name is None
     assert sensitivity.name == "car.modifiers.limited_speed_zones.max_speed"
-    assert bound.for_iteration(1, sensitivity_case=sensitivity.cases()[0]).max_speed == pytest.approx(24.0)
+    assert bound.for_iteration(1, scenario=Scenario(name="default")._for_case(sensitivity.cases()[0], 0)).max_speed == pytest.approx(24.0)
 
 
 def test_duplicate_modifier_types_require_explicit_sensitivity_names():
@@ -48,13 +48,13 @@ def test_road_geometry_changes_invalidate_modifier_and_run_identity(tmp_path):
     attributes.write_bytes(b"first attributes")
     modifier = speed_modifier.NewRoadModifier(geometry)
     mode = InMemoryAsset({"modifier": modifier})
-    first = _road_geometry_hashes([mode], "default", None, 2)
+    first = _road_geometry_hashes([mode], "default", 2)
     assert modifier.for_iteration(1) is modifier
 
     attributes.write_bytes(b"changed attributes")
     changed = modifier.for_iteration(1)
     assert changed.inputs_hash != modifier.inputs_hash
-    assert _road_geometry_hashes([mode], "default", None, 2) != first
+    assert _road_geometry_hashes([mode], "default", 2) != first
     assert changed.for_iteration(1) is changed
 
 
@@ -66,7 +66,7 @@ def test_road_geometry_identity_selects_only_relevant_scenario(tmp_path):
         default=str(geometry), project=str(geometry), other=str(missing),
     ))
     mode = InMemoryAsset({"modifier": modifier})
-    actual = _road_geometry_hashes([mode], "project", None, 1)
+    actual = _road_geometry_hashes([mode], "project", 1)
     assert list(actual) == [str(geometry)]
     assert str(missing) not in actual
 
