@@ -8,6 +8,7 @@ import pandas as pd
 
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.io.download_file import download_file
+from mobility.activities.work.mobpro import load_mobpro_2019
 
 
 class FrenchWorkOpportunities(FileAsset):
@@ -169,27 +170,9 @@ class FrenchWorkFlows(FileAsset):
         ].copy()
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        url = "https://www.data.gouv.fr/fr/datasets/r/f3f22487-22d0-45f4-b250-af36fc56ccd0"
-
         data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
-        zip_path = data_folder / "rp2019-mobpro-csv.zip"
-        csv_path = data_folder / "FD_MOBPRO_2019.csv"
-
-        download_file(url, zip_path)
-
-        with zipfile.ZipFile(zip_path, "r") as zip_ref:
-            zip_ref.extractall(data_folder)
-
-        url = "https://www.data.gouv.fr/fr/datasets/r/a3643a84-3190-44ad-b933-84fb25459dce"
-        mapping_path = data_folder / "insee_bfs_mapping.xlsx"
-        download_file(url, mapping_path)
-        mapping = pd.read_excel(mapping_path, dtype=str)
-
-        flows = pd.read_csv(
-            csv_path,
-            sep=";",
-            usecols=["COMMUNE", "ARM", "DCFLT", "DCLT", "TRANS", "IPONDI"],
-            dtype={"COMMUNE": str, "ARM": str, "DCFLT": str, "DCLT": str, "TRANS": str, "IPONDI": float},
+        flows, mapping = load_mobpro_2019(
+            data_folder, ["COMMUNE", "ARM", "DCFLT", "DCLT", "TRANS", "IPONDI"],
         )
 
         flows["DCFLT"] = flows["DCFLT"].str.replace(".", "")
@@ -225,9 +208,6 @@ class FrenchWorkFlows(FileAsset):
             ["local_admin_unit_id_from", "local_admin_unit_id_to", "mode"],
             as_index=False,
         )[["ref_flow_volume"]].sum()
-
-        os.unlink(zip_path)
-        os.unlink(csv_path)
 
         flows.to_parquet(self.cache_path)
         return flows

@@ -136,12 +136,18 @@ If two national files contain the same cross-border flow, use
 `country_priority_order` to choose one source:
 
 ```python
-work_flows = mobility.WorkFlows(
+from mobility.activities.work import WorkFlows
+
+work_flows = WorkFlows(
     countries=["fr", "ch"],
     local_admin_unit_ids=["fr-74010", "ch-6621"],
     country_priority_order=["ch", "fr"],
 )
 ```
+
+`WorkFlows` prepares source flows by mode and can combine data across
+countries. For a table comparing estimated workplaces with French census
+counts, see [Usual workplaces in France](results.md#usual-workplaces-in-france).
 
 ## Study data
 

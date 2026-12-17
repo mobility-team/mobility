@@ -3,12 +3,11 @@
 import os
 import pathlib
 import re
-import zipfile
 
 import pandas as pd
 
+from mobility.activities.work.mobpro import load_mobpro_2019
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
 
 
 # Mobility represents these cities by arrondissement. MOBPRO's COMMUNE field
@@ -84,24 +83,10 @@ class FrenchUsualWorkplaces(FileAsset):
 
     def create_and_get_asset(self):
         folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
-        archive = folder / "rp2019-mobpro-reference.zip"
-        mapping_path = folder / "insee_bfs_mapping.xlsx"
-        download_file("https://www.data.gouv.fr/fr/datasets/r/f3f22487-22d0-45f4-b250-af36fc56ccd0", archive)
-        download_file("https://www.data.gouv.fr/fr/datasets/r/a3643a84-3190-44ad-b933-84fb25459dce", mapping_path)
-        mapping = pd.read_excel(mapping_path, dtype=str)
-        with zipfile.ZipFile(archive) as source:
-            name = next(name for name in source.namelist() if name.upper().endswith("FD_MOBPRO_2019.CSV"))
-            with source.open(name) as stream:
-                chunks = pd.read_csv(
-                    stream, sep=";", usecols=["COMMUNE", "DCFLT", "DCLT", "IPONDI"],
-                    dtype={"COMMUNE": str, "DCFLT": str, "DCLT": str, "IPONDI": float},
-                    chunksize=500_000,
-                )
-                selected_codes = {code[3:] for code in self.home_communes}
-                records = pd.concat(
-                    [chunk[chunk["COMMUNE"].isin(selected_codes)] for chunk in chunks],
-                    ignore_index=True,
-                )
+        records, mapping = load_mobpro_2019(
+            folder, ["COMMUNE", "DCFLT", "DCLT", "IPONDI"],
+            home_commune_codes={code[3:] for code in self.home_communes},
+        )
         result = prepare_workplace_reference(records, mapping, self.home_communes)
         for name, frame in result.items():
             frame.to_parquet(self.cache_path[name], index=False)
