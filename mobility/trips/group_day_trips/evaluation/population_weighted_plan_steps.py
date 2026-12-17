@@ -219,10 +219,13 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         population: Any,
         survey_plan_assets: SurveyPlanAssets,
         is_weekday: bool,
+        exhaustive_fallback: bool = False,
     ) -> None:
         self.population = population
+        self.survey_plan_assets = survey_plan_assets
         self.reference_plan_assets = survey_plan_assets.get_reference_plan_assets_by_survey()
         self.is_weekday = is_weekday
+        self.exhaustive_fallback = exhaustive_fallback
         project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
         cache_path = (
             project_folder
@@ -231,7 +234,7 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         )
         super().__init__(
             {
-                "version": 3,
+                "version": 3 if exhaustive_fallback else 2,
                 "population": population,
                 "reference_plan_assets": self.reference_plan_assets,
                 "is_weekday": is_weekday,
@@ -240,6 +243,15 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         )
         self.unsupported_demand_cache_path = self.cache_path.with_name(
             f"{self.cache_path.stem}_support.parquet"
+        )
+
+    def full_population_reference(self):
+        """Use the broader fallback for full-population comparison outputs."""
+        return PopulationWeightedSurveyReferenceSteps(
+            population=self.population,
+            survey_plan_assets=self.survey_plan_assets,
+            is_weekday=self.is_weekday,
+            exhaustive_fallback=True,
         )
 
     def get_cached_asset(self) -> pl.LazyFrame:
@@ -279,15 +291,20 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
             ],
             how="diagonal_relaxed",
         )
+        if self.exhaustive_fallback:
+            observations = observations.filter(pl.col("pondki").is_finite() & (pl.col("pondki") > 0))
         # Broaden the pool in order, always keeping the configured country.
         levels = [
             ("exact", ["country", "city_category", "csp", "n_cars"], {}),
             ("fallback", ["country", "csp", "n_cars"], {"pool_city_categories": True}),
-            ("fallback_car_ownership", ["country", "n_cars"],
-             {"pool_city_categories": True, "pool_csp": True}),
-            ("fallback_country", ["country"],
-             {"pool_city_categories": True, "pool_csp": True, "pool_car_ownership": True}),
         ]
+        if self.exhaustive_fallback:
+            levels.extend([
+                ("fallback_car_ownership", ["country", "n_cars"],
+                 {"pool_city_categories": True, "pool_csp": True}),
+                ("fallback_country", ["country"],
+                 {"pool_city_categories": True, "pool_csp": True, "pool_car_ownership": True}),
+            ])
         remaining = demand_groups
         weighted_parts = []
         coverage_parts = []

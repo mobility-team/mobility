@@ -165,6 +165,7 @@ class SurveyReferencePopulationCoverageOutput(Output):
         reference = PopulationWeightedSurveyReferenceSteps(
             population=self.model.population, survey_plan_assets=survey_assets,
             is_weekday=self.model.day_type == "weekday",
+            exhaustive_fallback=True,
         )
         return None, None, ((None, reference),)
 

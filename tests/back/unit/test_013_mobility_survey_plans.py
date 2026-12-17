@@ -337,11 +337,14 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
         activities=activities,
         modes=modes,
     )
-    weighted_reference = PopulationWeightedSurveyReferenceSteps(
+    legacy_reference = PopulationWeightedSurveyReferenceSteps(
         population=population,
         survey_plan_assets=survey_plan_assets,
         is_weekday=True,
     )
+    resolve_for_test(legacy_reference)
+    assert legacy_reference.unsupported_demand_mass == 70.0
+    weighted_reference = legacy_reference.full_population_reference()
 
     assert weighted_reference.assets_missing()
     population_weighted_steps = resolve_for_test(weighted_reference).collect()

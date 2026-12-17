@@ -39,11 +39,18 @@ population_trips = mobility.PopulationGroupDayTrips(
 # Calculate all requested outputs together.
 results = mobility.batch(
     trip_count_by_mode=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+    mode_share=mobility.outputs.trip_count(
+        population_trips, by_variable="mode",
+        normalize_by="metric_total", compare_with="survey",
+    ),
+    survey_coverage=mobility.outputs.survey_reference_population_coverage(population_trips),
     plan_steps=mobility.outputs.plan_steps(population_trips),
     od_flow_plot=mobility.outputs.trip_count(
         population_trips, by_zone=["origin_zone", "destination_zone"], output="plot",
     ),
 ).compute()
 trip_count_by_mode = results["trip_count_by_mode"]
+print(results["mode_share"])
+print(results["survey_coverage"])
 weekday_plan_steps = results["plan_steps"]
 od_flow_plot = results["od_flow_plot"]

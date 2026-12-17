@@ -26,6 +26,7 @@ from .waterfall import transition_waterfall
 from .diagnostics import diagnostic
 from .network_outputs import network_output
 from .travel_cost_comparison import travel_cost_comparison
+from .survey_comparison import SurveyTripReference, survey_comparison_table
 from .animation import modal_share_delta_animation
 from .modal_share_evolution import modal_share_evolution
 from .assets.person_metrics import (
@@ -244,9 +245,20 @@ class GroupDayTripsResultMetrics:
         max_line_width: float = 8.0,
         min_line_width: float = 0.1,
         change: str = "absolute",
+        compare_with: Literal["survey"] | None = None,
         _require_completed_steps: bool = False,
     ) -> Metric | RenderedRequest:
         """Declare a metric table or plot for later execution."""
+        survey_comparison = compare_with == "survey"
+        if compare_with is not None:
+            if not survey_comparison:
+                raise ValueError('This comparison accepts compare_with="survey".')
+            if reference is not None or reference_view != "gap":
+                raise ValueError("Use compare_with without the old reference or reference_view arguments.")
+            if output != "table" or per_replication or change != "absolute":
+                raise ValueError("Survey comparisons currently support summary tables.")
+            if normalize_by is not None and normalize_scope is None:
+                normalize_scope = "study_area"
         if isinstance(reference, tuple) and reference and reference[0] == "model":
             raise ValueError("Model references have been removed; use a scenario reference within this model.")
         if change not in {"absolute", "relative"}:
@@ -311,7 +323,7 @@ class GroupDayTripsResultMetrics:
             by_variable=by_variable,
             normalize_by=normalize_by,
             normalize_scope=normalize_scope,
-            reference=reference,
+            reference="external" if survey_comparison else reference,
             reference_view=reference_view,
             iterations=steps,
             home_zone_ids=home_zone_ids,
@@ -335,6 +347,16 @@ class GroupDayTripsResultMetrics:
             "scenarios": scenarios,
             "per_replication": per_replication,
         }
+        survey_reference = None
+        if survey_comparison:
+            metric_query["compare_with"] = "survey"
+            survey_reference = SurveyTripReference(
+                reference_steps=self.results.survey_reference_plan_steps.full_population_reference(),
+                surveys=self.results.surveys,
+                day_type=self.results.day_type,
+                dimension=by_variable,
+                inner_zones=self.results.transport_zones if inner_zone_residents_only else None,
+            )
         allocation_count = name == "trip_count" and by_variable not in {"distance_bin", "time_bin"}
         allocation_only = allocation_count and self.results.uses_last_iteration(steps)
         analysis_steps = self.results.selected_iterations(steps) if allocation_only else steps
@@ -371,6 +393,8 @@ class GroupDayTripsResultMetrics:
                 dependencies.append(self._table("costs", iterations=steps))
             if self._reference_kind(reference) == "external":
                 dependencies.append(self.results.survey_reference_plan_steps)
+            if survey_reference is not None:
+                dependencies.append(survey_reference)
             if inner_zone_residents_only or self._reference_kind(reference) == "external":
                 dependencies.append(self.results.transport_zones)
             metric = self._metric_asset(
@@ -440,29 +464,50 @@ class GroupDayTripsResultMetrics:
                         pl.col(reference_column).mean()
                     )
                 per_replication = pl.concat([part.values for part in parts], how="vertical_relaxed")
+                scope = pl.concat([part.scope for part in parts]).lazy()
+                if survey_reference is not None and by_variable is not None:
+                    survey_totals, _, _, _ = survey_reference._get()
+                    # Reference-only categories are part of the comparison's
+                    # domain, even if a simulation produced no trips in them.
+                    survey_groups = (
+                        scope.unique().join(survey_totals.select(by_variable).lazy(), how="cross")
+                        .join(per_replication.lazy().select(SCOPE_COLUMNS + [by_variable]),
+                              on=SCOPE_COLUMNS + [by_variable], how="anti", nulls_equal=True)
+                        .with_columns(pl.lit(0.0).alias(spec.quantity))
+                        .select(per_replication.columns).collect()
+                    )
+                    per_replication = pl.concat([per_replication, survey_groups], how="vertical_relaxed")
                 per_replication = complete_missing_replication_groups(
                     per_replication.lazy(), group_columns=group_columns,
                     value_column=spec.quantity,
-                    scope=pl.concat([part.scope for part in parts]).lazy(),
+                    scope=scope,
                 ).collect(engine="streaming")
                 output_columns = RESULT_COLUMNS + group_columns
                 if normalize_by == "metric_total":
                     denominator_columns = self._denominator_columns(
                         normalize_scope=normalize_scope, zone_column=zone_column,
                     )
-                    per_replication = self._with_metric_total_share_by_replication(
-                        per_replication, denominator_columns=denominator_columns,
-                        group_columns=group_columns, value_column=spec.quantity,
-                        output_column=metric_column,
-                    )
+                    if survey_comparison:
+                        denominator = pl.col(spec.quantity).sum().over(SCOPE_COLUMNS + denominator_columns)
+                        per_replication = per_replication.with_columns(
+                            pl.when(denominator != 0).then(pl.col(spec.quantity) / denominator).alias(metric_column)
+                        ).select(SCOPE_COLUMNS + group_columns + [metric_column])
+                    else:
+                        per_replication = self._with_metric_total_share_by_replication(
+                            per_replication, denominator_columns=denominator_columns,
+                            group_columns=group_columns, value_column=spec.quantity,
+                            output_column=metric_column,
+                        )
                 elif normalize_by == "person_count":
                     population_dimensions = [zone_column] if normalize_scope == "zone" else []
                     if population_dimensions:
                         per_replication = per_replication.with_columns(pl.col(zone_column).cast(pl.String))
+                    population_size = pl.col("n_persons")
+                    denominator = pl.when(population_size > 0).then(population_size) if survey_comparison else population_size.clip(1e-12)
                     per_replication = (
                         per_replication.join(populations, on=SCOPE_COLUMNS + population_dimensions, how="left")
                         .with_columns(
-                            (pl.col(spec.quantity) / pl.col("n_persons").clip(1e-12)).alias(metric_column),
+                            (pl.col(spec.quantity) / denominator).alias(metric_column),
                         )
                         .select(SCOPE_COLUMNS + group_columns + [metric_column])
                     )
@@ -475,6 +520,18 @@ class GroupDayTripsResultMetrics:
                          pl.col("replication").n_unique().cast(pl.UInt32).alias("n_replications"))
                     .sort(output_columns)
                 )
+                if survey_reference is not None:
+                    values = survey_comparison_table(
+                        values, survey_reference, spec.quantity, metric_column, normalize_by,
+                    )
+                    if by_variable == "mode" and getattr(self.results, "model", None) is not None:
+                        configured_modes = [
+                            mode.inputs["parameters"].name for mode in self.results.model.modes
+                        ]
+                        values = values.with_columns(
+                            model_mode_configured=pl.col("mode").is_in(configured_modes),
+                        )
+                    return self._filter_scenarios(values, scenarios=scenarios)
                 if reference_kind == "external":
                     if reference_view == "gap":
                         values = self._with_external_reference(
@@ -534,6 +591,11 @@ class GroupDayTripsResultMetrics:
                     max_line_width=max_line_width,
                     min_line_width=min_line_width,
                 ))
+            if survey_reference is not None:
+                return RenderedRequest(metric, lambda values: values, result_type="table", explain_metadata={
+                    "reference_sources": survey_reference.sources,
+                    "reference_preparation": "Weight eligible survey days to the represented residents using the survey fallback levels.",
+                })
             return metric
 
     def _plot_metric_table(
