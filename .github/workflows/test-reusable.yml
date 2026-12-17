@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
 
     steps:
-    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
     - name: Select Python dependencies
       run: |
@@ -109,7 +109,7 @@ jobs:
 
     - name: Upload coverage reports to Codecov
       if: ${{ !inputs.use_min_dep_versions }}
-      uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         files: coverage.xml
         verbose: true
