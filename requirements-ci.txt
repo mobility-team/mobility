@@ -181,6 +181,8 @@ py7zr==1.1.4
     # via mobility-tools (pyproject.toml)
 pyarrow==26.0.1
     # via mobility-tools (pyproject.toml)
+pymizu==0.1.1
+    # via mobility-tools (pyproject.toml)
 pybcj==1.0.8
     # via py7zr
 pycodestyle==2.15.0
