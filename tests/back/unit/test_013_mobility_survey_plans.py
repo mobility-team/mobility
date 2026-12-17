@@ -314,21 +314,21 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
     population_groups_path = tmp_path / "population_groups.parquet"
     pl.DataFrame(
         {
-            "local_admin_unit_id": ["lau1", "lau1", "lau2"],
-            "transport_zone_id": [101, 102, 103],
-            "socio_pro_category": ["A", "B", "A"],
-            "weight": [100.0, 40.0, 50.0],
-            "n_cars": [1, 1, 1],
+            "local_admin_unit_id": ["lau1", "lau1", "lau2", "lau2", "lau3"],
+            "transport_zone_id": [101, 102, 103, 104, 105],
+            "socio_pro_category": ["A", "B", "A", "B", "A"],
+            "weight": [100.0, 40.0, 50.0, 20.0, 10.0],
+            "n_cars": [1, 1, 1, 2, 1],
         }
     ).write_parquet(population_groups_path)
     population = _StubPopulation(
         str(population_groups_path),
         pd.DataFrame(
             {
-                "local_admin_unit_id": ["lau1", "lau2"],
-                "country": ["fr", "fr"],
-                "urban_unit_category": ["urban", "rural"],
-                "geometry": [None, None],
+                "local_admin_unit_id": ["lau1", "lau2", "lau3"],
+                "country": ["fr", "fr", "ch"],
+                "urban_unit_category": ["urban", "rural", "urban"],
+                "geometry": [None, None, None],
             }
         ),
     )
@@ -346,7 +346,7 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
     assert weighted_reference.assets_missing()
     population_weighted_steps = resolve_for_test(weighted_reference).collect()
     assert not weighted_reference.assets_missing()
-    assert weighted_reference.unsupported_demand_mass == 40.0
+    assert weighted_reference.unsupported_demand_mass == 10.0
     # The public batch output resolves coverage without requesting a simulation.
     import mobility
     from types import SimpleNamespace
@@ -359,13 +359,16 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
     batch = mobility.batch(coverage=mobility.outputs.survey_reference_population_coverage(model))
     assert batch.explain()["simulation"] == "No simulation is required for these outputs."
     assert batch.compute()["coverage"].to_dict(as_series=False) == {
-        "home_zone_id": [101, 102, 103],
-        "exact_match_population": [100.0, 0.0, 0.0],
-        "fallback_population": [0.0, 0.0, 50.0],
-        "uncovered_population": [0.0, 40.0, 0.0],
+        "home_zone_id": [101, 102, 103, 104, 105],
+        "exact_match_population": [100.0, 0.0, 0.0, 0.0, 0.0],
+        "fallback_population": [0.0, 40.0, 50.0, 20.0, 0.0],
+        "fallback_city_population": [0.0, 0.0, 50.0, 0.0, 0.0],
+        "fallback_car_ownership_population": [0.0, 40.0, 0.0, 0.0, 0.0],
+        "fallback_country_population": [0.0, 0.0, 0.0, 20.0, 0.0],
+        "uncovered_population": [0.0, 0.0, 0.0, 0.0, 10.0],
     }
-    assert weighted_reference.population_coverage.sort("support")["n_persons"].to_list() == [100.0, 50.0, 40.0]
-    fallback = population_weighted_steps.filter(pl.col("city_category") == "rural")
+    assert weighted_reference.population_coverage.sort("support")["n_persons"].to_list() == [100.0, 50.0, 40.0, 20.0, 10.0]
+    fallback = population_weighted_steps.filter(pl.col("home_zone_id") == 103)
     assert fallback.group_by("day_id").agg(pl.col("n_persons").first()).sort("day_id")["n_persons"].to_list() == pytest.approx([30.0, 20.0])
     expanded_mode_weights = (
         population_weighted_steps

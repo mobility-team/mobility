@@ -174,7 +174,12 @@ class SurveyReferencePopulationCoverageOutput(Output):
             coverage.group_by("home_zone_id")
             .agg(
                 pl.col("n_persons").filter(pl.col("support") == "exact").sum().alias("exact_match_population"),
-                pl.col("n_persons").filter(pl.col("support") == "fallback").sum().alias("fallback_population"),
+                pl.col("n_persons").filter(pl.col("support").is_in(
+                    ["fallback", "fallback_car_ownership", "fallback_country"]
+                )).sum().alias("fallback_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback").sum().alias("fallback_city_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback_car_ownership").sum().alias("fallback_car_ownership_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback_country").sum().alias("fallback_country_population"),
                 pl.col("n_persons").filter(pl.col("support") == "uncovered").sum().alias("uncovered_population"),
             )
             .sort("home_zone_id")
