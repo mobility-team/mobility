@@ -132,7 +132,7 @@ def _build_modes(transport_zones: mobility.TransportZones, additional_gtfs_files
             gtfs_reference_date="2026-01-01",
             gtfs_sources_folder=gtfs_sources_folder,
             # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253"],
+            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
             additional_gtfs_files=additional_gtfs_files,
             # The synthetic builder intentionally uses a 2000–2100 calendar.
             gtfs_max_calendar_distance_years=None,
