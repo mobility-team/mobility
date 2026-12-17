@@ -29,7 +29,7 @@ class CityLegalPopulation(FileAsset):
             legal_population = legal_population_by_country.get(country)
             if legal_population is None:
                 raise ValueError(f"Unsupported legal population country: {country}.")
-            populations.append(legal_population().get())
+            populations.append(legal_population()._get())
 
         pop = pd.concat(populations)
         pop.to_parquet(self.cache_path)

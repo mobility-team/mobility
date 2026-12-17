@@ -11,7 +11,9 @@ from importlib import resources
 from mobility.transport.graphs.core.path_graph import PathGraph
 from mobility.transport.costs.travel_costs_asset import TravelCostsBase
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.runtime.assets.graph import asset_graph_key
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import (
     asset_resolution_context,
@@ -66,7 +68,8 @@ class PathTravelCostsTable(TravelCostsBase, FileAsset):
 
     # The resolver can release its in-memory value when the last consumer is
     # finished. Existing file caches remain available to other executions.
-    is_execution_scoped_cost_asset = True
+    cache_policy = CachePolicy.REUSE_FILE_WRITE_TEMPORARY
+    tracks_routing_cost_lifetime = True
 
     def __init__(
         self,
@@ -114,7 +117,7 @@ class PathTravelCostsTable(TravelCostsBase, FileAsset):
     def create_and_get_asset(self) -> pd.DataFrame:
         """Compute this OD travel-cost table from its routing graph."""
         logging.info("Preparing travel costs for mode %s", self.mode_name)
-        self.transport_zones.get()
+        self.transport_zones._get()
         return self._compute_costs_by_od()
 
     def _compute_costs_by_od(self) -> pd.DataFrame:
@@ -126,17 +129,14 @@ class PathTravelCostsTable(TravelCostsBase, FileAsset):
             )
         )
         resolver = get_current_asset_resolver()
-        output_path = (
-            resolver.temporary_asset_path(self, suffix="-path-costs.parquet")
-            if resolver is not None else self.cache_path
-        )
+        output_path = self.cache_path
         try:
             script.run(
                 args=[
                     str(self.transport_zones.cache_path),
-                    str(self.routing_graph.get()),
+                    str(self.routing_graph._get()),
                     self.backend,
-                    "" if self.cch_graph is None else str(self.cch_graph.get()),
+                    "" if self.cch_graph is None else str(self.cch_graph._get()),
                     str(self.routing_parameters.max_beeline_distance),
                     str(output_path),
                 ]
@@ -145,8 +145,6 @@ class PathTravelCostsTable(TravelCostsBase, FileAsset):
                 # R controls this write, so check its size after it finishes.
                 check_temporary_disk_limit()
             values = pd.read_parquet(output_path)
-            if resolver is not None:
-                resolver.execution_cost_output_paths[asset_graph_key(self)] = output_path
             return values
         except BaseException:
             if resolver is not None:
@@ -176,7 +174,7 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
 
     # This selector creates its FileAsset table lazily, so the planner uses the
     # marker to give that table the selector's planned lifetime.
-    is_execution_scoped_cost_asset = True
+    tracks_routing_cost_lifetime = True
 
     def __init__(
             self,
@@ -391,7 +389,12 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
             tables.append(self.congested_costs)
         return tables
 
-    def get(self, congestion: bool = False, road_flow_asset: VehicleODFlowsAsset | None = None) -> pd.DataFrame:
+
+    def _resolve(self, resolver, congestion: bool = False, road_flow_asset: VehicleODFlowsAsset | None = None):
+        """Select a path-cost table inside the active execution."""
+        return self._select_cost_table(congestion, road_flow_asset)
+
+    def _select_cost_table(self, congestion, road_flow_asset):
         if congestion and self._handles_congestion() is False:
             return self._get_cost_table(self.freeflow_costs)
 
@@ -411,11 +414,11 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
         resolver = get_current_asset_resolver()
         if resolver is not None:
             resolver.inherit_execution_cost_uses(self, cost_table)
-            return cost_table.get()
+            return cost_table._get()
 
         with asset_resolution_context() as resolver:
             resolver.inherit_execution_cost_uses(self, cost_table)
-            return cost_table.get()
+            return cost_table._get()
     
     def get_congested_graph_path(self, flow_asset=None) -> pathlib.Path:
         """Return the graph path backing the current congested cost view."""
@@ -426,7 +429,7 @@ class PathTravelCosts(TravelCostsBase, InMemoryAsset):
             path = resolver.congested_graph_paths.get(asset_graph_key(graph))
             if path is not None:
                 return path
-        return graph.get()
+        return graph._get()
 
     def asset_for_road_flows(self, road_flow_asset: VehicleODFlowsAsset | None):
         if road_flow_asset is None:

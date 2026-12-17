@@ -141,7 +141,13 @@ def test_plan_updater_prepares_destination_country_value_coefficient(unit_count)
                 "country": ["fr", "ch", "fr"],
             }
         )
-    )
+    , _get=lambda: pd.DataFrame(
+            {
+                "transport_zone_id": [10, 20, 30],
+                "local_admin_unit_id": ["fr001", "ch001", "fr002"],
+                "country": ["fr", "ch", "fr"],
+            }
+        ))
     resolved_activity_parameters = {
         "work": SimpleNamespace(value_of_time=1.0, country_value_coefficients={"fr": 1.0, "ch": 2.0}),
     }
@@ -311,7 +317,13 @@ def test_plan_updater_integrates_shadow_price_in_activity_value_when_enabled():
                 "country": ["fr"],
             }
         )
-    )
+    , _get=lambda: pd.DataFrame(
+            {
+                "transport_zone_id": [10],
+                "local_admin_unit_id": ["fr001"],
+                "country": ["fr"],
+            }
+        ))
     resolved_activity_parameters = {
         "work": SimpleNamespace(value_of_time=1.0, country_value_coefficients={"fr": 1.0}),
     }

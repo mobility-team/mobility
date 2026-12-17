@@ -11,9 +11,9 @@ class MobilitySurveyAggregator(InMemoryAsset):
         }
         super().__init__(inputs)
         
-    def get(self):
+    def _resolve(self, resolver):
         
-        population = pd.read_parquet(self.inputs["population"].get()["individuals"])
+        population = pd.read_parquet(self.inputs["population"]._get()["individuals"])
         countries = list(population["country"].unique())
         
         survey_data = {
@@ -59,7 +59,7 @@ class MobilitySurveyAggregator(InMemoryAsset):
         surveys = self.inputs["surveys"]
             
         if country in surveys:
-            survey = surveys[country].get()
+            survey = surveys[country]._get()
         else:
             raise ValueError(f"No mobility survey was provided for country {country}")
         

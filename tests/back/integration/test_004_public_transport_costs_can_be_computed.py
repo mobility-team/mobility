@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import enum
 import json
 import os
@@ -120,8 +121,8 @@ def test_004_public_transport_costs_can_be_computed(test_data, safe_json, limoge
         ),
     )
 
-    costs_raw = public_transport.travel_costs.get()
-    gen_raw = public_transport.generalized_cost.get(["distance", "time"])
+    costs_raw = resolve_for_test(public_transport.travel_costs)
+    gen_raw = resolve_for_test(public_transport.generalized_cost, ["distance", "time"])
 
     costs_df = _to_df(costs_raw)
     gen_df = _to_df(gen_raw)

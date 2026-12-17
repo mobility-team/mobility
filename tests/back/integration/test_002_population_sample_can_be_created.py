@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import enum
 import json
 import os
@@ -79,7 +80,7 @@ def test_002_population_sample_can_be_created(test_data, safe_json):
     )
 
     # Resolve the path to the parquet produced by Population.get()
-    pop_result = population.get()
+    pop_result = resolve_for_test(population)
     individuals_path = pop_result["individuals"]
     if not isinstance(individuals_path, (str, os.PathLike)):
         # Defensive: some libs return custom path objects

@@ -148,7 +148,14 @@ def test_log_step_dropout_diagnostics_reports_each_dropout_stage(caplog):
                 "geometry": [None, None, None, None],
             }
         )
-    )
+    , _get=lambda: pd.DataFrame(
+            {
+                "transport_zone_id": [130, 140, 230, 240],
+                "x": [0.0, 3000.0, 3000.0, 6000.0],
+                "y": [0.0, 4000.0, 4000.0, 8000.0],
+                "geometry": [None, None, None, None],
+            }
+        ))
 
     with caplog.at_level(TRACE_LEVEL):
         log_step_dropout_diagnostics(

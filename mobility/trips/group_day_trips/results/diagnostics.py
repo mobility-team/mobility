@@ -72,7 +72,7 @@ def diagnostic(results, kind, *, view, steps="last", epsilon=None, group_columns
         table = ScopedRunTable(results=results, table_name="iteration_metrics", iterations=steps)
 
         def compute_history():
-            history = table.get()
+            history = table._get()
             available = history.collect_schema().names()
             columns = ["scenario", "sensitivity_case", "day_type", "replication", "step"]
             columns.extend(name for name in _HISTORY_COLUMNS[kind] if name in available)
@@ -122,8 +122,8 @@ def diagnostic(results, kind, *, view, steps="last", epsilon=None, group_columns
         from mobility.trips.group_day_trips.evaluation.model_trip_count_loss import ModelTripCountLoss
         from mobility.trips.group_day_trips.evaluation.trip_pattern_distribution import build_trip_pattern_distribution
 
-        raw = None if plan_steps is None else plan_steps.get().collect(engine="streaming")
-        override = observed_plan_steps.get() if isinstance(observed_plan_steps, Asset) else observed_plan_steps
+        raw = None if plan_steps is None else plan_steps._get().collect(engine="streaming")
+        override = observed_plan_steps._get() if isinstance(observed_plan_steps, Asset) else observed_plan_steps
         if override is not None:
             if isinstance(override, pl.DataFrame):
                 override = override.lazy()
@@ -163,7 +163,7 @@ def diagnostic(results, kind, *, view, steps="last", epsilon=None, group_columns
                     )
                 else:
                     calculator = ModelTripCountLoss(
-                        expected_plan_steps=expected.get() if expected is not None else pl.DataFrame().lazy(),
+                        expected_plan_steps=expected._get() if expected is not None else pl.DataFrame().lazy(),
                         surveys=context.run.surveys,
                         is_weekday=context.day_type == "weekday", observed_plan_steps=observed,
                         epsilon=effective_epsilon,

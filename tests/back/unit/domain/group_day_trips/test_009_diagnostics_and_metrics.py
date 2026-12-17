@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from types import SimpleNamespace
 
 import pandas as pd
@@ -33,6 +34,7 @@ class _FrameAsset:
 
     def get(self):
         return self.frame.lazy() if self.lazy else self.frame
+    _get = get
 
 
 def test_travel_costs_plot_uses_report_style_and_mode_colors(monkeypatch, tmp_path):
@@ -324,7 +326,12 @@ def test_model_trip_count_loss_uses_cleaned_survey_steps_and_immobility():
                 index=pd.Index(["A"], name="csp"),
             )
         },
-    )
+     _get=lambda: {
+            "p_immobility": pd.DataFrame(
+                {"immobility_weekday": [0.2], "immobility_weekend": [0.3]},
+                index=pd.Index(["A"], name="csp"),
+            )
+        })
     observed_steps = pl.DataFrame(
         {
             "demand_group_id": [1, 1, 2],
@@ -489,7 +496,7 @@ def test_iteration_metrics_builder_rebuilds_history_and_run_diagnostics_exposes_
     assert row["mean_travel_time"] == pytest.approx(0.5)
     assert row["mean_travel_distance"] == pytest.approx(5.0)
     assert row["excess_occupation_share"] == pytest.approx((100.0 - 62.5) / 180.0)
-    assert history_store.get()["step"].to_list() == [2]
+    assert resolve_for_test(history_store)["step"].to_list() == [2]
 
 
 def test_waterfall_keeps_categorical_car_ownership_labels():

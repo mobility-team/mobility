@@ -67,7 +67,7 @@ class LocalAdminUnits(FileAsset):
 
         bounds = self.inputs["bounds"]
         if self.inputs["center_local_admin_unit"] is not None:
-            center_local_admin_unit = self.inputs["center_local_admin_unit"].get()
+            center_local_admin_unit = self.inputs["center_local_admin_unit"]._get()
             bounds = self.get_radius_bounds(
                 center_local_admin_unit,
                 self.inputs["radius"],
@@ -80,7 +80,7 @@ class LocalAdminUnits(FileAsset):
             elif bounds is not None:
                 country_admin_units = admin_units.get_within_bounds(bounds)
             else:
-                country_admin_units = admin_units.get()
+                country_admin_units = admin_units._get()
 
             if not country_admin_units.empty:
                 parts.append(self.format_local_admin_units(country_admin_units))

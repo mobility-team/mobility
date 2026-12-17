@@ -26,8 +26,8 @@ class PathGeneralizedCost(GeneralizedCost):
         )
         
         
-    def get(
-        self,
+    def _resolve(
+        self, resolver,
         metrics=["cost"],
         congestion: bool = False,
         detail_distances: bool = False,
@@ -35,12 +35,12 @@ class PathGeneralizedCost(GeneralizedCost):
     ) -> pd.DataFrame:
         
         metrics = list(metrics)
-        costs = self.inputs["travel_costs"].get(
+        costs = self.inputs["travel_costs"]._get(
             congestion=congestion,
             road_flow_asset=road_flow_asset,
         )
         
-        transport_zones_df = self.inputs["travel_costs"].inputs["transport_zones"].get().drop(columns="geometry")
+        transport_zones_df = self.inputs["travel_costs"].inputs["transport_zones"]._get().drop(columns="geometry")
         if "country" not in transport_zones_df.columns:
             raise ValueError("Transport zones must contain a `country` column.")
         transport_zones_df["country"] = transport_zones_df["country"].astype(str)

@@ -53,7 +53,7 @@ def model_comparison(
         if isinstance(current, pl.LazyFrame):
             current = current.collect(engine="streaming")
         other = current
-        current_zone_ids = {str(value) for value in model_zones.get()["transport_zone_id"]}
+        current_zone_ids = {str(value) for value in model_zones._get()["transport_zone_id"]}
         rows = []
         scenarios_and_cases = sorted({
             (item.name, item.sensitivity_case_id)

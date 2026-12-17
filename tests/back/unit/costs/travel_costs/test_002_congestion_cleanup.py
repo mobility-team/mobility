@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import pytest
 
 from mobility.transport.costs.path import path_travel_costs as path_travel_costs_module
@@ -39,6 +40,8 @@ class _CostTable:
         self.get_calls += 1
         return self.value
 
+    _get = get
+
 
 class _CongestedPathGraph:
     def __init__(self, *, handles_congestion):
@@ -78,6 +81,8 @@ class _PathReturningAsset:
     def get(self):
         self.get_calls += 1
         return self.value
+
+    _get = get
 
 
 class _FakeScriptRunner:
@@ -124,6 +129,7 @@ class _LegTravelCosts(TravelCostsBase):
 
     def get(self):
         return None
+    _get = get
 
 
 def _make_public_transport_asset(first_leg, last_leg):
@@ -401,8 +407,8 @@ def test_path_get_uses_freeflow_without_road_flow_asset():
     asset.default_congestion = False
     asset.congested_path_graph = _CongestedPathGraph(handles_congestion=True)
 
-    assert asset.get() == "free-flow"
-    assert asset.get(congestion=True) == "free-flow"
+    assert resolve_for_test(asset) == "free-flow"
+    assert resolve_for_test(asset, congestion=True) == "free-flow"
     assert asset.freeflow_costs.get_calls == 2
     assert asset.congested_costs.get_calls == 0
 
@@ -413,7 +419,7 @@ def test_path_get_defaults_to_congested_for_road_flow_variant():
     asset.congested_costs = _CostTable("congested")
     asset.default_congestion = True
 
-    assert asset.get() == "congested"
+    assert resolve_for_test(asset) == "congested"
     assert asset.freeflow_costs.get_calls == 0
     assert asset.congested_costs.get_calls == 1
 
@@ -426,7 +432,7 @@ def test_path_get_uses_road_flow_variant_when_requested():
         "PathVariant", (), {"congested_costs": variant}
     )()
 
-    assert asset.get(congestion=True, road_flow_asset=object()) == "road-flow-costs"
+    assert resolve_for_test(asset, congestion=True, road_flow_asset=object()) == "road-flow-costs"
 
 
 def test_path_get_uses_freeflow_when_mode_does_not_handle_congestion():
@@ -436,7 +442,7 @@ def test_path_get_uses_freeflow_when_mode_does_not_handle_congestion():
     asset.default_congestion = False
     asset.congested_path_graph = _CongestedPathGraph(handles_congestion=False)
 
-    assert asset.get(congestion=True) == "free-flow"
+    assert resolve_for_test(asset, congestion=True) == "free-flow"
     assert asset.freeflow_costs.get_calls == 1
     assert asset.congested_costs.get_calls == 0
 
@@ -447,8 +453,8 @@ def test_detailed_carpool_get_uses_freeflow_without_road_flow_asset():
     asset.congested_costs = _CostTable("congested")
     asset.default_congestion = False
 
-    assert asset.get() == "free-flow"
-    assert asset.get(congestion=True) == "free-flow"
+    assert resolve_for_test(asset) == "free-flow"
+    assert resolve_for_test(asset, congestion=True) == "free-flow"
 
 
 def test_detailed_carpool_get_defaults_to_congested_for_road_flow_variant():
@@ -457,7 +463,7 @@ def test_detailed_carpool_get_defaults_to_congested_for_road_flow_variant():
     asset.congested_costs = _CostTable("congested")
     asset.default_congestion = True
 
-    assert asset.get() == "congested"
+    assert resolve_for_test(asset) == "congested"
 
 
 def test_detailed_carpool_get_uses_road_flow_variant_when_requested():
@@ -467,7 +473,7 @@ def test_detailed_carpool_get_uses_road_flow_variant_when_requested():
     asset.default_congestion = False
     asset.freeflow_costs = _CostTable("free-flow")
 
-    assert asset.get(congestion=True, road_flow_asset=object()) == "road-flow-carpool"
+    assert resolve_for_test(asset, congestion=True, road_flow_asset=object()) == "road-flow-carpool"
 
 
 def test_detailed_carpool_remove_congestion_artifacts_keeps_shared_freeflow_table():

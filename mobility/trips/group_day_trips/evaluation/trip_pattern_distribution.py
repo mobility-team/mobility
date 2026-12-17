@@ -6,6 +6,7 @@ import pathlib
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 from .calibration_plan_steps import distance_bin_expr
 
@@ -16,7 +17,7 @@ def get_survey_immobility_probabilities(surveys, *, is_weekday: bool) -> pl.Data
     return (
         pl.concat(
             [
-                pl.DataFrame(survey.get()["p_immobility"].reset_index()).with_columns(
+                pl.DataFrame(survey._get()["p_immobility"].reset_index()).with_columns(
                     country=pl.lit(survey.inputs["parameters"].country, pl.String())
                 )
                 for survey in surveys
@@ -174,6 +175,8 @@ def build_trip_pattern_distribution(
 
 class PopulationWeightedTripPatternDistribution(FileAsset):
     """Persist the expected survey-weighted trip-pattern distribution."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(self, *, survey_reference_plan_steps: FileAsset, surveys, is_weekday: bool) -> None:
         project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
@@ -198,7 +201,7 @@ class PopulationWeightedTripPatternDistribution(FileAsset):
 
     def create_and_get_asset(self) -> pl.LazyFrame:
         distribution = build_trip_pattern_distribution(
-            self.survey_reference_plan_steps.get(),
+            self.survey_reference_plan_steps._get(),
             immobility_probabilities=get_survey_immobility_probabilities(
                 self.surveys,
                 is_weekday=self.is_weekday,

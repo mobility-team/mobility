@@ -45,7 +45,7 @@ def od_flows(builder, *, mode=None, steps="last", scenarios=None, output="table"
         scope = ["scenario", "sensitivity_case", "day_type", "step"]
 
         def count_modes():
-            values = steps_table.get().collect(engine="streaming")
+            values = steps_table._get().collect(engine="streaming")
             replication_scope = builder._replication_scope(steps).collect()
             if scenarios is not None:
                 values = builder._filter_scenarios(values, scenarios=scenarios)

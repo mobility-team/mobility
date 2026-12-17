@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import enum
 import json
 import os
@@ -71,8 +72,8 @@ def _to_df(val):
 
 @pytest.mark.dependency()
 def test_005_mobility_surveys_can_be_prepared(test_data, safe_json):
-    ms_2019 = EMPMobilitySurvey().get()
-    ms_2008 = ENTDMobilitySurvey().get()
+    ms_2019 = resolve_for_test(EMPMobilitySurvey())
+    ms_2008 = resolve_for_test(ENTDMobilitySurvey())
 
     dfs_names = [
         "short_trips",

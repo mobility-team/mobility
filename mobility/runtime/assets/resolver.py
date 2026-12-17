@@ -2,28 +2,29 @@ from __future__ import annotations
 
 import logging
 import pathlib
+import shutil
 import tempfile
+from copy import copy
 from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Any, Callable, Iterator
 
 import networkx as nx
 import polars as pl
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.context import current_resolver as _current_asset_resolver
+from mobility.runtime.assets.cache_policy import CachePolicy, tracks_routing_cost_lifetime
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.graph import (
     asset_graph_key,
     build_asset_graph,
     is_file_asset,
 )
+from mobility.runtime.assets.owned_path import OwnedPath
 from mobility.runtime.project_cache import record_file_asset_use
-from mobility.runtime.temporary import temporary_folder, write_temporary_parquet
+from mobility.runtime.temporary import check_temporary_disk_limit, temporary_folder, write_temporary_parquet
 
 
-_current_asset_resolver: ContextVar["AssetResolver | None"] = ContextVar(
-    "current_asset_resolver",
-    default=None,
-)
 _REQUESTED_ASSET_WAS_NOT_REBUILT = object()
 
 
@@ -35,7 +36,7 @@ class AssetResolver:
     file, the package must check whether the asset inputs are still valid and
     whether upstream cached files still exist.
 
-    The old code rebuilt the upstream dependency graph every time `.get()` was
+    The old code rebuilt the upstream dependency graph every time an asset was
     called. During a model run, many assets ask for the same transport zones,
     costs, survey files, and iteration states several times. This resolver keeps
     a small memory of what was already checked during the current execution and
@@ -51,6 +52,10 @@ class AssetResolver:
         # context. A key identifies the logical cached file, not just one Python
         # object instance.
         self.prepared_asset_keys = set()
+        # A later requested output must still see that an ancestor changed.
+        self.rebuilt_asset_keys = set()
+        self.validated_run_ids = set()
+        self.external_file_fingerprints = {}
 
         # Dependency graphs already built during this context. These graphs are
         # pure structure, so they can be reused safely while the same execution
@@ -74,11 +79,19 @@ class AssetResolver:
         self.shared_road_worker_key = None
         self._execution_cost_consumer_stack: list[tuple] = []
         self._spill_directory: tempfile.TemporaryDirectory | None = None
+        self._temporary_file_directories: dict[tuple, tempfile.TemporaryDirectory] = {}
+        self._temporary_file_paths: dict[tuple, pathlib.Path | dict[str, pathlib.Path]] = {}
+        self._returned_file_directories: set[tuple] = set()
+        self._returned_spill_directory: tempfile.TemporaryDirectory | None = None
         self.active_pooled_run = None
         self.simulation_step_result = None
 
     def get(self, requested_asset: Asset, *args, **kwargs) -> Any:
         """Return one cached asset after preparing the files it depends on."""
+        if is_planning():
+            raise PreviewRequiresExecution(
+                f"{requested_asset.__class__.__name__} must be resolved to complete the plan."
+            )
         rebuilt_value = self.prepare_requested_asset(
             requested_asset,
             requested_asset_args=args,
@@ -88,16 +101,23 @@ class AssetResolver:
             return rebuilt_value
         return requested_asset.get_cached_asset(*args, **kwargs)
 
-    def get_execution_scoped_file_asset(
+    def get_temporary_file_asset(
         self,
         asset: Asset,
         *args: Any,
         **kwargs: Any,
     ) -> Any:
-        """Read a cost FileAsset once, then keep its value only for this run."""
-        self._register_current_execution_cost_use(asset)
+        """Resolve a file-backed value once and share it within this execution."""
+        if tracks_routing_cost_lifetime(asset):
+            self._register_current_execution_cost_use(asset)
 
         def compute():
+            key = asset_graph_key(asset)
+            paths = self._temporary_file_paths.get(key)
+            if paths is not None:
+                temporary_asset = copy(asset)
+                temporary_asset.cache_path = paths
+                return temporary_asset.get_cached_asset(*args, **kwargs)
             # The file may be a valid cache shared with another execution.
             # Releasing this resolver's value must not remove that cache.
             return self.get(asset, *args, **kwargs)
@@ -118,10 +138,8 @@ class AssetResolver:
     ) -> Any:
         """Prepare the requested asset and all upstream cached files.
 
-        The requested asset is the one whose `.get()` method the caller asked
-        for. If it needs to be rebuilt, its `create_and_get_asset()` return
-        value is passed back to the caller, preserving the old `FileAsset.get()`
-        behavior.
+        The requested asset is the one the caller needs. If it must be
+        rebuilt, its `create_and_get_asset()` return value is passed back.
         """
         return self._prepare_dependency_graph(
             requested_asset,
@@ -152,6 +170,10 @@ class AssetResolver:
         load_from_disk: Callable[[pathlib.Path], Any] | None = None,
     ) -> Any:
         """Compute or restore a transient asset needed by this execution."""
+        if is_planning():
+            raise PreviewRequiresExecution(
+                f"{asset.__class__.__name__} must be resolved to complete the plan."
+            )
         asset_key = asset_graph_key(asset)
         if asset_key in self.in_memory_values:
             return self.in_memory_values[asset_key]
@@ -242,6 +264,25 @@ class AssetResolver:
         for asset in tuple(self.in_memory_assets.values()):
             self.release_in_memory_asset(asset)
 
+    def discard_transient_asset(self, asset: Asset) -> None:
+        """Forget a value and its spill when its last planned task is done."""
+        key = asset_graph_key(asset)
+        if key in self.pinned_asset_keys:
+            return
+        self.in_memory_values.pop(key, None)
+        self.in_memory_assets.pop(key, None)
+        self.shared_asset_keys.discard(key)
+        self.spilled_asset_keys.discard(key)
+        spill = self._temporary_value_paths.pop(key, None)
+        if spill is not None:
+            spill.unlink(missing_ok=True)
+        directory = self._temporary_file_directories.pop(key, None)
+        if directory is not None and key not in self._returned_file_directories:
+            directory.cleanup()
+        self._temporary_file_paths.pop(key, None)
+        self.execution_cost_output_paths.pop(key, None)
+        self.prepared_asset_keys.discard(key)
+
     def close(self) -> None:
         """Remove temporary files used to spill shared transient assets."""
         try:
@@ -253,8 +294,64 @@ class AssetResolver:
             if self._spill_directory is not None:
                 self._spill_directory.cleanup()
                 self._spill_directory = None
+            for key, directory in self._temporary_file_directories.items():
+                if key not in self._returned_file_directories:
+                    directory.cleanup()
+            self._temporary_file_directories.clear()
+            self._temporary_file_paths.clear()
             self.execution_cost_output_paths.clear()
             self.congested_graph_paths.clear()
+
+    def own_returned_files(self, value: Any) -> Any:
+        """Give returned execution-owned paths their own removable directory."""
+        if isinstance(value, pathlib.Path):
+            for key, directory in self._temporary_file_directories.items():
+                root = pathlib.Path(directory.name)
+                try:
+                    value.relative_to(root)
+                except ValueError:
+                    continue
+                self._returned_file_directories.add(key)
+                result = OwnedPath(value)
+                result._directory_owner = directory
+                return result
+            directories = []
+            if self._spill_directory is not None:
+                directories.append(self._spill_directory)
+            for directory in directories:
+                root = pathlib.Path(directory.name)
+                try:
+                    relative = value.relative_to(root)
+                except ValueError:
+                    continue
+                if self._returned_spill_directory is None:
+                    self._returned_spill_directory = tempfile.TemporaryDirectory(
+                        prefix="result-", dir=temporary_folder()
+                    )
+                owner = self._returned_spill_directory
+                try:
+                    target = pathlib.Path(owner.name) / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if not target.exists():
+                        if value.is_dir():
+                            shutil.copytree(value, target)
+                        else:
+                            shutil.copy2(value, target)
+                    check_temporary_disk_limit()
+                except BaseException:
+                    owner.cleanup()
+                    raise
+                result = OwnedPath(pathlib.Path(owner.name) / relative)
+                result._directory_owner = owner
+                return result
+            return value
+        if isinstance(value, dict):
+            return {key: self.own_returned_files(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self.own_returned_files(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self.own_returned_files(item) for item in value)
+        return value
 
     @contextmanager
     def execution_cost_consumer(self, consumer: Asset) -> Iterator[None]:
@@ -368,7 +465,7 @@ class AssetResolver:
                 for asset in graph.nodes
                 if (
                     not is_file_asset(asset)
-                    or getattr(asset, "is_execution_scoped_cost_asset", False)
+                    or tracks_routing_cost_lifetime(asset)
                 )
                 and not getattr(asset, "is_execution_state", False)
                 and not getattr(asset, "is_streaming_output", False)
@@ -430,7 +527,7 @@ class AssetResolver:
             visited.add(asset_key)
             if asset is not root_asset and getattr(asset, "is_execution_state", False):
                 continue
-            if getattr(asset, "is_execution_scoped_cost_asset", False):
+            if tracks_routing_cost_lifetime(asset):
                 nodes.add(asset)
             pending.extend(graph.predecessors(asset))
         return nodes
@@ -471,6 +568,8 @@ class AssetResolver:
                 self.execution_cost_consumers.pop(asset_key, None)
 
     def _discard_execution_cost_asset(self, asset_key: tuple) -> None:
+        if asset_key in self.pinned_asset_keys:
+            return
         self.execution_cost_assets.pop(asset_key, None)
         self.in_memory_values.pop(asset_key, None)
         self.in_memory_assets.pop(asset_key, None)
@@ -481,8 +580,12 @@ class AssetResolver:
         if spill_path is not None and spill_path.exists():
             spill_path.unlink()
         output_path = self.execution_cost_output_paths.pop(asset_key, None)
-        if output_path is not None:
+        if output_path is not None and asset_key not in self._returned_file_directories:
             output_path.unlink(missing_ok=True)
+        directory = self._temporary_file_directories.pop(asset_key, None)
+        if directory is not None and asset_key not in self._returned_file_directories:
+            directory.cleanup()
+        self._temporary_file_paths.pop(asset_key, None)
 
     def _prepare_dependency_graph(
         self,
@@ -524,9 +627,16 @@ class AssetResolver:
             # This asset was already checked or rebuilt during the current
             # execution. Do not ask the filesystem about it again.
             if dependency_asset_key in self.prepared_asset_keys:
+                if dependency_asset_key in self.rebuilt_asset_keys:
+                    asset_keys_to_rebuild.update(
+                        asset_graph_key(item)
+                        for item in nx.descendants(dependency_graph, dependency_asset)
+                        if asset_graph_key(item) not in self.prepared_asset_keys
+                    )
                 continue
 
-            if dependency_asset.is_update_needed():
+            if (getattr(dependency_asset, "cache_policy", None) is CachePolicy.TRANSIENT
+                    or dependency_asset.is_update_needed()):
                 # If one upstream file is stale or missing, every file asset
                 # that depends on it must be rebuilt in this request graph.
                 asset_keys_to_rebuild.add(dependency_asset_key)
@@ -552,6 +662,7 @@ class AssetResolver:
                     )
                 else:
                     self._rebuild_asset(dependency_asset)
+                self.rebuilt_asset_keys.add(dependency_asset_key)
 
             # Mark the asset as prepared whether it was rebuilt or already
             # valid. Later reads in the same execution can skip it.
@@ -586,17 +697,57 @@ class AssetResolver:
             asset.__class__.__name__,
             asset.inputs_hash,
         )
+        policy = getattr(asset, "cache_policy", CachePolicy.PERSISTENT)
+        if policy is not CachePolicy.PERSISTENT:
+            # File format and cache lifetime are independent: give the same
+            # builder execution-owned paths without changing its durable identity.
+            original_key = asset_graph_key(asset)
+            temporary_asset = copy(asset)
+            cache_path = asset.cache_path
+            directory = tempfile.TemporaryDirectory(
+                prefix="mobility-run-assets-", dir=temporary_folder()
+            )
+            folder = pathlib.Path(directory.name)
+            if isinstance(cache_path, dict):
+                temporary_asset.cache_path = {
+                    name: folder / f"{name}-{path.name}"
+                    for name, path in cache_path.items()
+                }
+            else:
+                temporary_asset.cache_path = folder / cache_path.name
+            temporary_asset.hash_path = folder / "inputs-hash"
+            try:
+                value = temporary_asset.create_and_get_asset(*args, **kwargs)
+                check_temporary_disk_limit()
+            except BaseException:
+                directory.cleanup()
+                raise
+            previous = self._temporary_file_directories.pop(original_key, None)
+            if previous is not None:
+                previous.cleanup()
+            self._temporary_file_directories[original_key] = directory
+            paths = temporary_asset.cache_path
+            self._temporary_file_paths[original_key] = paths
+            if not isinstance(paths, dict):
+                self.execution_cost_output_paths[original_key] = paths
+            # A file prepared as an ancestor must also be shared with a later
+            # nested read of that same dependency.
+            self.in_memory_values[original_key] = value
+            self.in_memory_assets[original_key] = asset
+            return value
+
         cache_path = getattr(asset, "cache_path", None)
         if isinstance(cache_path, dict):
             for path in cache_path.values():
                 pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
         elif cache_path is not None:
             pathlib.Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
+        # A failed or interrupted build must not leave the old marker beside a
+        # partially replaced file. Recreate it only after the build succeeds.
+        if getattr(asset, "cache_policy", None) is CachePolicy.PERSISTENT:
+            pathlib.Path(asset.hash_path).unlink(missing_ok=True)
         value = asset.create_and_get_asset(*args, **kwargs)
-        # An execution-owned cost file is not the persistent cache identified
-        # by this asset's hash marker.
-        if asset_graph_key(asset) not in self.execution_cost_output_paths:
-            asset.update_hash(asset.inputs_hash)
+        asset.update_hash(asset.inputs_hash)
         logging.debug(
             "Asset %s (%s) is ready.",
             asset.__class__.__name__,
@@ -610,13 +761,14 @@ def get_current_asset_resolver() -> AssetResolver | None:
     return _current_asset_resolver.get()
 
 
+
 @contextmanager
 def asset_resolution_context(
     resolver: AssetResolver | None = None,
 ) -> Iterator[AssetResolver]:
     """Run asset reads with one shared resolver instance.
 
-    `contextvars` makes the resolver available to nested `.get()` calls without
+    `contextvars` makes the resolver available to nested asset reads without
     passing an extra argument through every transport model class.
     """
     active_resolver = resolver or AssetResolver()

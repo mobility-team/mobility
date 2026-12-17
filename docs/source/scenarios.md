@@ -34,6 +34,32 @@ scenario must be enabled. Parameter values for undeclared scenario names raise
 an error; the `default` parameter value is always allowed as a fallback. If
 you omit `scenarios`, Mobility runs the `default` scenario.
 
+## Grouped day-trip model helpers
+
+`PopulationGroupDayTrips` no longer exposes result-planning helpers such as
+`first_run`, `last_iteration`, `selected_iterations`, `transport_zones`, or
+`is_weekday`. Declare the outputs you need on the model and use `get()` or
+`explain()`. Keep the original population and transport zones when you need
+to inspect those inputs.
+
+## Compare free-flow transport costs
+
+You can compare free-flow origin?destination costs without running grouped day trips.
+Create `TransportCosts` from the transport modes, then choose the iteration used
+to resolve their scenario-dependent values:
+
+```python
+from mobility.transport.costs.transport_costs import TransportCosts
+
+costs = TransportCosts([car, walk])
+od_costs = costs.scenario_costs(scenarios, iteration=1)
+```
+
+The table includes `scenario` and `sensitivity_case` columns. The base case is
+labelled `base`. Disabled scenarios remain valid declarations but do not produce
+rows. This calculation uses free-flow costs; it does not simulate traffic or
+estimate congestion.
+
 ## Change A Parameter By Scenario
 
 Use `ParameterValue.by_scenario_and_step` when a value changes by scenario:
@@ -137,8 +163,6 @@ change when the experiment's members change, even if that member's own inputs
 and seed remain the same. Keep the expanded scenarios fixed when comparing repeated results.
 
 ```python
-from mobility.group_day_trips import outputs
-
 population_trips = mobility.PopulationGroupDayTrips(
     population=population,
     modes=[car],
@@ -148,13 +172,13 @@ population_trips = mobility.PopulationGroupDayTrips(
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(n_steps=5),
     ),
-    outputs={
-        "distance_gap": outputs.travel_distance(
-            by_variable="mode", reference=("scenario", "default"), output="plot",
-        ),
-    },
 )
-results = population_trips.get()
+batch = mobility.batch(
+    distance_gap=mobility.outputs.travel_distance(
+        population_trips, by_variable="mode", reference=("scenario", "default"), output="plot",
+    ),
+)
+results = batch.compute()
 distance_gap = results["distance_gap"]
 ```
 
@@ -180,11 +204,11 @@ values when they should vary together. Set `enabled=False` to exclude a
 sensitivity from the analysis while retaining its base value. Values sharing
 an explicit name must agree on whether they are enabled.
 
-Request `outputs.trip_count(by_variable="mode", output="plot",
+Request `mobility.outputs.trip_count(population_trips, by_variable="mode", output="plot",
 show_sensitivity=True)` to show each scenario and case as a separate series.
 The default plot shows the base case only; tables retain all cases. Display
-choices do not change the expanded scenarios. Inspect `population_trips.explain()`
-before `get()` to see the cases and number of runs.
+choices do not change the expanded scenarios. Inspect `batch.explain()`
+before `batch.compute()` to see the cases and number of runs.
 
 ## Practical Advice
 

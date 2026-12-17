@@ -22,6 +22,7 @@ from mobility.runtime.assets.resolver import (
     get_current_asset_resolver,
 )
 from mobility.runtime.assets.graph import asset_graph_key
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.activities.activity import (
     activity_time_rigidity,
     resolve_activity_parameters,
@@ -229,7 +230,12 @@ class InitialIterationStateAsset(InMemoryAsset):
         }
         super().__init__(inputs)
 
-    def get(self) -> RunState:
+    def _resolve(self, resolver) -> RunState:
+        """Resolve this state within an active batch, preserving its lifetime rules."""
+        return self._resolve_state()
+
+
+    def _resolve_state(self) -> RunState:
         """Return the initial state, spilling it when later roots reuse it."""
         resolver = get_current_asset_resolver()
         if resolver is not None:
@@ -298,7 +304,7 @@ class InitialIterationStateAsset(InMemoryAsset):
 
     def get_rng_state(self) -> object:
         """Return the random generator state held by the initial state."""
-        return self.get().rng_state
+        return self._get().rng_state
 
     @trace_simulation_step("iteration asset build")
     def create_and_get_asset(self) -> RunState:
@@ -312,7 +318,7 @@ class InitialIterationStateAsset(InMemoryAsset):
             self.parameters,
         )
         activity_dur, home_night_dur, activity_demand_per_pers = self.initializer.get_survey_duration_summaries(
-            self.population_weighted_plan_steps.get(),
+            self.population_weighted_plan_steps._get(),
             demand_groups,
         )
         resolved_activity_parameters = self.inputs["initial_activity_parameters"]
@@ -381,7 +387,7 @@ class IterationSeedsAsset(InMemoryAsset):
         """Draw the stochastic seeds used by one iteration."""
         logging.debug("Drawing stochastic seeds for iteration %s...", str(self.iteration))
         get_group_day_trips_progress().iteration_step(self.iteration, "drawing random seeds")
-        self.previous_state.get()
+        self.previous_state._get()
         rng = random.Random()
         rng.setstate(self.previous_state.get_rng_state())
         activity_seed = destination_seed = None
@@ -419,7 +425,7 @@ class PersonODFlowsByModeAsset(InMemoryAsset):
     @trace_simulation_step("iteration asset build")
     def create_and_get_asset(self) -> pl.DataFrame:
         """Aggregate current plan steps into person OD flows by mode."""
-        previous = self.previous_state.get()
+        previous = self.previous_state._get()
         if previous.current_plan_steps is None:
             flows = pl.DataFrame(
                 schema={
@@ -545,7 +551,7 @@ class CongestionFlowsAsset(InMemoryAsset):
                 self.person_od_flows_by_mode,
             )
         elif self.previous_congestion_flows is not None:
-            road_flow_asset = self.previous_congestion_flows.get()
+            road_flow_asset = self.previous_congestion_flows._get()
             logging.debug(
                 "Reusing congestion flows before iteration %s.",
                 str(self.iteration),
@@ -572,7 +578,7 @@ class IterationTransportCostsAsset(InMemoryAsset):
     congestion update is due.
     """
 
-    is_execution_scoped_cost_asset = True
+    tracks_routing_cost_lifetime = True
 
     def __init__(
         self,
@@ -617,9 +623,9 @@ class IterationTransportCostsAsset(InMemoryAsset):
             str(self.iteration),
         )
         get_group_day_trips_progress().iteration_step(self.iteration, "preparing transport costs")
-        road_flow_asset = self.congestion_flows.get()
+        road_flow_asset = self.congestion_flows._get()
         if road_flow_asset is None:
-            costs = self.transport_costs.get()
+            costs = self.transport_costs._get()
         else:
             effective_transport_costs = self.transport_costs.asset_for_road_flows(
                 road_flow_asset
@@ -647,7 +653,7 @@ class IterationTransportCostsAsset(InMemoryAsset):
     ) -> pl.DataFrame:
         """Project cached costs to the OD-by-mode view used by plan scoring."""
         metrics = list(metrics)
-        costs = self.get()
+        costs = self._get()
 
         dist_cols = [col for col in costs.columns if col.endswith("_distance")]
         selected_metrics = [metric for metric in metrics if metric != "ghg_emissions"]
@@ -702,7 +708,7 @@ class IterationTransportCostsAsset(InMemoryAsset):
                 return self._profile_costs_cache.select(
                     ["from", "to", "mode", "utility_profile_id"] + list(metrics)
                 ).join(od_pairs, on=["utility_profile_id", "from", "to"], how="semi")
-            road_flows = self.congestion_flows.get()
+            road_flows = self.congestion_flows._get()
             effective_transport_costs = self.transport_costs.asset_for_road_flows(road_flows)
             default_costs = (
                 self.get_costs_by_od_and_mode(["cost", "distance", "time"])
@@ -712,7 +718,7 @@ class IterationTransportCostsAsset(InMemoryAsset):
                 profiles, metrics, default_costs=default_costs, od_pairs=od_pairs,
             )
         if self._profile_costs_cache_key != cache_key:
-            road_flows = self.congestion_flows.get()
+            road_flows = self.congestion_flows._get()
             effective_transport_costs = self.transport_costs.asset_for_road_flows(
                 road_flows
             )
@@ -829,7 +835,12 @@ class IterationStateAsset(InMemoryAsset):
             else None
         )
 
-    def get(self) -> RunState:
+    def _resolve(self, resolver) -> RunState:
+        """Resolve this state within an active batch, preserving its lifetime rules."""
+        return self._resolve_state()
+
+
+    def _resolve_state(self) -> RunState:
         """Return this state, spilling shared intermediates to temporary disk."""
         coordinated = (
             self.coordinated_candidate_plan_steps is not None
@@ -943,7 +954,7 @@ class IterationStateAsset(InMemoryAsset):
 
     def _restore_compact_state(self, compact_state: Any) -> RunState:
         """Combine changing iteration tables with invariant tables from the start."""
-        initial = self.initial_state.get()
+        initial = self.initial_state._get()
 
         def value(name: str) -> Any:
             if isinstance(compact_state, dict):
@@ -979,7 +990,7 @@ class IterationStateAsset(InMemoryAsset):
     def get_rng_state(self) -> object:
         """Return the random generator state after this iteration's sampling."""
         if self._rng_state is None:
-            state = self.get()
+            state = self._get()
             self._rng_state = state.rng_state
         if self._rng_state is None:
             raise RuntimeError(
@@ -1018,14 +1029,14 @@ class IterationStateAsset(InMemoryAsset):
             self._loaded_checkpoint = True
             logging.debug("Restored iteration %s from its checkpoint.", self.iteration)
         else:
-            previous = self.previous_state.get()
+            previous = self.previous_state._get()
             logging.debug("Starting group-day-trips iteration %s...", str(self.iteration))
-            seeds = self.seeds.get()
+            seeds = self.seeds._get()
             logging.debug("Preparing sampled alternatives for iteration %s...", str(self.iteration))
             if self.coordinated_candidate_plan_steps is None and self.coordinated_evaluation is None:
-                self.activity_sequences.get()
-                self.destination_sequences.get()
-                self.mode_sequences.get()
+                self.activity_sequences._get()
+                self.destination_sequences._get()
+                self.mode_sequences._get()
 
             logging.debug("Updating plan choices for iteration %s...", str(self.iteration))
             get_group_day_trips_progress().iteration_step(
@@ -1149,7 +1160,7 @@ class IterationStateAsset(InMemoryAsset):
             resolver = get_current_asset_resolver()
             if resolver is not None:
                 resolver.prepared_asset_keys.discard(asset_graph_key(self.transition_events_asset))
-            self.transition_events_asset.get()
+            self.transition_events_asset._get()
 
         logging.debug("Group-day-trips iteration %s is ready.", str(self.iteration))
         get_group_day_trips_progress().finish_iteration(self.iteration)

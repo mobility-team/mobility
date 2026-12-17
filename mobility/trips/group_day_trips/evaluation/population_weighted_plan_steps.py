@@ -7,18 +7,19 @@ from typing import Any
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.surveys import SurveyPlanAssets
 
 
 def _get_demand_groups(population: Any) -> pl.DataFrame:
     """Return population weights grouped by the survey matching fields."""
     lau_to_city_category = pl.from_pandas(
-        population.transport_zones.study_area.get()
+        population.transport_zones.study_area._get()
         .drop("geometry", axis=1)[["local_admin_unit_id", "country", "urban_unit_category"]]
         .rename({"urban_unit_category": "city_category"}, axis=1)
     )
     return (
-        pl.scan_parquet(population.get()["population_groups"])
+        pl.scan_parquet(population._get()["population_groups"])
         .rename(
             {
                 "socio_pro_category": "csp",
@@ -56,6 +57,8 @@ def _weight_reference_observations(observations: pl.DataFrame) -> pl.DataFrame:
 
 class PopulationWeightedPlanSteps(FileAsset):
     """Persist survey plan steps expanded and weighted by model demand groups."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,
@@ -198,6 +201,8 @@ class PopulationWeightedPlanSteps(FileAsset):
 
 class PopulationWeightedSurveyReferenceSteps(FileAsset):
     """Expand individual survey-day steps to demand groups for reference metrics."""
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
         self,
@@ -239,7 +244,7 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
     @property
     def unsupported_demand_mass(self) -> float:
         """Return the population weight in demand groups without survey support."""
-        self.get()
+        self._get()
         return float(pl.read_parquet(self.unsupported_demand_cache_path)["n_persons"][0])
 
     def create_and_get_asset(self) -> pl.LazyFrame:
@@ -249,7 +254,7 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         # Normalize each source survey independently, matching its p_plan values.
         observations = pl.concat(
             [
-                item["plan_steps"].get()
+                item["plan_steps"]._get()
                 .filter(pl.col("is_weekday") == self.is_weekday)
                 .with_columns(
                     country=pl.lit(item["survey"].inputs["parameters"].country),

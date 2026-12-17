@@ -90,9 +90,9 @@ class SimpleCarpoolTravelCosts(Asset):
             pd.DataFrame: A DataFrame containing calculated travel costs.
         """
         
-        costs = self.inputs["car_travel_costs"].get()
+        costs = self.inputs["car_travel_costs"]._get()
         params = self.inputs["parameters"]
-        transport_zones = self.inputs["car_travel_costs"].inputs["transport_zones"].get()
+        transport_zones = self.inputs["car_travel_costs"].inputs["transport_zones"]._get()
         
         logging.info("Computing carpool travel costs for " + str(params.number_persons) + " occupants...")
         

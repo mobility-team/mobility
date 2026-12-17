@@ -42,7 +42,7 @@ def read_selected_admin_units(admin_units_asset: FileAsset, admin_ids: list[str]
         return gpd.GeoDataFrame(columns=columns, geometry="geometry", crs=3035)
 
     if admin_units_asset.is_update_needed():
-        admin_units = admin_units_asset.get()
+        admin_units = admin_units_asset._get()
     else:
         try:
             admin_units = gpd.read_parquet(
@@ -61,7 +61,7 @@ def read_admin_units_within_bounds(admin_units_asset: FileAsset, bounds: tuple[f
 
     # If the prepared file does not exist yet, build it once then filter it.
     if admin_units_asset.is_update_needed():
-        admin_units = admin_units_asset.get()
+        admin_units = admin_units_asset._get()
     else:
         try:
             admin_units = gpd.read_parquet(
@@ -157,7 +157,7 @@ class FrenchAdminUnits(FileAsset):
         return admin_units
 
     def prepare_layer(self, level: str) -> gpd.GeoDataFrame:
-        source_path = self.inputs["admin_express"].get()
+        source_path = self.inputs["admin_express"]._get()
         layer_name = self.level_to_layer[level]
         layer = gpd.read_file(source_path / layer_name)
 
@@ -188,7 +188,7 @@ class FrenchAdminUnits(FileAsset):
         )
 
     def prepare_communes(self) -> gpd.GeoDataFrame:
-        source_path = self.inputs["admin_express"].get()
+        source_path = self.inputs["admin_express"]._get()
         arrond = gpd.read_file(source_path / "ARRONDISSEMENT_MUNICIPAL.shp")
         communes = gpd.read_file(source_path / "COMMUNE.shp")
 
@@ -294,7 +294,7 @@ class FrenchAdminUnits(FileAsset):
     @classmethod
     def get_population_commune_boundaries(cls):
         """Return commune boundaries with columns used by French population data."""
-        cities = cls(level="commune").get()
+        cities = cls(level="commune")._get()
         cities = cities[
             ["admin_id", "canton_id", "epci_id", "admin_name", "geometry"]
         ].copy()
@@ -305,7 +305,7 @@ class FrenchAdminUnits(FileAsset):
     @classmethod
     def get_population_region_boundaries(cls):
         """Return region boundaries with columns used by French population data."""
-        regions = cls(level="region").get()
+        regions = cls(level="region")._get()
         regions = regions[["admin_id", "admin_name", "geometry"]].copy()
         regions.columns = ["INSEE_REG", "NOM", "geometry"]
         regions["INSEE_REG"] = regions["INSEE_REG"].str.removeprefix("fr-")
@@ -357,7 +357,7 @@ class SwissAdminUnits(FileAsset):
         return admin_units
 
     def prepare_municipalities(self) -> gpd.GeoDataFrame:
-        gpkg_path = self.inputs["swiss_topo_boundaries"].get()
+        gpkg_path = self.inputs["swiss_topo_boundaries"]._get()
         municipalities = gpd.read_file(gpkg_path, layer="tlm_hoheitsgebiet")
         municipalities = municipalities[["bfs_nummer", "name", "geometry"]].copy()
         municipalities.columns = ["admin_id", "admin_name", "geometry"]

@@ -692,6 +692,7 @@ class _StubPlanAsset:
 
     def get(self):
         return self.frame
+    _get = get
 
 
 def _candidate_memory_inputs(arrival_time=18.6):

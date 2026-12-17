@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,8 +21,8 @@ def test_path_cost_handoff_uses_owned_files(tmp_path, monkeypatch, existing_cach
     asset = object.__new__(PathTravelCostsTable)
     FileAsset.__init__(asset, {"name": "path-cost-test"}, tmp_path / "costs.parquet")
     asset.mode_name = "car"
-    asset.transport_zones = SimpleNamespace(cache_path=tmp_path / "zones", get=lambda: None)
-    asset.routing_graph = SimpleNamespace(get=lambda: tmp_path / "graph")
+    asset.transport_zones = SimpleNamespace(cache_path=tmp_path / "zones", _get=lambda: None)
+    asset.routing_graph = SimpleNamespace(_get=lambda: tmp_path / "graph")
     asset.routing_parameters = SimpleNamespace(max_beeline_distance=100)
     asset.backend = "ch"
     asset.cch_graph = None
@@ -38,11 +39,11 @@ def test_path_cost_handoff_uses_owned_files(tmp_path, monkeypatch, existing_cach
 
     monkeypatch.setattr(path_travel_costs_module, "RScriptRunner", FakeR)
     with asset_resolution_context() as resolver:
-        assert asset.get()["time"].to_list() == [2.0]
+        assert resolve_for_test(asset)["time"].to_list() == [2.0]
         output = resolver.execution_cost_output_paths[asset_graph_key(asset)]
         assert output.exists() and output.parent.parent == tmp_path / "temporary"
         resolver.release_in_memory_asset(asset)
-        assert asset.get()["time"].to_list() == [2.0]
+        assert resolve_for_test(asset)["time"].to_list() == [2.0]
         assert output.exists()
     assert not output.exists()
     if existing_cache:
@@ -59,8 +60,8 @@ def test_path_cost_handoff_cleans_up_when_limit_is_exceeded(tmp_path, monkeypatc
     asset = object.__new__(PathTravelCostsTable)
     FileAsset.__init__(asset, {"name": "path-cost-limit"}, tmp_path / "costs.parquet")
     asset.mode_name = "car"
-    asset.transport_zones = SimpleNamespace(cache_path=tmp_path / "zones", get=lambda: None)
-    asset.routing_graph = SimpleNamespace(get=lambda: tmp_path / "graph")
+    asset.transport_zones = SimpleNamespace(cache_path=tmp_path / "zones", _get=lambda: None)
+    asset.routing_graph = SimpleNamespace(_get=lambda: tmp_path / "graph")
     asset.routing_parameters = SimpleNamespace(max_beeline_distance=100)
     asset.backend = "ch"
     asset.cch_graph = None
@@ -75,7 +76,7 @@ def test_path_cost_handoff_cleans_up_when_limit_is_exceeded(tmp_path, monkeypatc
     monkeypatch.setattr(path_travel_costs_module, "RScriptRunner", FakeR)
     with pytest.raises(TemporaryDiskLimitExceeded):
         with asset_resolution_context():
-            asset.get()
+            resolve_for_test(asset)
     assert not list((tmp_path / "temporary").glob("mobility-run-assets-*"))
     assert not asset.cache_path.exists()
 
@@ -87,8 +88,8 @@ def test_shared_path_cost_lives_until_last_consumer_or_failure(tmp_path, monkeyp
     asset = object.__new__(PathTravelCostsTable)
     FileAsset.__init__(asset, {"name": "shared-cost"}, tmp_path / "costs.parquet")
     asset.mode_name = "car"
-    asset.transport_zones = SimpleNamespace(cache_path=tmp_path / "zones", get=lambda: None)
-    asset.routing_graph = SimpleNamespace(get=lambda: tmp_path / "graph")
+    asset.transport_zones = SimpleNamespace(cache_path=tmp_path / "zones", _get=lambda: None)
+    asset.routing_graph = SimpleNamespace(_get=lambda: tmp_path / "graph")
     asset.routing_parameters = SimpleNamespace(max_beeline_distance=100)
     asset.backend = "ch"
     asset.cch_graph = None
@@ -107,16 +108,16 @@ def test_shared_path_cost_lives_until_last_consumer_or_failure(tmp_path, monkeyp
         first, second = ("state", "first"), ("state", "second")
         resolver._register_execution_cost_use(asset, first)
         resolver._register_execution_cost_use(asset, second)
-        assert asset.get()["time"].to_list() == [2.0]
+        assert resolve_for_test(asset)["time"].to_list() == [2.0]
         output = resolver.execution_cost_output_paths[asset_graph_key(asset)]
         resolver._consume_execution_cost_use(first)
         assert output.exists()
         if fail_second:
             with pytest.raises(RuntimeError, match="consumer failed"):
-                assert asset.get()["time"].to_list() == [2.0]
+                assert resolve_for_test(asset)["time"].to_list() == [2.0]
                 raise RuntimeError("consumer failed")
         else:
-            assert asset.get()["time"].to_list() == [2.0]
+            assert resolve_for_test(asset)["time"].to_list() == [2.0]
             resolver._consume_execution_cost_use(second)
             assert not output.exists()
     assert not output.exists()

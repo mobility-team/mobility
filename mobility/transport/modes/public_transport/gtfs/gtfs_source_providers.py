@@ -93,7 +93,7 @@ class GTFSDataSource:
             gtfs_file_date=gtfs_file_date,
             source_status=status,
             sources_created_at_utc=self.sources_created_at_utc,
-        ).get()["zip"]
+        )._get()["zip"]
         try:
             with zipfile.ZipFile(gtfs_path, "r") as gtfs_zip:
                 with gtfs_zip.open(GTFSFeed.table_paths(gtfs_zip)["stops.txt"]) as stops_file:

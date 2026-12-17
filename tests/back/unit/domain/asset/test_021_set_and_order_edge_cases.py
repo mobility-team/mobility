@@ -2,7 +2,7 @@ from mobility.runtime.assets.asset import Asset
 
 def test_set_serialization_is_consistent_for_same_content():
     class DummyAsset(Asset):
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
     # Note: the current implementation converts sets to list without sorting.

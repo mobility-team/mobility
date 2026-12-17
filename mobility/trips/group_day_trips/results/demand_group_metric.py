@@ -42,8 +42,8 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
         dependencies.append(model.transport_zones)
 
         def calculate_source():
-            demand = groups.get()
-            plan_steps = add_demand_group_columns(plans.get(), demand, _GROUPS)
+            demand = groups._get()
+            plan_steps = add_demand_group_columns(plans._get(), demand, _GROUPS)
             for column in _GROUPS:
                 demand = demand.with_columns(pl.col(column).cast(pl.String))
                 plan_steps = plan_steps.with_columns(pl.col(column).cast(pl.String))
@@ -54,7 +54,7 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
             if quantity is not None:
                 join_keys = SCOPE_COLUMNS + ["from", "to", "mode"]
                 columns = join_keys + ([quantity] if quantity not in plan_steps.collect_schema().names() else [])
-                plan_steps = plan_steps.join(costs.get().select(columns), on=join_keys, how="inner")
+                plan_steps = plan_steps.join(costs._get().select(columns), on=join_keys, how="inner")
             weighted = pl.col("n_persons").cast(pl.Float64)
             if quantity is not None:
                 weighted = weighted * pl.col(quantity).cast(pl.Float64)
@@ -132,7 +132,7 @@ def demand_group_metric(results, *, metric="travel_distance", steps="last", refe
                     )
                     rows.append(joined)
             paired = pl.concat(rows, how="diagonal_relaxed")
-        zones = results.transport_zones.get().drop(columns="geometry", errors="ignore")
+        zones = results.transport_zones._get().drop(columns="geometry", errors="ignore")
         zone_lookup = pl.from_pandas(zones).select(
             pl.col("transport_zone_id").cast(pl.String).alias("home_zone_id"),
             pl.col("local_admin_unit_id").cast(pl.String),

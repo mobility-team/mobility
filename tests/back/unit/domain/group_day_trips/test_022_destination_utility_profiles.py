@@ -23,7 +23,7 @@ def test_profile_sampling_does_not_build_unused_aggregate_costs(sampling_method)
         is_weekday=True, iteration=1,
         parameters=GroupDayTripsParameters(destination_sequences={"sampling_method": sampling_method}),
     )
-    sampler.previous_state = SimpleNamespace(get=lambda: state)
+    sampler.previous_state = SimpleNamespace(get=lambda: state, _get=lambda: state)
     sampler.transport_costs = SimpleNamespace(get_costs_by_od=lambda *_: pytest.fail("aggregate costs are unused"))
     sampler._load_missing_runtime_inputs_from_previous_state()
     assert sampler.demand_groups is demand

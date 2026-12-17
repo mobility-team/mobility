@@ -4,13 +4,13 @@ def test_list_of_assets_in_inputs_uses_each_child_input_hash():
     class ChildAsset(Asset):
         def __init__(self, child_hash_value: str):
             super().__init__({"child_value": child_hash_value})
-        def get(self):
+        def _resolve(self, resolver):
             return None
         def get_cached_hash(self):
             raise AssertionError("Hashing inputs must not read the disk cache")
 
     class ParentAsset(Asset):
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
     c1 = ChildAsset("11111111111111111111111111111111")

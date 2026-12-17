@@ -35,7 +35,7 @@ class CCHPathGraph(FileAsset):
     def create_and_get_asset(self) -> pathlib.Path:
         logging.info("Preparing CCH graph...")
         self.prepare_cch_graph(
-            self.inputs["modified_graph"].get(),
+            self.inputs["modified_graph"]._get(),
             self.cache_path,
         )
         return self.cache_path

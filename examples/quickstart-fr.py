@@ -1,6 +1,5 @@
 import dotenv
 import mobility
-from mobility.group_day_trips import outputs
 
 dotenv.load_dotenv()
 
@@ -29,13 +28,6 @@ population_trips = mobility.PopulationGroupDayTrips(
         mobility.OtherActivity(population=population),
     ],
     surveys=[survey],
-    outputs={
-        "trip_count_by_mode": outputs.trip_count(by_variable="mode"),
-        "plan_steps": outputs.plan_steps(),
-        "od_flow_plot": outputs.trip_count(
-            by_zone=["origin_zone", "destination_zone"], output="plot",
-        ),
-    },
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(n_steps=1),
         mode_sequences=mobility.GroupDayTripsModeSequenceParameters(
@@ -45,7 +37,13 @@ population_trips = mobility.PopulationGroupDayTrips(
 )
 
 # Calculate all requested outputs together.
-results = population_trips.get()
+results = mobility.batch(
+    trip_count_by_mode=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+    plan_steps=mobility.outputs.plan_steps(population_trips),
+    od_flow_plot=mobility.outputs.trip_count(
+        population_trips, by_zone=["origin_zone", "destination_zone"], output="plot",
+    ),
+).compute()
 trip_count_by_mode = results["trip_count_by_mode"]
 weekday_plan_steps = results["plan_steps"]
 od_flow_plot = results["od_flow_plot"]

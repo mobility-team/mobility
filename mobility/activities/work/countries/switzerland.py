@@ -1,4 +1,4 @@
-﻿import logging
+import logging
 import os
 import pathlib
 
@@ -35,7 +35,7 @@ class SwissWorkOpportunities(FileAsset):
 
     def filter_by_local_admin_unit_id(self, local_admin_unit_ids):
         """Keep rows in the selected local admin units."""
-        jobs, active_population = self.get()
+        jobs, active_population = self._get()
         if not local_admin_unit_ids:
             return jobs, active_population
         selected_ids = jobs.index.intersection(local_admin_unit_ids)
@@ -143,7 +143,7 @@ class SwissWorkFlows(FileAsset):
 
     def filter_by_local_admin_unit_id(self, local_admin_unit_ids) -> pd.DataFrame:
         """Keep flows where origin or destination is in the selected local admin units."""
-        flows = self.get()
+        flows = self._get()
         if not local_admin_unit_ids:
             return flows
         selected_ids = set(local_admin_unit_ids)

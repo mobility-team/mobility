@@ -69,7 +69,16 @@ from mobility.transport.modes.public_transport.custom_gtfs import CustomGTFS
 from mobility.transport.graphs.modified.modifiers.speed_modifier import SpeedModifier, geometry_file_hashes
 
 
-def _timetable_file_hashes(modes, scenario, n_steps):
+def _file_fingerprint(path, fingerprints):
+    if fingerprints is None:
+        return GTFSData.file_sha256(path)
+    key = str(path)
+    if key not in fingerprints:
+        fingerprints[key] = GTFSData.file_sha256(path)
+    return fingerprints[key]
+
+
+def _timetable_file_hashes(modes, scenario, n_steps, fingerprints=None):
     """Identify external timetables used by this run, including final costs."""
     hashes = {}
     for mode in modes:
@@ -85,8 +94,37 @@ def _timetable_file_hashes(modes, scenario, n_steps):
                 continue
             for source in GTFSRouter.normalize_gtfs_files(selected):
                 if not isinstance(source, CustomGTFS) and source not in hashes:
-                    hashes[source] = GTFSData.file_sha256(source)
+                    hashes[source] = _file_fingerprint(source, fingerprints)
     return hashes
+
+
+def _frozen_gtfs_inputs_changed(modes, fingerprints=None):
+    """Check pinned source snapshots and locally available archives before reuse."""
+    seen = set()
+    for mode in modes:
+        if not isinstance(mode, Asset):
+            continue
+        for item in build_asset_graph(mode, include_node_data=False):
+            if not isinstance(item, GTFSRouter):
+                continue
+            source = item.inputs.get("gtfs_sources")
+            expected = item.inputs.get("gtfs_sources_sha256")
+            if source is not None and expected is not None:
+                path = source.cache_path
+                key = (str(path), expected)
+                if key not in seen:
+                    seen.add(key)
+                    if not path.is_file() or _file_fingerprint(path, fingerprints) != expected:
+                        return True
+            for feed in item.inputs.get("gtfs_data", []):
+                expected = feed.inputs.get("sha256")
+                path = feed.cache_path["zip"]
+                key = (str(path), expected)
+                if expected is not None and key not in seen and path.is_file():
+                    seen.add(key)
+                    if _file_fingerprint(path, fingerprints) != expected:
+                        return True
+    return False
 
 
 def _road_geometry_hashes(modes, scenario, n_steps):
@@ -271,16 +309,17 @@ class Run:
             "final_iteration_state": self.final_iteration_state,
         })
 
-    def _validate_external_inputs(self) -> None:
+    def _validate_external_inputs(self, *, fingerprints=None) -> None:
         """Reject a run whose declared external files have changed in place."""
         if (
-            _timetable_file_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
+            _timetable_file_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps, fingerprints)
             != self._timetable_hashes
             or _road_geometry_hashes(self.modes, self.scenario_context, self.parameters.run.n_steps)
             != self._geometry_hashes
+            or _frozen_gtfs_inputs_changed(self.modes, fingerprints)
         ):
             raise RuntimeError(
-                "A timetable or road geometry file changed after this model was created. "
+                "A timetable, GTFS source, or road geometry file changed after this model was created. "
                 "Create a new PopulationGroupDayTrips to use the changed input."
             )
 
@@ -325,13 +364,6 @@ class Run:
     @property
     def pooled_run_key(self) -> int:
         return self.scenario_context.scenario_id
-
-    def get(self):
-        """Explain how to migrate from the former asset interface."""
-        raise RuntimeError(
-            "Run.get() is no longer available. Declare outputs on "
-            "PopulationGroupDayTrips and call its get() method."
-        )
 
     def parameters_dataframe(self, recursive: bool = True):
         """Describe the parameters used to build this run's final state."""
@@ -489,7 +521,7 @@ class Run:
         return IterationMetricsBuilder(
             model_loss=ModelLoss(expected_plan_steps=expected_inputs.calibration_plan_steps),
             model_trip_count_loss=ModelTripCountLoss(
-                expected_plan_steps=expected_inputs.population_weighted_plan_steps.get(),
+                expected_plan_steps=expected_inputs.population_weighted_plan_steps._get(),
                 surveys=self.surveys,
                 is_weekday=self.is_weekday,
             ),
@@ -602,7 +634,7 @@ class Run:
             and (iteration is None or table_name in {"plans", "plan_steps", "costs", "iteration_metrics"})
         ):
             return self._resolve_run_tables({table_name: iteration})[table_name]
-        return self._table_asset(table_name, iteration=iteration).get()
+        return self._table_asset(table_name, iteration=iteration)._get()
 
     def _result_context(self) -> ResultRun:
         """Describe this run for a table request."""
@@ -890,7 +922,7 @@ class RunTableAsset(InMemoryAsset):
         if self.table_name in {"opportunities", "demand_groups"}:
             initial_asset = self.run.initial_iteration_state
             try:
-                initial_state = initial_asset.get()
+                initial_state = initial_asset._get()
                 if self.table_name == "opportunities":
                     return initial_state.opportunities
                 return initial_state.demand_groups

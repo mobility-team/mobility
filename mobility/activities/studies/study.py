@@ -74,13 +74,13 @@ class StudyActivity(Activity):
         else:
 
             transport_zones_asset = transport_zones
-            transport_zones = transport_zones.get()
+            transport_zones = transport_zones._get()
             
             tz_lau_ids = transport_zones["local_admin_unit_id"].unique().tolist()
             opportunities = StudyOpportunities(
                 countries=transport_zones_asset.countries,
                 local_admin_unit_ids=tz_lau_ids,
-            ).get()
+            )._get()
             
             opportunities.drop(columns="local_admin_unit_id", inplace= True)
 

@@ -75,11 +75,11 @@ class LeisureActivity(Activity):
         else:
 
             transport_zones_asset = transport_zones
-            transport_zones = transport_zones.get()
+            transport_zones = transport_zones._get()
             
             opportunities = LeisureFacilitiesDistribution(
                 study_area=transport_zones_asset.study_area,
-            ).get()
+            )._get()
             
             opportunities = gpd.sjoin(
                 opportunities,

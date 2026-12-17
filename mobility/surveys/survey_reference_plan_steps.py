@@ -5,6 +5,7 @@ import pathlib
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from .survey_plan_steps import MobilitySurveyPlanSteps
 
 
@@ -19,6 +20,8 @@ class MobilitySurveyReferencePlanSteps(FileAsset):
     eligible day's original mode, distance, and survey weight for reference
     metrics, even when another day has the same activities and timings.
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(self, *, plan_steps: MobilitySurveyPlanSteps) -> None:
         self.plan_steps = plan_steps

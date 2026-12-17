@@ -112,17 +112,14 @@ class ModeSequences(InMemoryAsset):
 
     def get_index(self) -> pl.DataFrame:
         """Return the mode-sequence index built with this iteration."""
-        self.get()
+        self._get()
         if self.sequence_index is None:
             raise RuntimeError("Mode sequences have no sequence index.")
         return self.sequence_index
 
-    def get(self, *args, **kwargs) -> pl.DataFrame:
-        """Return mode sequences and spill their stable index together."""
-        resolver = get_current_asset_resolver()
-        if resolver is None:
-            with asset_resolution_context() as resolver:
-                return self._get_with_resolver(resolver, *args, **kwargs)
+
+    def _resolve(self, resolver, *args, **kwargs) -> pl.DataFrame:
+        """Resolve the rows and their stable index in the active execution."""
         return self._get_with_resolver(resolver, *args, **kwargs)
 
     def _get_with_resolver(self, resolver, *args, **kwargs) -> pl.DataFrame:
@@ -173,15 +170,15 @@ class ModeSequences(InMemoryAsset):
     def create_and_get_asset(self) -> pl.DataFrame:
         """Compute mode sequences for one iteration."""
         get_group_day_trips_progress().iteration_step(self.iteration, "mode sequences")
-        destination_steps = self.destination_sequences.get()
+        destination_steps = self.destination_sequences._get()
         self.previous_sequence_index = (
-            self.previous_state.get().mode_sequence_index
+            self.previous_state._get().mode_sequence_index
             if self.previous_state is not None
             else None
         )
         demand_groups = getattr(self.destination_sequences, "demand_groups", None)
         if demand_groups is None and self.destination_sequences.previous_state is not None:
-            demand_groups = self.destination_sequences.previous_state.get().demand_groups
+            demand_groups = self.destination_sequences.previous_state._get().demand_groups
 
         log_memory_checkpoint(
             f"mode_sequences:iteration:{self.iteration}:destination_chains",

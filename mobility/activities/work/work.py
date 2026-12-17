@@ -75,14 +75,14 @@ class WorkActivity(Activity):
         else:
 
             transport_zones_asset = transport_zones
-            transport_zones = transport_zones.get().drop("geometry", axis=1)
+            transport_zones = transport_zones._get().drop("geometry", axis=1)
             
             tz_lau_ids = transport_zones["local_admin_unit_id"].unique().tolist()
 
             opportunities = WorkOpportunities(
                 countries=transport_zones_asset.countries,
                 local_admin_unit_ids=tz_lau_ids,
-            ).get()[0]
+            )._get()[0]
             opportunities = opportunities.loc[tz_lau_ids, "n_jobs_total"].reset_index()
 
             opportunities = pd.merge(

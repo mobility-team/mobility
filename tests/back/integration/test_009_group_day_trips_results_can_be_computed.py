@@ -1,5 +1,6 @@
+from batch_test_support import batch_for_model
 
-from mobility.group_day_trips import outputs
+from batch_test_support import output_templates as outputs
 import pytest
 
 import mobility
@@ -34,23 +35,7 @@ def test_009_group_day_trips_results_can_be_computed(test_data):
     )
 
     pop_trips = PopulationGroupDayTrips(
-        outputs={
-            "trips": outputs.trip_count(by_variable="mode"),
-            "trips_by_activity": outputs.trip_count(by_variable="activity"),
-            "trips_by_time": outputs.trip_count(by_variable="time_bin"),
-            "trips_by_distance": outputs.trip_count(by_variable="distance_bin"),
-            "distance": outputs.travel_distance(by_variable="mode"),
-            "distance_per_person": outputs.travel_distance(normalize_by="person_count", normalize_scope="study_area"),
-            "time_per_person": outputs.travel_time(normalize_by="person_count", normalize_scope="study_area"),
-            "cost_per_person": outputs.cost(normalize_by="person_count", normalize_scope="study_area"),
-            "ghg_per_person": outputs.ghg_emissions(normalize_by="person_count", normalize_scope="study_area"),
-            "immobility": outputs.immobility(),
-            "occupation": outputs.opportunity_occupation(),
-            "trips_by_group": outputs.trip_count_by_demand_group(),
-            "trips_plot": outputs.trip_count(by_variable="mode", output="plot"),
-            "step_metrics": outputs.step_metrics(),
-            "transitions": outputs.transitions(),
-        },
+
         population=pop,
         modes=[mobility.CarMode(transport_zones)],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -74,8 +59,25 @@ def test_009_group_day_trips_results_can_be_computed(test_data):
             ),
         ),
     )
+    pop_trips_batch = batch_for_model(pop_trips, {
+            "trips": outputs.trip_count(by_variable="mode"),
+            "trips_by_activity": outputs.trip_count(by_variable="activity"),
+            "trips_by_time": outputs.trip_count(by_variable="time_bin"),
+            "trips_by_distance": outputs.trip_count(by_variable="distance_bin"),
+            "distance": outputs.travel_distance(by_variable="mode"),
+            "distance_per_person": outputs.travel_distance(normalize_by="person_count", normalize_scope="study_area"),
+            "time_per_person": outputs.travel_time(normalize_by="person_count", normalize_scope="study_area"),
+            "cost_per_person": outputs.cost(normalize_by="person_count", normalize_scope="study_area"),
+            "ghg_per_person": outputs.ghg_emissions(normalize_by="person_count", normalize_scope="study_area"),
+            "immobility": outputs.immobility(),
+            "occupation": outputs.opportunity_occupation(),
+            "trips_by_group": outputs.trip_count_by_demand_group(),
+            "trips_plot": outputs.trip_count(by_variable="mode", output="plot"),
+            "step_metrics": outputs.step_metrics(),
+            "transitions": outputs.transitions(),
+        })
 
-    results = pop_trips.get()
+    results = pop_trips_batch.compute()
     try:
         for name in (
             "trips", "trips_by_activity", "trips_by_time", "trips_by_distance",

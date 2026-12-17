@@ -117,18 +117,18 @@ class Iteration:
             )
 
         return IterationState(
-            current_plans=checkpoint_assets["current_plans"].get(),
-            current_plan_steps=checkpoint_assets["current_plan_steps"].get(),
-            candidate_plan_steps=checkpoint_assets["candidate_plan_steps"].get(),
-            plan_id_index=checkpoint_assets["plan_id_index"].get(),
-            destination_saturation=checkpoint_assets["destination_saturation"].get(),
-            rng_state=checkpoint_assets["rng_state"].get(),
+            current_plans=checkpoint_assets["current_plans"]._get(),
+            current_plan_steps=checkpoint_assets["current_plan_steps"]._get(),
+            candidate_plan_steps=checkpoint_assets["candidate_plan_steps"]._get(),
+            plan_id_index=checkpoint_assets["plan_id_index"]._get(),
+            destination_saturation=checkpoint_assets["destination_saturation"]._get(),
+            rng_state=checkpoint_assets["rng_state"]._get(),
             destination_sequence_index=checkpoint_assets[
                 "destination_sequence_index"
-            ].get(),
-            mode_sequence_index=checkpoint_assets["mode_sequence_index"].get(),
-            time_sequence_steps=checkpoint_assets["time_sequence_steps"].get(),
-            costs=checkpoint_assets["costs"].get(),
+            ]._get(),
+            mode_sequence_index=checkpoint_assets["mode_sequence_index"]._get(),
+            time_sequence_steps=checkpoint_assets["time_sequence_steps"]._get(),
+            costs=checkpoint_assets["costs"]._get(),
         )
 
     def checkpoint_assets(self) -> dict[str, Any]:
@@ -219,35 +219,35 @@ class Iteration:
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 current_plans=state.current_plans,
-            ).get()
+            )._get()
             CurrentPlanStepsAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 current_plan_steps=state.current_plan_steps,
-            ).get()
+            )._get()
             CandidateCheckpointAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 candidate_plan_steps=state.candidate_plan_steps,
-            ).get()
+            )._get()
             PlanIdIndexAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 plan_id_index=state.plan_id_index,
-            ).get()
+            )._get()
             RemainingOpportunitiesAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 destination_saturation=state.destination_saturation,
-            ).get()
+            )._get()
             SequenceIndexAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
@@ -255,7 +255,7 @@ class Iteration:
                 sequence_name="destination_sequence_index",
                 base_folder=iteration_state_folder,
                 sequence_index=state.destination_sequence_index,
-            ).get()
+            )._get()
             SequenceIndexAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
@@ -263,14 +263,14 @@ class Iteration:
                 sequence_name="mode_sequence_index",
                 base_folder=iteration_state_folder,
                 sequence_index=state.mode_sequence_index,
-            ).get()
+            )._get()
             RngStateAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
                 iteration=self.iteration,
                 base_folder=iteration_state_folder,
                 rng_state=rng_state,
-            ).get()
+            )._get()
             SequenceIndexAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
@@ -278,7 +278,7 @@ class Iteration:
                 sequence_name="time_sequence_steps",
                 base_folder=iteration_state_folder,
                 sequence_index=state.schedule_steps,
-            ).get()
+            )._get()
             SequenceIndexAsset(
                 run_key=self.iterations.run_inputs_hash,
                 is_weekday=self.iterations.is_weekday,
@@ -286,7 +286,7 @@ class Iteration:
                 sequence_name="checkpoint_costs",
                 base_folder=iteration_state_folder,
                 sequence_index=state.costs,
-            ).get()
+            )._get()
         except Exception as exc:
             raise RuntimeError(
                 "Failed to save PopulationGroupDayTrips iteration state for "
@@ -304,7 +304,7 @@ class Iteration:
             iteration=self.iteration,
             base_folder=self.iterations.folder_paths["transitions"],
             transition_events=transition_events,
-        ).get()
+        )._get()
 
 
 class Iterations:

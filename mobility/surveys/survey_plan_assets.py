@@ -88,7 +88,7 @@ class SurveyPlanAssets(InMemoryAsset):
         """Load and cache the per-survey summary mappings once."""
         if self._summary_tables is None:
             self._summary_tables = [
-                assets["summaries"].get()
+                assets["summaries"]._get()
                 for assets in self._get_per_survey_assets()
             ]
         return self._summary_tables
@@ -97,7 +97,7 @@ class SurveyPlanAssets(InMemoryAsset):
         """Merge and cache one table loaded directly from a per-survey asset."""
         return self._get_cached_merged_table(
             name,
-            [assets[name].get() for assets in self._get_per_survey_assets()],
+            [assets[name]._get() for assets in self._get_per_survey_assets()],
         )
 
     def _get_merged_summary_table(self, name: str) -> pl.DataFrame:
@@ -141,7 +141,7 @@ class SurveyPlanAssets(InMemoryAsset):
         """Return merged per-person activity-demand summaries."""
         return self._get_merged_summary_table("activity_demand_per_pers")
 
-    def get(self) -> dict[str, pl.DataFrame]:
+    def _resolve(self, resolver) -> dict[str, pl.DataFrame]:
         """SurveyPlanAssets has no single canonical value.
 
         Callers should request the specific merged table they need through the

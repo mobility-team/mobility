@@ -55,13 +55,13 @@ def travel_cost_comparison(
         raise ValueError("Export destination templates must distinguish scenarios, replications and steps.")
 
     def calculate():
-        cost_rows = costs.get().collect(engine="streaming")
+        cost_rows = costs._get().collect(engine="streaming")
         frames = []
         aligned_reference = {}
         for context in contexts:
             zones = context.run.population.transport_zones
             if zones.inputs_hash not in aligned_reference:
-                aligned_reference[zones.inputs_hash] = evaluator.join_transport_zone_ids(normalized, zones.get())
+                aligned_reference[zones.inputs_hash] = evaluator.join_transport_zone_ids(normalized, zones._get())
             for step in selected_steps:
                 scope = {"scenario": context.scenario, "sensitivity_case": context.sensitivity_case_id,
                          "day_type": context.day_type, "replication": context.replication, "step": step}

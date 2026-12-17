@@ -84,7 +84,7 @@ def with_analysis_dimensions(plan_steps: pl.LazyFrame, group_columns: list[str])
 def inner_zone_ids(transport_zones) -> pl.DataFrame:
     """Return transport-zone ids marked as inner zones."""
     return (
-        pl.DataFrame(transport_zones.get().drop("geometry", axis=1, errors="ignore"))
+        pl.DataFrame(transport_zones._get().drop("geometry", axis=1, errors="ignore"))
         .filter(pl.col("is_inner_zone"))
         .select(pl.col("transport_zone_id").cast(pl.String))
         .unique()

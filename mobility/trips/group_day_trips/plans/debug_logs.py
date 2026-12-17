@@ -375,4 +375,4 @@ def _transport_zone_lookup(transport_zones: Any | None):
     """Build a simple lookup table for beeline checks when available."""
     if transport_zones is None:
         return None
-    return transport_zones.get().drop(columns="geometry").set_index("transport_zone_id")
+    return transport_zones._get().drop(columns="geometry").set_index("transport_zone_id")

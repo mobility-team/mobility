@@ -1,4 +1,5 @@
-﻿from unittest.mock import MagicMock
+﻿from batch_test_support import resolve_for_test
+from unittest.mock import MagicMock
 
 from mobility.spatial.osm.geofabrik_regions import GeofabrikRegions
 
@@ -12,7 +13,7 @@ def test_geofabrik_boundaries_use_current_paths_and_shared_http_settings(tmp_pat
     request = MagicMock(return_value=response)
     monkeypatch.setattr("mobility.spatial.osm.geofabrik_regions.request_url", request)
 
-    regions = GeofabrikRegions("260101").get()
+    regions = resolve_for_test(GeofabrikRegions("260101"))
 
     assert len(regions) == 23
     assert regions.geometry.iloc[0].area == 0.5

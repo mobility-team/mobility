@@ -3,7 +3,7 @@ from mobility.runtime.assets.asset import Asset
 
 def test_dataclass_and_nested_structures_serialization():
     class DummyAsset(Asset):
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
     @dataclass

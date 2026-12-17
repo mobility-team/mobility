@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import logging
 import sqlite3
 import sys
@@ -38,7 +39,7 @@ class _ParentWritingChildAsset(FileAsset):
         return self.cache_path.read_text(encoding="utf-8")
 
     def create_and_get_asset(self):
-        self.child.get()
+        resolve_for_test(self.child)
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         self.cache_path.write_text("parent", encoding="utf-8")
         return "parent"
@@ -62,7 +63,7 @@ def test_register_cache_source_links_file_asset_to_current_source(
     assert cache.register_cache_source("baseline notebook") is None
     asset = _TextFileAsset(name="kept", cache_folder=tmp_path / "cache")
 
-    asset.get()
+    resolve_for_test(asset)
 
     assert str(asset.cache_path.resolve()) in _asset_paths(tmp_path)
     report = cache.unused_files_preview()
@@ -79,12 +80,12 @@ def test_old_script_version_assets_become_deletable(tmp_path, monkeypatch):
     script.write_text("version = 1\n", encoding="utf-8")
     cache._register_cache_source(str(script), ref_type="script")
     old_asset = _TextFileAsset(name="old", cache_folder=tmp_path / "cache")
-    old_asset.get()
+    resolve_for_test(old_asset)
 
     script.write_text("version = 2\n", encoding="utf-8")
     cache._register_cache_source(str(script), ref_type="script")
     new_asset = _TextFileAsset(name="new", cache_folder=tmp_path / "cache")
-    new_asset.get()
+    resolve_for_test(new_asset)
 
     report = cache.unused_files_preview()
 
@@ -100,7 +101,7 @@ def test_modified_script_blocks_real_cleanup(tmp_path, monkeypatch):
     script = tmp_path / "run_scenarios.py"
     script.write_text("version = 1\n", encoding="utf-8")
     cache._register_cache_source(str(script), ref_type="script")
-    _TextFileAsset(name="kept", cache_folder=tmp_path / "cache").get()
+    resolve_for_test(_TextFileAsset(name="kept", cache_folder=tmp_path / "cache"))
 
     script.write_text("version = 2\n", encoding="utf-8")
 
@@ -121,7 +122,7 @@ def test_modified_script_still_allows_untracked_cleanup(
     script.write_text("version = 1\n", encoding="utf-8")
     cache._register_cache_source(str(script), ref_type="script")
     asset = _TextFileAsset(name="kept", cache_folder=tmp_path / "cache")
-    asset.get()
+    resolve_for_test(asset)
 
     untracked_file = tmp_path / "exports" / "old-export.txt"
     untracked_file.parent.mkdir()
@@ -149,7 +150,7 @@ def test_modified_script_registration_does_not_make_previous_assets_unused(
     script.write_text("version = 1\n", encoding="utf-8")
     cache._register_cache_source(str(script), ref_type="script")
     asset = _TextFileAsset(name="kept", cache_folder=tmp_path / "cache")
-    asset.get()
+    resolve_for_test(asset)
 
     script.write_text("version = 2\n", encoding="utf-8")
     cache._register_cache_source(str(script), ref_type="script")
@@ -170,7 +171,7 @@ def test_missing_script_blocks_real_cleanup(tmp_path, monkeypatch):
     script = tmp_path / "old_scenarios.py"
     script.write_text("version = 1\n", encoding="utf-8")
     cache._register_cache_source(str(script), ref_type="script")
-    _TextFileAsset(name="kept", cache_folder=tmp_path / "cache").get()
+    resolve_for_test(_TextFileAsset(name="kept", cache_folder=tmp_path / "cache"))
 
     script.unlink()
 
@@ -186,7 +187,7 @@ def test_archived_cache_source_stops_protecting_assets(tmp_path, monkeypatch):
     cache = ProjectCache()
     cache.register_cache_source("temporary notebook")
     asset = _TextFileAsset(name="temporary", cache_folder=tmp_path / "cache")
-    asset.get()
+    resolve_for_test(asset)
 
     cache.archive_cache_source("temporary notebook")
     report = cache.remove_unused_files()
@@ -202,7 +203,7 @@ def test_protected_project_data_is_never_deleted(tmp_path, monkeypatch):
     cache = ProjectCache()
     cache.register_cache_source("temporary notebook")
     asset = _TextFileAsset(name="temporary", cache_folder=tmp_path / "cache")
-    asset.get()
+    resolve_for_test(asset)
     cache.archive_cache_source("temporary notebook")
 
     cache.protect("cache")
@@ -302,7 +303,7 @@ def test_seen_untracked_file_becomes_tracked_cache_file(tmp_path, monkeypatch):
     assert first_report.untracked_files_count == 1
 
     cache.register_cache_source("kept notebook")
-    asset.get()
+    resolve_for_test(asset)
 
     second_report = cache.remove_untracked_files()
     assert second_report.untracked_files_count == 0
@@ -318,7 +319,7 @@ def test_child_asset_written_during_rebuild_is_registered(tmp_path, monkeypatch)
     child = _TextFileAsset(name="child", cache_folder=tmp_path / "cache")
     parent = _ParentWritingChildAsset(child=child, cache_folder=tmp_path / "cache")
 
-    parent.get()
+    resolve_for_test(parent)
 
     untracked_report = cache.untracked_files_preview()
 
@@ -334,7 +335,7 @@ def test_unused_files_preview_never_deletes_files(tmp_path, monkeypatch):
     cache = ProjectCache()
     cache.register_cache_source("temporary notebook")
     asset = _TextFileAsset(name="temporary", cache_folder=tmp_path / "cache")
-    asset.get()
+    resolve_for_test(asset)
     cache.archive_cache_source("temporary notebook")
 
     report = cache.unused_files_preview()
@@ -377,7 +378,7 @@ def test_removing_a_file_asset_forgets_its_cache_registry_entries(tmp_path, monk
     cache = ProjectCache()
     cache.register_cache_source("model script")
     asset = _TextFileAsset(name="temporary", cache_folder=tmp_path / "cache")
-    asset.get()
+    resolve_for_test(asset)
     assert str(asset.cache_path.resolve()) in _asset_paths(tmp_path)
 
     asset.remove()

@@ -73,13 +73,13 @@ class ShopActivity(Activity):
         else:
 
             transport_zones_asset = transport_zones
-            transport_zones = transport_zones.get().drop("geometry", axis=1)
+            transport_zones = transport_zones._get().drop("geometry", axis=1)
 
             tz_lau_ids = transport_zones["local_admin_unit_id"].unique().tolist()
             opportunities = ShoppingOpportunities(
                 countries=transport_zones_asset.countries,
                 local_admin_unit_ids=tz_lau_ids,
-            ).get()
+            )._get()
             opportunities = opportunities.groupby("local_admin_unit_id", as_index=False)[["turnover"]].sum()
 
             opportunities = pd.merge(

@@ -38,7 +38,7 @@ def travel_indicators(results, *, by_variable=None, normalize=True, steps="last"
     dimension = "country" if by_variable is None else by_variable
 
     def calculate():
-        values = comparison.get()
+        values = comparison._get()
         # A legacy aggregate groups by country; a grouped indicator combines
         # countries before dividing by the modeled study-area population.
         keys = SCOPE_COLUMNS + [dimension, "indicator"]
@@ -51,7 +51,7 @@ def travel_indicators(results, *, by_variable=None, normalize=True, steps="last"
         if by_variable is None:
             per_run = per_run.filter(pl.col("value").is_not_null() & pl.col("value_ref").is_not_null())
         result_keys = RESULT_COLUMNS + [dimension, "indicator"]
-        scope = groups.get().select(SCOPE_COLUMNS).unique()
+        scope = groups._get().select(SCOPE_COLUMNS).unique()
         index = per_run.select(result_keys).unique()
         per_run = scope.join(index, on=RESULT_COLUMNS, how="inner").join(
             per_run, on=SCOPE_COLUMNS + [dimension, "indicator"], how="left"
@@ -67,7 +67,7 @@ def travel_indicators(results, *, by_variable=None, normalize=True, steps="last"
         if normalize:
             zone_countries = comparison._transport_zone_countries()
             population = (
-                groups.get().rename({"home_zone_id": "transport_zone_id"})
+                groups._get().rename({"home_zone_id": "transport_zone_id"})
                 .join(zone_countries, on="transport_zone_id", how="inner")
                 .group_by(SCOPE_COLUMNS + (["country"] if by_variable is None else []))
                 .agg(pl.col("n_persons").sum().alias("_population"))

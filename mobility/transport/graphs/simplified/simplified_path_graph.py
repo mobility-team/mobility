@@ -82,7 +82,7 @@ class SimplifiedPathGraph(FileAsset):
 
         self.prepare_path_graph(
             self.inputs["transport_zones"],
-            self.inputs["osm"].get(),
+            self.inputs["osm"]._get(),
             self.inputs["mode_name"],
             self.inputs["osm_capacity_parameters"],
             self.cache_path

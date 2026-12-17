@@ -5,7 +5,7 @@ import polars as pl
 
 def graph_lines(path_graph, *, public_transport=False) -> pl.DataFrame:
     """Resolve the graph and construct two ordered points for each edge."""
-    path_graph.get()
+    path_graph._get()
     folder = path_graph.cache_path.parent
     graph_hash = path_graph.cache_path.stem.split("-")[0]
     edges = pl.read_parquet(folder / f"{graph_hash}data.parquet").with_row_index("edge_id")

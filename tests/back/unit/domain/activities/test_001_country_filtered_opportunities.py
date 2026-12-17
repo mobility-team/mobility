@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import pandas as pd
 import pytest
 import geopandas as gpd
@@ -29,6 +30,7 @@ class FakeTransportZones:
                 "geometry": [None],
             }
         )
+    _get = get
 
 
 def test_001_work_opportunities_fail_for_unsupported_country(tmp_path, monkeypatch):
@@ -65,6 +67,7 @@ def test_001_work_activity_uses_transport_zone_countries_and_admin_units(monkeyp
                 index=pd.Index(["zz-1"], name="local_admin_unit_id"),
             )
             return jobs, pd.DataFrame()
+        _get = get
 
     monkeypatch.setattr(
         "mobility.activities.work.work.WorkOpportunities",
@@ -91,6 +94,7 @@ def test_001_shopping_activity_uses_transport_zone_countries_and_admin_units(mon
                     "turnover": [2.0, 3.0],
                 }
             )
+        _get = get
 
     monkeypatch.setattr(
         "mobility.activities.shopping.shop.ShoppingOpportunities",
@@ -121,6 +125,7 @@ def test_001_study_activity_uses_transport_zone_countries_and_admin_units(monkey
                 geometry="geometry",
                 crs="EPSG:3035",
             )
+        _get = get
 
     monkeypatch.setattr(
         "mobility.activities.studies.study.StudyOpportunities",
@@ -204,6 +209,7 @@ def test_001_leisure_activity_uses_the_transport_zone_study_area(monkeypatch):
                     "geometry": [None],
                 }
             )
+        _get = get
 
     monkeypatch.setattr(
         "mobility.activities.leisure.leisure.LeisureFacilitiesDistribution",
@@ -255,7 +261,7 @@ def test_001_swiss_work_flows_keep_origin_or_destination(tmp_path, monkeypatch):
             "ref_flow_volume": [10.0, 20.0, 30.0],
         }
     )
-    monkeypatch.setattr(SwissWorkFlows, "get", lambda self: flows)
+    monkeypatch.setattr(SwissWorkFlows, "_get", lambda self: flows)
 
     selected_flows = SwissWorkFlows().filter_by_local_admin_unit_id(["ch-1"])
 
@@ -290,11 +296,11 @@ def test_001_work_flows_use_country_priority_order_for_duplicates(tmp_path, monk
         lambda: {"fr": french_data, "ch": swiss_data},
     )
 
-    flows = WorkFlows(
+    flows = resolve_for_test(WorkFlows(
         countries=["fr", "ch"],
         local_admin_unit_ids=["fr-1"],
         country_priority_order=["ch", "fr"],
-    ).get()
+    ))
 
     assert french_data.flows.selected_local_admin_unit_ids == ["fr-1"]
     assert swiss_data.flows.selected_local_admin_unit_ids == ["fr-1"]
@@ -342,11 +348,11 @@ def test_001_study_flows_use_country_priority_order_for_duplicates(tmp_path, mon
         lambda: {"fr": french_data, "ch": swiss_data},
     )
 
-    flows = StudyFlows(
+    flows = resolve_for_test(StudyFlows(
         countries=["fr", "ch"],
         local_admin_unit_ids=["fr-1"],
         country_priority_order=["ch", "fr"],
-    ).get()
+    ))
 
     assert flows.to_dict("records") == [
         {
@@ -426,10 +432,10 @@ def test_001_shopping_opportunities_create_and_get_asset_filters_invalid_rows(tm
         lambda: {"fr": french_data},
     )
 
-    shopping = ShoppingOpportunities(
+    shopping = resolve_for_test(ShoppingOpportunities(
         countries=["fr"],
         local_admin_unit_ids=["fr-1"],
-    ).get()
+    ))
 
     assert french_data.opportunities.selected_local_admin_unit_ids == ["fr-1"]
     assert shopping["local_admin_unit_id"].tolist() == ["fr-1"]

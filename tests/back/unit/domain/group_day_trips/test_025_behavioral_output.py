@@ -1,4 +1,5 @@
 """Search estimates must never replace the actual behavioral allocation."""
+from batch_test_support import resolve_for_test
 
 from types import SimpleNamespace
 from contextlib import contextmanager, nullcontext
@@ -68,7 +69,7 @@ def test_previous_state_lifetime_accounts_for_consumed_precomputed_evaluation(mo
         consume_execution_cost_state=lambda current: None,
     )
     monkeypatch.setattr(iteration_assets_module, "get_current_asset_resolver", lambda: resolver)
-    asset.get()
+    resolve_for_test(asset)
     assert cleared == [True]
     assert (asset.previous_state in released) is (not coordinated)
 
@@ -93,7 +94,7 @@ def test_restored_cached_state_does_not_rewrite_checkpoint(monkeypatch):
         get_in_memory_asset=lambda *args, **kwargs: SimpleNamespace(rng_state=(1, 2, 3)),
         release_in_memory_asset=lambda value: None, consume_execution_cost_state=lambda value: None)
     monkeypatch.setattr(iteration_assets_module, "get_current_asset_resolver", lambda: resolver)
-    asset.get()
+    resolve_for_test(asset)
     assert writes == []
     assert asset._checkpoint_saved
 
@@ -137,7 +138,7 @@ def test_direct_run_get_requests_only_the_final_state(monkeypatch):
             self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
                                               outputs=SimpleNamespace(checkpoint_each_step=False))
 
-        def get(self, *, step_consumer=None, requirements=None):
+        def _resolve(self, resolver, *, step_consumer=None, requirements=None):
             assert step_consumer is None
             assert requirements.steps == frozenset()
             assert requirements.mnl_flows is False
@@ -162,8 +163,7 @@ def test_direct_run_get_requests_only_the_final_state(monkeypatch):
 
 def test_run_get_explains_how_to_access_results():
     run = object.__new__(Run)
-    with pytest.raises(RuntimeError, match=r"PopulationGroupDayTrips.*get\(\)"):
-        run.get()
+    assert not hasattr(run, "get")
 
 
 def test_iteration_metrics_reads_recorded_row_without_recomputing(monkeypatch):
@@ -308,6 +308,7 @@ def test_resume_requires_recorded_diagnostics_only_for_history_requests(tmp_path
 
 
 @pytest.mark.parametrize("error", [OSError("disk failure"), KeyboardInterrupt()])
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_interrupted_checkpoint_rewrite_removes_old_input_marker(tmp_path, monkeypatch, error):
     iterations = Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path)
     checkpoint = iterations.iteration(1)
@@ -449,9 +450,9 @@ def test_coordinated_resume_restores_diagnostics_without_repeating_search(tmp_pa
     parameters = GroupDayTripsParameters(run={"n_steps": 2}, outputs={"checkpoint_each_step": True, "record_step_metrics": True})
     initial = behavioral_state(20)
     assets = [SimpleNamespace(iteration=i, resume_checkpoint_loader=lambda: None,
-                              get=lambda i=i: behavioral_state(20 + 10 * i)) for i in (1, 2)]
+                              get=lambda i=i: behavioral_state(20 + 10 * i), _get=lambda i=i: behavioral_state(20 + 10 * i)) for i in (1, 2)]
     run = SimpleNamespace(parameters=parameters, scenario="default", sensitivity_case_id="base", replication=0,
-                          initial_iteration_state=SimpleNamespace(get=lambda: initial), iteration_state_assets=assets,
+                          initial_iteration_state=SimpleNamespace(get=lambda: initial, _get=lambda: initial), iteration_state_assets=assets,
                           population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)))
     run._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: diagnostic_row(kwargs["iteration"]))
     run.iterations = Iterations(run_inputs_hash="run", is_weekday=True, base_folder=tmp_path)
@@ -523,10 +524,10 @@ def test_resume_loads_only_requested_states_and_restart_state(
             loaded[key].append(step)
             return behavioral_state(20 + step)
         assets = [SimpleNamespace(iteration=step, resume_checkpoint_loader=None,
-                                  get=lambda step=step, load=load: load(step)) for step in range(1, 11)]
+                                  get=lambda step=step, load=load: load(step), _get=lambda step=step, load=load: load(step)) for step in range(1, 11)]
         runs[key] = SimpleNamespace(
             parameters=parameters, scenario=str(key), sensitivity_case_id="base", replication=0,
-            initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20)),
+            initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20), _get=lambda: behavioral_state(20)),
             iteration_state_assets=assets, population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
         )
         runs[key]._build_iteration_metrics_builder = lambda: SimpleNamespace(history_row=lambda **kwargs: diagnostic_row(kwargs["iteration"]))
@@ -604,7 +605,7 @@ def test_cohort_step_uses_all_pre_step_states_before_updating_scenarios(monkeypa
                 assert released["first_evaluation"]() is None
             seen.append(key)
             return behavioral_state(50 + key)
-        asset.get = update
+        asset._get = asset.get = update
 
     pool = SharedCandidatePoolResult(
         candidate_plan_steps_by_run_key={}, generated_mode_sequences_by_run_key={}, candidate_ids=pl.DataFrame(),
@@ -649,7 +650,7 @@ def test_cohort_step_uses_all_pre_step_states_before_updating_scenarios(monkeypa
     released["first_evaluation"] = weakref.ref(inner_result["evaluations"][0])
     def fail_update():
         raise RuntimeError("scenario failed")
-    assets[1].get = fail_update
+    assets[1]._get = assets[1].get = fail_update
     with pytest.raises(RuntimeError, match="scenario failed"):
         coordinator._advance_pooled_run_step(1, states)
     assert all(asset.coordinated_evaluation is None for asset in assets.values())
@@ -700,14 +701,14 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
             origins.append(asset.coordinated_current_plans["n_persons"][0])
             return behavioral_state(20 + 10 * iteration)
 
-        asset.get = update
+        asset._get = asset.get = update
         state_assets.append(asset)
 
     run = SimpleNamespace(
         parameters=parameters, run_context=SimpleNamespace(inputs_hash="behavior-test"),
         scenario="default", sensitivity_case_id="default", replication=1,
         iterations=Iterations(run_inputs_hash="behavior-test", is_weekday=True, base_folder=tmp_path),
-        initial_iteration_state=SimpleNamespace(get=lambda: initial),
+        initial_iteration_state=SimpleNamespace(get=lambda: initial, _get=lambda: initial),
         iteration_state_assets=state_assets,
         population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
     )
@@ -780,7 +781,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
         return SimpleNamespace(get_costs_by_od=get_costs)
 
     monkeypatch.setattr(coordinator, "_final_transport_cost_asset", final_cost_asset)
-    result = coordinator.get()
+    result = resolve_for_test(coordinator)
     assert len(inner_calls) == iterations
     assert [call["iteration"] for call in inner_calls] == list(range(1, iterations + 1))
     assert all(call.get("cost_assets") is None for call in inner_calls)
@@ -808,7 +809,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
         raise RuntimeError("result consumer failed")
 
     with pytest.raises(RuntimeError, match="result consumer failed"):
-        coordinator.get(step_consumer=fail_consumer)
+        resolve_for_test(coordinator, step_consumer=fail_consumer)
     assert current_pooled_run_result(coordinator) is None
     assert not hasattr(coordinator, "_cached_result")
     assert not coordinator._is_running
@@ -818,9 +819,9 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     # execute the complete cohort again instead of returning that history.
     monkeypatch.setattr(AssetResolver, "retain_assets_shared_by_roots", lambda *args: None)
     before = len(inner_calls)
-    coordinator.get(step_consumer=lambda iteration, **kwargs: None)
+    resolve_for_test(coordinator, step_consumer=lambda iteration, **kwargs: None)
     assert not hasattr(coordinator, "_cached_result")
-    later = coordinator.get()
+    later = resolve_for_test(coordinator)
     assert len(inner_calls) == before + 2 * iterations
     assert recorded_steps == list(range(1, iterations + 1))
     assert diagnostic_builders == [True]
@@ -830,14 +831,14 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
     if iterations > 1:
         from mobility.trips.group_day_trips.core.pooled_run_result import SimulationRequirements
         full_steps = []
-        coordinator.get(
+        resolve_for_test(coordinator,
             step_consumer=lambda step, result: full_steps.append((step, result.current_states_by_run_key[0].current_plans)),
             requirements=SimulationRequirements(steps=None, final_outputs=False,
                                                 mnl_flows=False, flow_change=False),
         )
         before = len(inner_calls)
         seen = []
-        prefix = coordinator.get(
+        prefix = resolve_for_test(coordinator,
             step_consumer=lambda step, result: seen.append((step, result.current_states_by_run_key[0].current_plans)),
             requirements=SimulationRequirements(steps=frozenset({1}), final_outputs=False,
                                                 mnl_flows=False, flow_change=False),
@@ -847,7 +848,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
         assert_frame_equal(seen[0][1], full_steps[0][1])
         parameters.outputs.cache_step_events = True
         before = len(inner_calls)
-        captured = coordinator.get(
+        captured = resolve_for_test(coordinator,
             step_consumer=lambda step, result: None,
             requirements=SimulationRequirements(steps=frozenset({1}), final_outputs=False,
                                                 mnl_flows=False, flow_change=False),
@@ -858,7 +859,7 @@ def test_outer_origins_and_final_trips_keep_behavioral_population(iterations, mo
         parameters.outputs.record_step_metrics = False
         for step in range(1, iterations + 1):
             run.iterations.diagnostic_path(step).unlink(missing_ok=True)
-        coordinator.get(
+        resolve_for_test(coordinator,
             step_consumer=lambda step, result: None,
             requirements=SimulationRequirements(steps=frozenset({1}), final_outputs=False,
                                                 mnl_flows=False, flow_change=False,
@@ -879,12 +880,12 @@ def test_stable_replications_complete_the_configured_outer_iterations(monkeypatc
     def make_coordinator(replication, increment):
         states = [SimpleNamespace(iteration=i, inputs_hash=f"{replication}-{i}", transport_costs=None) for i in range(1, 4)]
         for asset in states:
-            asset.get = lambda asset=asset: behavioral_state(20 + increment * asset.iteration)
+            asset._get = asset.get = lambda asset=asset: behavioral_state(20 + increment * asset.iteration)
         run = SimpleNamespace(
             parameters=parameters, run_context=SimpleNamespace(inputs_hash=str(replication)),
             scenario="default", sensitivity_case_id="base", replication=replication,
             iterations=Iterations(run_inputs_hash=str(replication), is_weekday=True, base_folder=tmp_path),
-            initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20)),
+            initial_iteration_state=SimpleNamespace(get=lambda: behavioral_state(20), _get=lambda: behavioral_state(20)),
             iteration_state_assets=states,
             population=SimpleNamespace(parameters=SimpleNamespace(sample_size=1)),
         )
@@ -918,8 +919,8 @@ def test_stable_replications_complete_the_configured_outer_iterations(monkeypatc
         ))
         return coordinator
 
-    fast = make_coordinator(0, 0).get()
-    slow = make_coordinator(1, 10).get()
+    fast = resolve_for_test(make_coordinator(0, 0))
+    slow = resolve_for_test(make_coordinator(1, 10))
     assert fast.current_iteration == 3
     assert slow.current_iteration == 3
     diagnostics = fast.final_states_by_run_key[0].adaptive_search_diagnostics

@@ -75,7 +75,7 @@ class FrenchPopulationGroups:
         cantons.columns = ["local_admin_unit_id", "CANTVILLE"]
 
         census_data = [
-            self.census_localized_individuals(tz_region).get()
+            self.census_localized_individuals(tz_region)._get()
             for tz_region in transport_zones_regions
         ]
         census_data = pd.concat(census_data)

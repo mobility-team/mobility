@@ -5,14 +5,14 @@ def test_mixed_list_inputs_serialize_assets_and_scalars():
         def __init__(self, child_hash_value: str):
             super().__init__({"child_value": child_hash_value})
 
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
         def get_cached_hash(self):
             raise AssertionError("Hashing inputs must not read the disk cache")
 
     class ParentAsset(Asset):
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
     child_a = ChildAsset("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")

@@ -123,7 +123,7 @@ class OSMData(FileAsset):
         
         logging.info("Downloading and pre-processing OSM data.")
         
-        study_area = self.inputs["study_area"].get()
+        study_area = self.inputs["study_area"]._get()
         
         # Create a buffered version of the boundary
         # (use the zero buffer trick to fix invalid geometries appearing at 
@@ -182,7 +182,7 @@ class OSMData(FileAsset):
         """
         
         # Find which geofabrik regions are included in the transport zone 
-        regions = GeofabrikRegions(extract_date=self.inputs["geofabrik_extract_date"]).get()
+        regions = GeofabrikRegions(extract_date=self.inputs["geofabrik_extract_date"])._get()
         regions = regions[regions.intersects(transport_zones_boundary)]
         
         osm_regions = []
@@ -190,7 +190,7 @@ class OSMData(FileAsset):
         for index, region in regions.iterrows():
             
             logging.info("Downloading Geofabrik data : " + region.url)               
-            osm_regions.append(GeofabrikExtract(region.url).get())
+            osm_regions.append(GeofabrikExtract(region.url)._get())
             
         return osm_regions
     

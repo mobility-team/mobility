@@ -64,6 +64,7 @@ class _SimpleTransportZones:
                     }
                 ]
             )
+        _get = get
 
     study_area = _StudyArea()
 
@@ -77,6 +78,7 @@ class _SimpleTransportZones:
                 }
             ]
         )
+    _get = get
 
 
 @pytest.mark.parametrize("car_value", [1, "2+"])

@@ -1,3 +1,5 @@
+import pytest
+from batch_test_support import resolve_for_test
 from types import SimpleNamespace
 
 import polars as pl
@@ -15,10 +17,11 @@ class _PlanState(InMemoryAsset):
         self.steps = steps
         super().__init__({"version": 1})
 
-    def get(self):
+    def _resolve(self, resolver):
         return SimpleNamespace(current_plan_steps=self.steps)
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_person_flows_are_stable_when_plan_rows_are_reordered():
     steps = pl.DataFrame({
         "from": [2, 1, 1, 1, 1, 3],
@@ -143,7 +146,7 @@ def test_congestion_flows_reuses_previous_flows_when_refresh_is_not_due(tmp_path
         n_steps_per_cost_update=2,
     )
 
-    road_flow_asset = congestion_flows.get()
+    road_flow_asset = resolve_for_test(congestion_flows)
 
     assert road_flow_asset is previous_road_flow_asset
     assert congestion_flows.person_od_flows_by_mode is None

@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import pathlib
 
 import pytest
@@ -121,17 +122,17 @@ def test_speed_modifier_parameters_resolve_by_scenario_and_step():
     assert resolved[0].max_speed == 20.0
     assert resolved[0].time_penalty == 5.0
     assert resolved[0].geofabrik_extract_date == "270101"
-    assert resolved[1].get() == {
+    assert resolve_for_test(resolved[1]) == {
         "modifier_type": "limited_speed_zones",
         "max_speed": 20.0,
         "zones_geometry_file_path": "project-speed-zones.gpkg",
     }
-    assert resolved[2].get() == {
+    assert resolve_for_test(resolved[2]) == {
         "modifier_type": "lane_number_modification",
         "lane_delta": -1,
         "zones_geometry_file_path": "project-lanes.gpkg",
     }
-    assert resolved[3].get() == {
+    assert resolve_for_test(resolved[3]) == {
         "modifier_type": "new_road",
         "capacity": 2400.0,
         "alpha": 0.2,
@@ -285,7 +286,7 @@ def test_speed_modifier_parameter_models_keep_scalar_defaults():
     assert modifier.capacity == 1800.0
     assert modifier.alpha == 0.15
     assert modifier.beta == 4.0
-    assert modifier.get()["zones_geometry_file_path"] == "new-road.gpkg"
+    assert resolve_for_test(modifier)["zones_geometry_file_path"] == "new-road.gpkg"
 
 
 def test_speed_modifier_requires_a_geometry_path():
@@ -302,4 +303,4 @@ def test_unresolved_speed_modifier_cannot_prepare_graph_inputs():
     )
 
     with pytest.raises(ValueError, match=r"for_iteration\(\.\.\.\)"):
-        modifier.get()
+        resolve_for_test(modifier)

@@ -4,7 +4,7 @@ from mobility.runtime.assets.asset import Asset
 
 def test_init_builds_inputs_and_attributes(tmp_path):
     class DummyAsset(Asset):
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
     @dataclass

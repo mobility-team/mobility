@@ -60,7 +60,7 @@ def test_expanded_scenarios_have_case_first_ids_independent_of_declaration_order
 
     case = SensitivityValue.relative(1.0, [0.2], name="cost").cases()[0]
 
-    monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
+    monkeypatch.setattr("mobility.runtime.scenarios._collect_sensitivity_cases", lambda *args: [None, case])
     setup = object.__new__(PopulationGroupDayTrips)
 
     def expand(names):
@@ -71,3 +71,27 @@ def test_expanded_scenarios_have_case_first_ids_independent_of_declaration_order
         (0, "default", "base"), (1, "project", "base"),
         (2, "default", "cost_1"), (3, "project", "cost_1"),
     ]
+
+
+def test_prepare_scenarios_accepts_disabled_references_without_expanding_them():
+    from mobility.runtime.scenarios import prepare_scenarios
+
+    inputs = {"cost": ParameterValue.by_scenario(default=1, future=2)}
+    declarations, variants = prepare_scenarios(
+        [Scenario(name="default"), Scenario(name="future", enabled=False)], inputs,
+    )
+    assert [scenario.name for scenario in declarations] == ["default", "future"]
+    assert [scenario.name for scenario in variants] == ["default"]
+
+
+def test_scenario_identity_does_not_depend_on_cohort_id():
+    from mobility.runtime.scenarios import prepare_scenarios
+
+    inputs = {"cost": ParameterValue.by_scenario(default=1, project=2)}
+    _, together = prepare_scenarios([Scenario(name="default"), Scenario(name="project")], inputs)
+    project = next(variant for variant in together if variant.name == "project")
+    _, alone = prepare_scenarios(
+        [Scenario(name="default", enabled=False), Scenario(name="project")], inputs,
+    )
+    assert project.scenario_id != alone[0].scenario_id
+    assert project.computational_identity() == alone[0].computational_identity()

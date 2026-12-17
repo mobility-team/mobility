@@ -372,8 +372,6 @@ This is the main workflow object for daily mobility modelling.
 Common pattern:
 
 ```python
-from mobility.group_day_trips import outputs
-
 population_trips = mobility.PopulationGroupDayTrips(
     population=population,
     modes=[walk, bicycle, car],
@@ -381,9 +379,8 @@ population_trips = mobility.PopulationGroupDayTrips(
     surveys=[survey],
     scenarios=scenarios,
     parameters=parameters,
-    outputs={"trips": outputs.trip_count(by_variable="mode")},
 )
-results = population_trips.get()
+results = mobility.batch(trips=mobility.outputs.trip_count(population_trips, by_variable="mode")).compute()
 ```
 
 Main arguments:
@@ -394,12 +391,11 @@ Main arguments:
 - `surveys`: list of mobility surveys used for behaviour patterns,
 - `scenarios`: scenario declarations to run together, optional for a default run,
 - `parameters`: run and model parameters,
-- `outputs`: named output declarations resolved together by `get()`.
 
 When you add a new country, keep the population, survey, local admin unit, opportunity, and GTFS inputs aligned on the same `country` code. The shared workflow only combines those prepared tables.
 
-Use `population_trips.explain()` to inspect the expanded scenarios and requested work,
-then `population_trips.get()` to compute the configured outputs together.
+Use `batch.explain()` to inspect the expanded scenarios and requested work,
+then `batch.compute()` to calculate the requested outputs together.
 
 ## Group-Day-Trip Parameters
 
@@ -446,27 +442,20 @@ See [run parameters](run_parameters.md).
 
 ## Results
 
-Select indicators in the model's `outputs` dictionary:
+Select indicators in a batch:
 
 ```python
-requested_outputs = {
-    "trips": outputs.trip_count(by_variable="mode"),
-    "plan_steps": outputs.plan_steps(),
-    "plot": outputs.trip_count(by_variable="mode", output="plot"),
-}
-```
-
-Pass the dictionary as `outputs=requested_outputs` when creating the model.
-
-Read the requested outputs:
-
-```python
-results = population_trips.get()
+batch = mobility.batch(
+    trips=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+    plan_steps=mobility.outputs.plan_steps(population_trips),
+    plot=mobility.outputs.trip_count(population_trips, by_variable="mode", output="plot"),
+)
+results = batch.compute()
 trips = results["trips"]
 ```
 
-Declarations are available from `mobility.group_day_trips.outputs`. Raw
-tables and metrics are requested in the same dictionary.
+Declarations are available from `mobility.outputs`. Raw tables and metrics
+can be requested in the same batch.
 
 Common metrics:
 

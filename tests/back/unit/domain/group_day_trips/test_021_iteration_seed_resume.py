@@ -1,5 +1,6 @@
 import random
 
+from batch_test_support import resolve_for_test
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.trips.group_day_trips.iterations.iteration_assets import IterationSeedsAsset
 
@@ -19,12 +20,12 @@ class SavedRandomState(InMemoryAsset):
 
 def test_resumed_iteration_continues_the_random_sequence():
     initial_rng = random.Random(108)
-    first = IterationSeedsAsset(
+    first = resolve_for_test(IterationSeedsAsset(
         previous_state=SavedRandomState(initial_rng.getstate()), iteration=1
-    ).get()
-    second = IterationSeedsAsset(
+    ))
+    second = resolve_for_test(IterationSeedsAsset(
         previous_state=SavedRandomState(first["rng_state_after_sampling"]), iteration=2
-    ).get()
+    ))
 
     uninterrupted = random.Random(108)
     assert [

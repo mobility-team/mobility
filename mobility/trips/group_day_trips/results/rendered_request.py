@@ -7,7 +7,3 @@ class RenderedRequest:
         self.render = render
         self.result_type = result_type
         self.explain_metadata = explain_metadata or {}
-
-    def get(self):
-        """Resolve this view using the same execution path as a batch."""
-        return self.results._execute_requests({"plot": self})["plot"]

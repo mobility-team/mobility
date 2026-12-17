@@ -11,6 +11,7 @@ from mobility.runtime.parameter_values import (
 class GeneralizedCost(InMemoryAsset):
     """Base class for generalized costs that can vary during a model run."""
 
+
     def for_iteration(
         self,
         iteration: int,

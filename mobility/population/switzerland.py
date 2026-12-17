@@ -61,7 +61,7 @@ class SwissPopulationGroups:
 
         transport_zones = transport_zones[transport_zones["country"] == "ch"]
 
-        census_data = self.switzerland_census.get()
+        census_data = self.switzerland_census._get()
         census_data = census_data.set_index("local_admin_unit_id")
         census_data = census_data.loc[transport_zones["local_admin_unit_id"]]
         census_data["pop_group_share"] = census_data["weight"] / census_data.groupby("local_admin_unit_id")["weight"].transform("sum")

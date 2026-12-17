@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from types import SimpleNamespace
 import json
 from pathlib import Path
@@ -21,6 +22,7 @@ class FakeAsset:
 
     def get(self):
         return self.cache_path
+    _get = get
 
 
 def make_iteration_costs(tmp_path, name, *, graph_id="graph", update=True, mode_name="car"):
@@ -48,7 +50,7 @@ def make_iteration_costs(tmp_path, name, *, graph_id="graph", update=True, mode_
     })
     iteration = SimpleNamespace(
         modes=[car],
-        congestion_flows=SimpleNamespace(should_update_costs=update, get=lambda: flow),
+        congestion_flows=SimpleNamespace(should_update_costs=update, get=lambda: flow, _get=lambda: flow),
     )
     return iteration, table
 
@@ -128,7 +130,7 @@ def test_flow_assignments_share_only_when_inputs_match(tmp_path, monkeypatch):
     first, first_table = make_iteration_costs(tmp_path, "first")
     second, second_table = make_iteration_costs(tmp_path, "second")
     third, third_table = make_iteration_costs(tmp_path, "third")
-    second.congestion_flows.get().inputs_hash = first.congestion_flows.get().inputs_hash
+    resolve_for_test(second.congestion_flows).inputs_hash = resolve_for_test(first.congestion_flows).inputs_hash
     (tmp_path / "first.parquet").write_bytes(b"same flow")
     (tmp_path / "second.parquet").write_bytes(b"same flow")
     # Equal file contents alone do not prove equal input identities.
@@ -295,7 +297,7 @@ def test_matching_flow_inputs_use_a_single_assignment(tmp_path, monkeypatch):
     monkeypatch.setattr(PathTravelCosts, "asset_for_flow_asset", lambda self, flow: SimpleNamespace(congested_costs=flow.table))
     first, first_table = make_iteration_costs(tmp_path, "first")
     second, second_table = make_iteration_costs(tmp_path, "second")
-    second.congestion_flows.get().inputs_hash = first.congestion_flows.get().inputs_hash
+    resolve_for_test(second.congestion_flows).inputs_hash = resolve_for_test(first.congestion_flows).inputs_hash
     (tmp_path / "first.parquet").write_bytes(b"same")
     (tmp_path / "second.parquet").write_bytes(b"same")
     calls = []
@@ -358,14 +360,14 @@ def test_single_scenario_shares_assigned_graph_with_carpool(tmp_path, monkeypatc
     monkeypatch.setattr("mobility.transport.costs.path.shared_congested_costs.SharedRoadWorker", FakeRunner)
     with asset_resolution_context() as resolver:
         prepare_shared_congested_costs([iteration])
-        graph_path = car_costs.get_congested_graph_path(iteration.congestion_flows.get())
+        graph_path = car_costs.get_congested_graph_path(resolve_for_test(iteration.congestion_flows))
         assert graph_path.read_bytes() == b"assigned graph"
         assert resolver.in_memory_values[asset_graph_key(table)]["time"].tolist() == [0.1]
         assert len(calls) == 1
         car_costs.transport_zones.study_area = SimpleNamespace(cache_path={"polygons": tmp_path / "area"})
         carpool = object.__new__(DetailedCarpoolTravelCostsTable)
         carpool.car_travel_costs = car_costs
-        carpool.road_flow_asset = iteration.congestion_flows.get()
+        carpool.road_flow_asset = resolve_for_test(iteration.congestion_flows)
         carpool.congestion = True
         carpool.modal_transfer = SimpleNamespace(model_dump=lambda **kwargs: {})
         carpool.cache_path = tmp_path / "carpool.parquet"

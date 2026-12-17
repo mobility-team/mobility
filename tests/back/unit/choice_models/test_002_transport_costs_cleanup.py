@@ -20,6 +20,7 @@ class _FakeTravelCosts(TravelCostsBase):
 
     def get(self):
         return None
+    _get = get
 
 
 class _FakeModeParameters:

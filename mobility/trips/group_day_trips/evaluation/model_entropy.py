@@ -33,7 +33,7 @@ class ModelEntropy:
     def expected_distribution(self) -> pl.DataFrame:
         """Return the expected survey-derived trip-pattern distribution."""
         if self._expected_distribution is None:
-            self._expected_distribution = self.expected_plan_steps.get().collect(engine="streaming")
+            self._expected_distribution = self.expected_plan_steps._get().collect(engine="streaming")
         return self._expected_distribution
 
     def observed_distribution(self) -> pl.DataFrame:

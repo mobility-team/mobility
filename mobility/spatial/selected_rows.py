@@ -13,7 +13,7 @@ def read_selected_rows(
         return pd.DataFrame(columns=empty_columns)
 
     if asset.is_update_needed():
-        rows = asset.get()
+        rows = asset._get()
     else:
         try:
             rows = pd.read_parquet(

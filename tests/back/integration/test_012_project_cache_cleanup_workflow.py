@@ -32,7 +32,6 @@ def test_project_cache_cleanup_after_real_group_day_trips_run(tmp_path, use_trus
         script.write_text(
             f"""
 import mobility
-from mobility.group_day_trips import outputs
 
 SAMPLE_SIZE = {sample_size}
 SCENARIO_NAME = {scenario_name!r}
@@ -52,7 +51,6 @@ survey = mobility.EMPMobilitySurvey()
 population = mobility.Population(transport_zones, sample_size=SAMPLE_SIZE)
 
 population_trips = mobility.PopulationGroupDayTrips(
-    outputs={{"plan_steps": outputs.plan_steps()}},
     population=population,
     modes=[mobility.CarMode(transport_zones)],
     activities=[
@@ -82,7 +80,7 @@ population_trips = mobility.PopulationGroupDayTrips(
     ),
 )
 
-plan_steps = population_trips.get()["plan_steps"]
+plan_steps = mobility.batch(plan_steps=mobility.outputs.plan_steps(population_trips)).compute()["plan_steps"]
 try:
     with open(RESULT_FILE, "w", encoding="utf-8") as file:
         file.write(str(plan_steps.collect().height))

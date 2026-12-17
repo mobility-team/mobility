@@ -3,7 +3,7 @@ from mobility.runtime.assets.asset import Asset
 
 def test_path_objects_are_stringified_consistently(tmp_path):
     class DummyAsset(Asset):
-        def get(self):
+        def _resolve(self, resolver):
             return None
 
     # Path inputs should hash deterministically, but remain distinct from raw

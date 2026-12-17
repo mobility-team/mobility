@@ -1,3 +1,5 @@
+import pytest
+from batch_test_support import resolve_for_test
 from dataclasses import dataclass
 
 import pandas as pd
@@ -30,7 +32,7 @@ class _HashableStubAsset(Asset):
         self.is_anchor = is_anchor
         super().__init__({"parameters": _ActivityOrModeParams(name=name, survey_ids=survey_ids or [])})
 
-    def get(self):
+    def _resolve(self, resolver):
         return self
 
     def get_cached_hash(self):
@@ -42,7 +44,7 @@ class _StubSurvey(Asset):
         self._cached = cached
         super().__init__({"parameters": _SurveyParams(survey_name="stub-survey", country="fr")})
 
-    def get(self):
+    def _resolve(self, resolver):
         return self._cached
 
     def create_and_get_asset(self):
@@ -61,6 +63,7 @@ class _StubStudyArea:
 
     def get(self) -> pd.DataFrame:
         return self.frame
+    _get = get
 
 
 class _StubPopulation(Asset):
@@ -73,7 +76,7 @@ class _StubPopulation(Asset):
         )()
         super().__init__({"version": 1, "population_groups_path": population_groups_path})
 
-    def get(self):
+    def _resolve(self, resolver):
         return {"population_groups": self.population_groups_path}
 
     def get_cached_hash(self):
@@ -126,8 +129,8 @@ def test_survey_plan_assets_return_weighted_step_level_plans():
     ]
 
     plan_steps_asset = MobilitySurveyPlanSteps(survey=survey, activities=activities, modes=modes)
-    plan_steps = plan_steps_asset.get().sort(["activity_seq_id", "time_seq_id", "seq_step_index"])
-    plans = MobilitySurveyPlans(plan_steps=plan_steps_asset).get().sort(["activity_seq_id", "time_seq_id"])
+    plan_steps = resolve_for_test(plan_steps_asset).sort(["activity_seq_id", "time_seq_id", "seq_step_index"])
+    plans = resolve_for_test(MobilitySurveyPlans(plan_steps=plan_steps_asset)).sort(["activity_seq_id", "time_seq_id"])
 
     assert plans.select(["activity_seq_id", "time_seq_id"]).n_unique() == 1
     assert plan_steps["activity"].to_list() == ["work", "home"]
@@ -137,6 +140,7 @@ def test_survey_plan_assets_return_weighted_step_level_plans():
     assert plans["plan_weight_mass"].to_list() == [4.0]
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_survey_plan_steps_truncate_to_ten_trips_then_force_last_trip_home():
     survey = _StubSurvey(
         {
@@ -186,6 +190,7 @@ def test_survey_plan_steps_truncate_to_ten_trips_then_force_last_trip_home():
     assert short_day["step_count"].to_list() == [2, 2]
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_survey_plan_steps_does_not_pool_travel_time_across_respondent_days():
     survey = _StubSurvey(
         {
@@ -235,6 +240,7 @@ def test_survey_plan_steps_does_not_pool_travel_time_across_respondent_days():
     )
 
 
+@pytest.mark.usefixtures("internal_asset_execution")
 def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(tmp_path, monkeypatch):
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path / "project"))
@@ -338,7 +344,7 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
     )
 
     assert weighted_reference.assets_missing()
-    population_weighted_steps = weighted_reference.get().collect()
+    population_weighted_steps = resolve_for_test(weighted_reference).collect()
     assert not weighted_reference.assets_missing()
     assert weighted_reference.unsupported_demand_mass == 40.0
     expanded_mode_weights = (

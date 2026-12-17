@@ -66,7 +66,7 @@ def prepare_shared_congested_costs(cost_assets):
         entries = []
         seen = {}
         for iteration_costs, travel_costs, needs_graph in members:
-            flow = iteration_costs.congestion_flows.get()
+            flow = iteration_costs.congestion_flows._get()
             if flow is None:
                 continue
             variant = travel_costs.asset_for_flow_asset(flow)
@@ -92,7 +92,7 @@ def prepare_shared_congested_costs(cost_assets):
             flow_key = asset_graph_key(flow)
             match = groups_by_identity.get(flow_key)
             if match is None:
-                match = (flow.get(), [], [])
+                match = (flow._get(), [], [])
                 groups_by_identity[flow_key] = match
                 unique_flows.append(match)
             match[1].append(table)
@@ -119,9 +119,9 @@ def prepare_shared_congested_costs(cost_assets):
             else:
                 graph_paths.append("")
         write_temporary_bytes(json.dumps(graph_paths).encode("utf-8"), graph_manifest_path)
-        travel_costs.transport_zones.get()
-        graph_path = travel_costs.modified_path_graph.get()
-        cch_path = travel_costs.cch_path_graph.get()
+        travel_costs.transport_zones._get()
+        graph_path = travel_costs.modified_path_graph._get()
+        cch_path = travel_costs.cch_path_graph._get()
         logging.info(
             "Preparing shared congested path costs for %s scenarios using %s distinct flow tables.",
             len(entries), len(unique_flows),

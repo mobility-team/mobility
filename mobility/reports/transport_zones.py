@@ -34,19 +34,17 @@ _FACET_MIN_WIDTH = 620
 _FACET_MIN_HEIGHT = 620
 
 
-def prominent_cities(plan_steps, transport_zones, *, n_cities=20, n_levels=3, distance_km=2):
+def prominent_cities(plan_steps, transport_zones, study_area, *, n_cities=20, n_levels=3, distance_km=2):
     """Select city labels by represented departures, demoting nearby cities.
 
-    ``plan_steps`` is a Polars DataFrame or LazyFrame; ``transport_zones`` is
-    the transport-zone asset with its associated study area. The returned
+    ``plan_steps`` is a batch result table or Polars table. ``transport_zones``
+    and ``study_area`` are the materialized data returned by a batch. The returned
     GeoDataFrame can be passed as ``label_data`` to an OD flow map.
     """
-    if isinstance(plan_steps, pl.LazyFrame):
+    if not isinstance(plan_steps, pl.DataFrame):
         plan_steps = plan_steps.collect(engine="streaming")
     departures = plan_steps.to_pandas()
-    zones = transport_zones.get()
-    study_area = transport_zones.study_area.get()
-    flows = (departures.merge(zones, left_on="from", right_on="transport_zone_id")
+    flows = (departures.merge(transport_zones, left_on="from", right_on="transport_zone_id")
              .groupby("local_admin_unit_id")["n_persons"].sum().reset_index()
              .merge(study_area).sort_values("n_persons", ascending=False)
              .head(n_cities * 2).reset_index(drop=True))
@@ -773,7 +771,7 @@ def population_density_map(
     """Create a report map of population density by transport zone.
 
     The population asset should expose a ``population_groups`` parquet file
-    through ``population.get()``.
+    through ``population._get()``.
     """
     return TransportZoneMaps(
         transport_zones=transport_zones,
@@ -883,10 +881,10 @@ class _ZoneMapData:
 def _get_zones(transport_zones: Any) -> gpd.GeoDataFrame:
     if isinstance(transport_zones, gpd.GeoDataFrame):
         zones = transport_zones.copy()
-    elif callable(getattr(transport_zones, "get", None)):
-        zones = transport_zones.get()
+    elif callable(getattr(transport_zones, "_get", None)):
+        zones = transport_zones._get()
         if not isinstance(zones, gpd.GeoDataFrame):
-            raise TypeError("transport_zones.get() should return a GeoDataFrame.")
+            raise TypeError("transport_zones._get() should return a GeoDataFrame.")
         zones = zones.copy()
     else:
         raise TypeError("transport_zones should be a TransportZones asset or a GeoDataFrame.")
@@ -913,11 +911,11 @@ def _add_local_admin_unit_names(
     if (
         "local_admin_unit_name" in zones.columns
         or "local_admin_unit_id" not in zones.columns
-        or not callable(getattr(getattr(transport_zones, "study_area", None), "get", None))
+        or not callable(getattr(getattr(transport_zones, "study_area", None), "_get", None))
     ):
         return zones
 
-    study_area = transport_zones.study_area.get()
+    study_area = transport_zones.study_area._get()
     return zones.merge(
         study_area[["local_admin_unit_id", "local_admin_unit_name"]].drop_duplicates(),
         on="local_admin_unit_id",
@@ -1794,7 +1792,7 @@ def _select_city_labels(
 
 
 def _population_by_zone(population: Any) -> pd.DataFrame:
-    population_groups = pd.read_parquet(population.get()["population_groups"])
+    population_groups = pd.read_parquet(population._get()["population_groups"])
     return (
         population_groups.groupby("transport_zone_id", as_index=False)["weight"]
         .sum()

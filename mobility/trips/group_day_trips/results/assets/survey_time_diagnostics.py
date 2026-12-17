@@ -40,7 +40,7 @@ def _inner_residents(plan_steps, demand_groups, transport_zones):
         plan_steps = plan_steps.join(
             demand_groups.select(join_columns + ["home_zone_id"]).unique(), on=join_columns, how="left"
         )
-    zones = transport_zones.get()
+    zones = transport_zones._get()
     ids = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
     return plan_steps.filter(pl.col("home_zone_id").cast(pl.String).is_in(ids))
 
@@ -106,12 +106,12 @@ class ActivityDurationDistribution(InMemoryAsset):
 
     def iteration_by_replication(self, iteration: int, plan_steps_asset: Asset, demand_groups_asset: Asset | None = None) -> pl.DataFrame:
         """Reduce model and optional survey samples for one selected step."""
-        groups = demand_groups_asset.get() if demand_groups_asset is not None else None
-        model_steps = _inner_residents(plan_steps_asset.get(), groups, self.inner_transport_zones)
+        groups = demand_groups_asset._get() if demand_groups_asset is not None else None
+        model_steps = _inner_residents(plan_steps_asset._get(), groups, self.inner_transport_zones)
         duration_tables = [_activity_duration_samples(model_steps, source="model")]
         if self.reference_plan_steps is not None:
             survey_steps = _with_result_scope(
-                self.reference_plan_steps.get(), scenario_cases=self.scenario_cases,
+                self.reference_plan_steps._get(), scenario_cases=self.scenario_cases,
                 day_type=self.day_type, iterations=[iteration], replications=self.replications,
             )
             survey_steps = _inner_residents(survey_steps, groups, self.inner_transport_zones)
@@ -278,7 +278,7 @@ class ActivityTimeSeries(InMemoryAsset):
     ) -> pl.DataFrame:
         """Keep one activity time series per seed for the final reduction."""
         bins = _time_bins(interval_minutes=self.interval_minutes)
-        groups = demand_groups_asset.get()
+        groups = demand_groups_asset._get()
         filtered_groups = _inner_residents(groups, None, self.inner_transport_zones)
         total_population = (
             filtered_groups
@@ -287,7 +287,7 @@ class ActivityTimeSeries(InMemoryAsset):
         )
         model_series = _add_residual_home_time(
             _time_series_from_plan_steps(
-                _inner_residents(plan_steps_asset.get(), groups, self.inner_transport_zones),
+                _inner_residents(plan_steps_asset._get(), groups, self.inner_transport_zones),
                 interval_minutes=self.interval_minutes),
             bins=bins,
             total_population=total_population,
@@ -295,7 +295,7 @@ class ActivityTimeSeries(InMemoryAsset):
         series_tables = [model_series]
         if self.reference_plan_steps is not None:
             survey_steps = _with_result_scope(
-                self.reference_plan_steps.get(),
+                self.reference_plan_steps._get(),
                 scenario_cases=self.scenario_cases,
                 day_type=self.day_type,
                 iterations=[iteration],

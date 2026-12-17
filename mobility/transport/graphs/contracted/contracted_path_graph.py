@@ -40,7 +40,7 @@ class ContractedPathGraph(FileAsset):
         logging.info("Contracting graph...")
 
         self.contract_graph(
-            self.modified_graph.get(),
+            self.modified_graph._get(),
             self.cache_path
         )
 

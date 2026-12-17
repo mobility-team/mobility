@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from pathlib import Path
 import pandas as pd
 from mobility.trips.individual_year_trips import IndividualYearTrips
@@ -26,10 +27,11 @@ def test_get_population_trips_happy_path(
             self.inputs = {"transport_zones": transport_zones_asset}
         def get(self):
             return {"individuals": "unused.parquet"}
+        _get = get
 
     trips_instance = IndividualYearTrips(population=DummyPopulationAsset(fake_transport_zones["asset"]), gwp=DefaultGWP())
 
-    mobility_survey_mapping = trips_instance.inputs["mobility_survey"].get()
+    mobility_survey_mapping = resolve_for_test(trips_instance.inputs["mobility_survey"])
     trips_instance.short_trips_db = mobility_survey_mapping["short_trips"]
     trips_instance.days_trip_db = mobility_survey_mapping["days_trip"]
     trips_instance.long_trips_db = mobility_survey_mapping["long_trips"]

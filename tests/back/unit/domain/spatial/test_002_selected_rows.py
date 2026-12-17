@@ -14,6 +14,7 @@ class FakeAsset:
 
     def get(self):
         return self._rows.copy()
+    _get = get
 
 
 def test_read_selected_rows_returns_empty_table_for_no_ids():

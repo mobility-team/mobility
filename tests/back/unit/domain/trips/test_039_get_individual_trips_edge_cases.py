@@ -12,6 +12,7 @@ def test_get_individual_trips_edge_cases_zero_mobile_days(
             self.inputs = {"transport_zones": object()}
         def get(self):
             return {"individuals": "unused.parquet"}
+        _get = get
 
     trips_instance = IndividualYearTrips(population=DummyPopulationAsset(), gwp=DefaultGWP())
     seed_trips_with_minimal_databases(trips_instance)

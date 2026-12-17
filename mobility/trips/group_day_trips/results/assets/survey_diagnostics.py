@@ -78,7 +78,7 @@ class SurveyReferenceComparison(InMemoryAsset):
             group_columns=JOINT_DIMENSIONS,
             value_column="reference_value",
         )
-        scope = (self.demand_groups.get().select(SCOPE_COLUMNS).unique()
+        scope = (self.demand_groups._get().select(SCOPE_COLUMNS).unique()
                  if self.demand_groups is not None else plan_steps.select(SCOPE_COLUMNS).unique())
         reference_by_scope = scope.join(reference_values, how="cross")
 
@@ -117,18 +117,18 @@ class SurveyReferenceComparison(InMemoryAsset):
 
         return _with_string_dimensions(comparison)
 
-    def get(self):
-        resolver = get_current_asset_resolver()
-        if resolver is not None and getattr(resolver, "result_coordinator", None) is not None:
+    def _resolve(self, resolver):
+        if getattr(resolver, "result_coordinator", None) is not None:
             return self.create_and_get_asset()
-        return super().get()
+        return super()._resolve(resolver)
+
 
     def _model_plan_steps(self) -> pl.LazyFrame:
         """Return model plan steps with country and calibration bins."""
-        plan_steps = self.plan_steps.get()
+        plan_steps = self.plan_steps._get()
         if self.demand_groups is not None:
             plan_steps = add_demand_group_columns(
-                plan_steps, self.demand_groups.get(), ["home_zone_id"]
+                plan_steps, self.demand_groups._get(), ["home_zone_id"]
             )
         required_columns = {
             "activity_seq_id",
@@ -167,7 +167,7 @@ class SurveyReferenceComparison(InMemoryAsset):
 
     def _reference_plan_steps(self) -> pl.LazyFrame:
         """Return survey-weighted reference plan steps with calibration bins."""
-        reference_plan_steps = self.reference_plan_steps.get()
+        reference_plan_steps = self.reference_plan_steps._get()
         if "travel_time" in reference_plan_steps.collect_schema().names():
             reference_plan_steps = reference_plan_steps.rename({"travel_time": "time"})
         required_columns = {
@@ -212,8 +212,8 @@ class SurveyReferenceComparison(InMemoryAsset):
 
     def _transport_zone_countries(self) -> pl.LazyFrame:
         """Return inner transport zones and their country."""
-        transport_zones = self.transport_zones.get().drop("geometry", axis=1, errors="ignore")
-        study_area = self.transport_zones.study_area.get().drop("geometry", axis=1, errors="ignore")
+        transport_zones = self.transport_zones._get().drop("geometry", axis=1, errors="ignore")
+        study_area = self.transport_zones.study_area._get().drop("geometry", axis=1, errors="ignore")
         return (
             pl.DataFrame(transport_zones)
             .lazy()
@@ -278,7 +278,7 @@ class SurveyReferenceMarginal(InMemoryAsset):
 
     def create_and_get_asset(self) -> pl.DataFrame:
         """Build the marginal comparison for the requested metric."""
-        comparison = self.comparison.get()
+        comparison = self.comparison._get()
         group_columns = ["country"] + list(self.marginal_columns)
         for column in self.marginal_columns:
             if column not in JOINT_DIMENSIONS:
@@ -323,8 +323,7 @@ class SurveyReferenceMarginal(InMemoryAsset):
 
         return marginal
 
-    def get(self):
-        resolver = get_current_asset_resolver()
-        if resolver is not None and getattr(resolver, "result_coordinator", None) is not None:
+    def _resolve(self, resolver):
+        if getattr(resolver, "result_coordinator", None) is not None:
             return self.create_and_get_asset()
-        return super().get()
+        return super()._resolve(resolver)

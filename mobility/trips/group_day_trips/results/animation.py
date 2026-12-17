@@ -139,7 +139,7 @@ def modal_share_delta_animation(
             zone_values = pl.concat([zone_values.filter(pl.col("mode") != "public_transport"), transit],
                                     how="diagonal_relaxed")
         if inner_zones_only:
-            zones = builder.results.transport_zones.get()
+            zones = builder.results.transport_zones._get()
             inner = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
             global_values = global_values.filter(pl.col(zone_column).cast(pl.String).is_in(inner))
         by_mode = global_values.group_by(pair_keys + ["mode"]).agg(

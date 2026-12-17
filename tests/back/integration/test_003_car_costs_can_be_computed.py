@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 import enum
 import json
 import os
@@ -66,7 +67,7 @@ def test_003_car_costs_can_be_computed(test_data, safe_json):
     )
 
     car = mobility.CarMode(transport_zones)
-    costs = car.travel_costs.get()
+    costs = resolve_for_test(car.travel_costs)
 
     # Some implementations return a DataFrame; others return a dict with paths.
     if isinstance(costs, (str, os.PathLike)):

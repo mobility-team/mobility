@@ -72,7 +72,7 @@ class DetailedCarpoolTravelCostsTable(TravelCostsBase, FileAsset):
         if self.congestion:
             graph = self.car_travel_costs.get_congested_graph_path(self.road_flow_asset)
         else:
-            graph = self.car_travel_costs.modified_path_graph.get()
+            graph = self.car_travel_costs.modified_path_graph._get()
 
         script.run(
             args=[
@@ -125,17 +125,17 @@ class DetailedCarpoolTravelCosts(TravelCostsBase, InMemoryAsset):
         }
         super().__init__(inputs)
 
-    def get(self, congestion: bool = False, road_flow_asset: VehicleODFlowsAsset | None = None) -> pd.DataFrame:
+    def _resolve(self, resolver, congestion: bool = False, road_flow_asset: VehicleODFlowsAsset | None = None) -> pd.DataFrame:
         if congestion and road_flow_asset is not None:
             asset = self.asset_for_road_flows(road_flow_asset)
             if asset is not None:
-                return asset.get()
+                return asset._get()
 
         # Without an explicit road-flow asset, the congested and free-flow
         # carpool costs are the same logical state.
         if self.default_congestion:
-            return self.congested_costs.get()
-        return self.freeflow_costs.get()
+            return self.congested_costs._get()
+        return self.freeflow_costs._get()
     
     
     def asset_for_road_flows(

@@ -4,6 +4,7 @@ from typing import Any
 import networkx as nx
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.cache_policy import CachePolicy
 
 
 def build_asset_graph(
@@ -92,6 +93,28 @@ def build_asset_graph_from_roots(
             canonical_assets[key] = asset
         return canonical_assets[key]
 
+    if not include_node_data:
+        # Execution planning needs one shared walk, not one full traversal per
+        # root. The viewer path below still records each root's run context.
+        visited = set()
+
+        def add_asset(asset):
+            asset = canonical_asset(asset)
+            key = asset_graph_key(asset)
+            graph.add_node(asset)
+            if key in visited:
+                return asset
+            visited.add(key)
+            for input_name, value in asset.inputs.items():
+                for dependency in iter_asset_dependencies(value):
+                    dependency = add_asset(dependency)
+                    graph.add_edge(dependency, asset, input_name=input_name)
+            return asset
+
+        for root_asset in root_assets:
+            add_asset(root_asset)
+        return graph
+
     for root_asset in root_assets:
         root_context = asset_run_context(root_asset)
         root_graph = build_asset_graph(
@@ -157,7 +180,8 @@ def iter_asset_dependencies(
         # invalidate downstream assets.
         if (
             file_assets_only
-            and getattr(value, "is_execution_scoped_cost_asset", False)
+            and is_file_asset(value)
+            and getattr(value, "cache_policy", CachePolicy.PERSISTENT) is not CachePolicy.PERSISTENT
         ):
             for nested in value.inputs.values():
                 yield from iter_asset_dependencies(

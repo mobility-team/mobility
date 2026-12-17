@@ -48,7 +48,7 @@ class ModifiedPathGraph(FileAsset):
         logging.info("Modifying graph...")
 
         self.modify_graph(
-            self.simplified_graph.get(),
+            self.simplified_graph._get(),
             self.speed_modifiers
         )
 
@@ -62,7 +62,7 @@ class ModifiedPathGraph(FileAsset):
          
         script = RScriptRunner(resources.files('mobility.transport.graphs.modified').joinpath('modify_path_graph.R'))
         
-        speed_modifiers = [sm.get() for sm in speed_modifiers]
+        speed_modifiers = [sm._get() for sm in speed_modifiers]
 
         script.run(
             args=[

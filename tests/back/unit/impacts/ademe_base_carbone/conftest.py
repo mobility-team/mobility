@@ -241,6 +241,7 @@ def fake_population_asset(fake_transport_zones) -> Any:
                     "population": [100, 50],
                 }
             )
+        _get = get
 
     return _PopAsset()
 

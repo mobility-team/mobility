@@ -1,4 +1,4 @@
-﻿"""Tests for transactional result exports."""
+"""Tests for transactional result exports."""
 
 from pathlib import Path
 
@@ -202,6 +202,7 @@ def test_network_evaluators_resolve_graph_before_reading_sidecars(tmp_path, eval
             pl.DataFrame({"from": ["a", "a"], "to": ["b", "c"], "dist": [3.0, 5.0]}).write_parquet(self.cache_path.parent / "gdata.parquet")
             pl.DataFrame({"id": ["a", "b", "c"], "ref": ["1", "2", "3"]}).write_parquet(self.cache_path.parent / "gdict.parquet")
             pl.DataFrame({"vertex_id": ["1", "2"], "x": [0.0, 1.0], "y": [0.0, 1.0]}).write_parquet(tmp_path / "g-vertices.parquet")
+        _get = get
 
     graph = Graph()
     lines = graph_lines(graph, public_transport=evaluator_name == "transit")
@@ -218,7 +219,7 @@ def test_network_evaluators_resolve_graph_before_reading_sidecars(tmp_path, eval
 
         costs = SimpleNamespace(modified_path_graph=graph, inputs={"congested_path_graph": graph})
         mode = SimpleNamespace(inputs={"parameters": SimpleNamespace(name="car"), "travel_costs": costs})
-        flow = SimpleNamespace(get=lambda: None)
+        flow = SimpleNamespace(get=lambda: None, _get=lambda: None)
         run = SimpleNamespace(iteration_transport_cost_assets=[SimpleNamespace(congestion_flows=flow, modes=[mode])])
         geometry = CarTrafficEvaluation(SimpleNamespace(modes=[mode], run=run)).calculate(1)
         assert geometry["edge_id"].tolist() == [0]
@@ -247,8 +248,8 @@ def test_car_traffic_uses_selected_step_congestion_and_preserves_edge_ids(monkey
     monkeypatch.setattr(car_traffic_evaluation, "graph_lines", graph_lines)
     costs = SimpleNamespace(modified_path_graph=free_graph, asset_for_road_flows=asset_for_road_flows)
     mode = SimpleNamespace(inputs={"parameters": SimpleNamespace(name="car"), "travel_costs": costs})
-    runs = [SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: None), modes=[]),
-            SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: road_flows), modes=[mode])]
+    runs = [SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: None, _get=lambda: None), modes=[]),
+            SimpleNamespace(congestion_flows=SimpleNamespace(get=lambda: road_flows, _get=lambda: road_flows), modes=[mode])]
     result = car_traffic_evaluation.CarTrafficEvaluation(
         SimpleNamespace(modes=[], run=SimpleNamespace(iteration_transport_cost_assets=runs))
     ).calculate(2)
@@ -314,8 +315,8 @@ def test_routing_resolves_graph_and_zones_before_reading_them(monkeypatch, tmp_p
     from mobility.trips.group_day_trips.evaluation.routing_evaluation import RoutingEvaluation
 
     resolved = []
-    graph = SimpleNamespace(cache_path=tmp_path / "graph", get=lambda: resolved.append("graph"))
-    zones = SimpleNamespace(get=lambda: resolved.append("zones"))
+    graph = SimpleNamespace(cache_path=tmp_path / "graph", get=lambda: resolved.append("graph"), _get=lambda: resolved.append("graph"))
+    zones = SimpleNamespace(get=lambda: resolved.append("zones"), _get=lambda: resolved.append("zones"))
     evaluator = RoutingEvaluation(SimpleNamespace(modes=[], transport_zones=zones))
     monkeypatch.setattr(evaluator, "get_mode_graph", lambda *args: graph)
 
@@ -355,7 +356,7 @@ def test_reference_and_route_coordinates_match_zones_in_either_crs(crs):
     cost_rows = cost_evaluator.join_transport_zone_ids(cost_evaluator.convert_to_dataframe([cost]), zones)
     routing = RoutingEvaluation(None)
     route_rows = routing.join_transport_zone_info(
-        routing.convert_to_dataframe([route]), SimpleNamespace(get=lambda: zones),
+        routing.convert_to_dataframe([route]), SimpleNamespace(get=lambda: zones, _get=lambda: zones),
     )
     assert cost_rows.select("from", "to").rows() == [("a", "b")]
     assert route_rows.select("from", "to").rows() == [("a", "b")]

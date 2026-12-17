@@ -71,13 +71,13 @@ class CongestedPathGraph(FileAsset):
             cch_graph_path = ""
             enable_congestion = False
         else:
-            vehicle_flows.get()
+            vehicle_flows._get()
             flows_file_path = vehicle_flows.cache_path
-            cch_graph_path = self.inputs["cch_graph"].get()
+            cch_graph_path = self.inputs["cch_graph"]._get()
             enable_congestion = True
 
         self.load_graph(
-            self.inputs["modified_graph"].get(),
+            self.inputs["modified_graph"]._get(),
             self.inputs["transport_zones"].cache_path,
             enable_congestion,
             flows_file_path,

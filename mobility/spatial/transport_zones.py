@@ -12,6 +12,7 @@ from shapely.geometry import Point
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.spatial.study_area import StudyArea, StudyAreaParameters
 from mobility.spatial.osm import OSMData
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
@@ -58,6 +59,8 @@ class TransportZones(FileAsset):
         Create and retrieve transport zones with the given inputs.
 
     """
+    cache_policy = CachePolicy.PERSISTENT
+
 
     def __init__(
             self,
@@ -165,7 +168,7 @@ class TransportZones(FileAsset):
         logging.info("Creating transport zones...")
         
         study_area_fp = self.study_area.cache_path["polygons"]
-        osm_buildings_fp = self.osm_buildings.get()
+        osm_buildings_fp = self.osm_buildings._get()
 
         if self.inputs["parameters"].backend == "r":
             self.create_transport_zones_with_r(study_area_fp, osm_buildings_fp)
@@ -306,7 +309,7 @@ class TransportZones(FileAsset):
                 raise ValueError("Some transport zones have no country.")
             return transport_zones
 
-        study_area = self.study_area.get()[["local_admin_unit_id", "country"]].drop_duplicates()
+        study_area = self.study_area._get()[["local_admin_unit_id", "country"]].drop_duplicates()
         transport_zones = transport_zones.merge(study_area, on="local_admin_unit_id", how="left")
         if transport_zones["country"].isna().any():
             raise ValueError("Some transport zones could not be matched to a country.")

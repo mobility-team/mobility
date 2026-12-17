@@ -1,3 +1,4 @@
+from batch_test_support import resolve_for_test
 from types import SimpleNamespace
 import pytest
 
@@ -262,7 +263,7 @@ def test_build_asset_graph_reports_missing_cached_and_stale_assets(tmp_path):
         cache_folder=tmp_path,
     )
 
-    cached.get()
+    resolve_for_test(cached)
     stale.create_and_get_asset()
     stale.hash_path.write_text("old-inputs", encoding="utf-8")
 
@@ -301,7 +302,7 @@ def test_asset_graph_cytoscape_elements_can_be_filtered(tmp_path):
         children=[missing, cached],
         cache_folder=tmp_path,
     )
-    cached.get()
+    resolve_for_test(cached)
 
     graph = build_asset_graph(parent)
     elements = asset_graph_cytoscape_elements(graph)
