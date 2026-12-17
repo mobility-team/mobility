@@ -419,8 +419,46 @@ codes are mapped where the configured INSEE/BFS mapping permits it; other
 foreign and missing codes remain unresolved. The source and mapping are
 retrieved on first use and the prepared result is cached.
 
-This is a reference table, not a model comparison. Mobility chooses work
-destinations in daily plans and has no usual-workplace assignment covering
-employed residents who do not work on the selected day. Work opportunities use
-related French census job counts, so a future comparison would not be fully
-independent of census inputs.
+To compare with a configured grouped day-trip model, request an estimate in a
+batch. This reads the final selected plans for each scenario and replication.
+
+```python
+comparison = mobility.batch(
+    workplaces=mobility.outputs.usual_workplace_comparison(
+        day_trips, home_communes=["fr-87085"]
+    ),
+).compute()["workplaces"]
+print(comparison["pairs"])
+print(comparison["coverage"])
+```
+
+The estimate uses the INSEE 2019 employed resident count for each home commune.
+For each weighted daily plan with a work stop, it selects the longest work
+activity; ties use the earliest sequence step. It applies the resulting
+weighted destination shares to the commune's employed resident count for each
+replication, then averages those counts. The modelled estimate is not a
+persistent workplace assignment. It assumes workers with a work activity in the
+selected day represent the workplace distribution of all employed residents.
+There is no model estimate for an origin without work plans, employment counts,
+or home zones. A cutout or a visibly partial commune is rejected.
+
+For example, if a commune has 600 employed residents and the model work-plan
+weights are 70% within the commune and 30% elsewhere, the estimated counts are:
+
+| Workplace | Model people | Model share |
+| --- | ---: | ---: |
+| Home commune | 420 | 70% |
+| Another commune | 180 | 30% |
+
+`pairs` gives reference and estimated people, their shares, the signed gap
+(model minus reference), and the number of contributing replications. Shares
+use the full employed or reference resident totals, including unresolved
+destinations. `per_replication` retains known destinations for each replication;
+`coverage` gives employed totals, work-plan weights, unresolved model people
+and the availability status. An absent pair is only set to zero where that
+side has no unresolved destinations. Check coverage before interpreting gaps.
+
+The model uses related census job counts as work opportunities. The reference
+therefore does not provide a fully independent comparison. Existing work flows
+remain available for country and mode inputs, and daily OD flows describe
+trips rather than usual workplaces.
