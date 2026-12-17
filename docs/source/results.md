@@ -131,20 +131,90 @@ include modeled and expected values or probabilities, while scalar views return
 a column named for the requested view. `epsilon` defaults to `1e-9` for
 calibration and trip-count loss and `1e-12` for entropy.
 
-## Comparing scenarios
+## Comparing trip metrics with the input survey
 
-Compare scenarios within one configured model using a scenario reference:
+Use `compare_with="survey"` with `trip_count`, `travel_distance` or
+`travel_time` to see model and survey values in the same table. Mobility uses
+the configured survey for each country and the model's day type.
 
 ```python
-mobility.outputs.trip_count(day_trips,
-    by_zone="home_zone", by_variable="mode", steps=[1, 2],
-    reference=("scenario", "default"),
-)
+results = mobility.batch(
+    trip_rate=mobility.outputs.trip_count(
+        day_trips, normalize_by="person_count", compare_with="survey",
+    ),
+    coverage=mobility.outputs.survey_reference_population_coverage(day_trips),
+).compute()
 ```
 
-Each replication is compared with the same replication of the reference
-scenario. The result reports the mean and sample standard deviation of paired
-absolute and relative gaps, plus the number of contributing pairs. Relative
+In the example, `trip_rate` is in trips per resident of the study population.
+The signed gap is the model value minus the survey value. The relative gap is
+that difference divided by the survey value, or null when the survey value is
+zero. For `normalize_by="metric_total"`, both shares are fractions and
+`gap_pp` is their difference in percentage points.
+
+The coverage table is numeric and has one row per home zone. Mobility first
+tries the same urban-area category, socio-professional category and household
+car ownership. It then pools across urban-area categories, across both urban-area
+and socio-professional categories, or across the whole country for that day
+type. The coverage table gives the represented population at each level.
+
+The current survey preparation builds diaries from trip records and does not
+retain observed stay-home days. The reference therefore uses the survey's
+separate immobility estimates by country, socio-professional category and day
+type. The `reference_uses_immobility_estimate` column identifies this case.
+This estimates travel for the represented population; it is not the same as
+weighting all observed respondent days. The immobility data
+have no separate estimate for each urban-area and car ownership group.
+If eligible survey days or required immobility estimates are unavailable,
+the survey value and gap are null and `reference_status` indicates the reason.
+
+The table gives the source and its role. Matching the input survey shows how
+closely the model reproduces a source used to supply activity schedules.
+It is a comparison of the model with that input.
+
+## Comparing scenarios
+
+Compare a policy with an enabled reference scenario from the same model:
+
+```python
+comparison = mobility.batch(
+    trips=mobility.outputs.trip_count(
+        day_trips, scenario="project", by_variable="mode",
+        compare_with=mobility.Scenario(name="default"),
+    ),
+).compute()["trips"]
+```
+
+This example assumes `day_trips` declares enabled `default` and `project`
+scenarios. The table matches replications, steps, day types and sensitivity
+cases. It reports both means, their difference (`gap`), its paired sample
+standard deviation (`gap_std`), and the number of contributing pairs
+(`n_pairs`). For totals, `relative_gap` is the difference between the means divided by the
+reference mean. For example, pairs of 10 to 20 and 100 to 80 trips give means
+of 55 baseline and 50 policy trips, a change of -5 trips, a relative change of
+`(50 - 55) / 55 = -9.1%`, two pairs, and a paired standard deviation of 21.2 trips.
+This can differ from the average of percentages
+calculated separately for each seed. A zero reference mean gives a null
+relative gap, but those pairs still contribute to the means and count. A pair
+with an undefined value is excluded from both means; a group with no defined
+pairs has null means and zero pairs. The sample standard deviation is null
+when fewer than two pairs contribute.
+
+For metric-total shares, the means remain fractions. `gap_pp` and `gap_std_pp`
+give the paired mean change and its sample standard deviation in percentage
+points, with no relative-change statistic. For example, 20% to 25% is a
+change of +5 percentage points.
+
+`compare_with` supports summary tables for `trip_count`, `travel_distance`
+and `travel_time`. Select one scenario with `scenario`, or omit it to include
+all scenarios, including the reference. It supports totals and metric-total
+shares for the study area; person normalization and zone-normalized shares
+are not yet supported. Plots, per-replication tables and explicit reference
+sensitivity cases still use the tuple reference API described below.
+
+The older `reference=("scenario", "default")` tables keep their existing
+results during the warning period. Each replication is compared with the same
+replication of the reference scenario, and their relative gaps are averaged. Relative
 gaps use the signed reference as the denominator and are undefined when it is
 zero. `n_pairs` counts all pairs, while `n_relative_pairs` counts pairs with a
 defined relative gap. Standard deviations are undefined with fewer than two

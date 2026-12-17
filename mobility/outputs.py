@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import inspect
+import warnings
 from typing import Any
 
 import pandas as pd
@@ -9,8 +10,11 @@ import polars as pl
 
 from mobility.activities.work.estimated_workplaces import EstimatedWorkplaces
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.scenarios import Scenario
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.transport.costs.transport_costs import TransportCosts
+from mobility.surveys import SurveyPlanAssets
+from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import PopulationWeightedSurveyReferenceSteps
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.scoped_tables import ScopedRunTable
 
@@ -43,12 +47,45 @@ class Output:
         return scenario
 
 
+def _prepare_scenario_comparison(output, options):
+    """Validate the public comparison and warn for replaceable old calls."""
+    comparison = options.get("compare_with")
+    reference = options.get("reference")
+    if comparison is not None:
+        if reference is not None:
+            raise ValueError("Use either reference or compare_with, not both.")
+        if not isinstance(comparison, Scenario):
+            raise TypeError("compare_with must be a Scenario.")
+        if not comparison.enabled or comparison.name not in output.model.scenarios:
+            raise ValueError("compare_with must name an enabled scenario in this model.")
+    elif (isinstance(reference, tuple) and len(reference) == 2
+          and reference[0] == "scenario" and options.get("output", "table") == "table"
+          and not options.get("per_replication", False)
+          and options.get("reference_view", "gap") == "gap"
+          and options.get("change", "absolute") == "absolute"
+          and options.get("normalize_by") != "person_count"
+          and not (options.get("normalize_by") == "metric_total" and options.get("normalize_scope") == "zone")
+          and not isinstance(options.get("scenarios"), (tuple, list))):
+        result_description = (
+            "its change is reported in percentage points."
+            if options.get("normalize_by") == "metric_total" else
+            "its relative gap compares the two means, rather than averaging pair percentages."
+        )
+        warnings.warn(
+            f"Scenario tuple references will change in a future release. Use "
+            f"compare_with=Scenario(name={reference[1]!r}) for a side-by-side table; "
+            + result_description,
+            FutureWarning, stacklevel=3,
+        )
+
+
 class MetricOutput(Output):
     """A metric depending on a grouped day-trip simulation."""
 
     def bind(self):
         scenario = self._validate_model()
         options = dict(self.options)
+        _prepare_scenario_comparison(self, options)
         selected = options.pop("scenario")
         if selected is not None:
             if "scenarios" in options:
@@ -93,6 +130,8 @@ class ConfiguredOutput(Output):
     def bind(self):
         scenario = self._validate_model()
         options = dict(self.options)
+        if self.kind == "travel_distance":
+            _prepare_scenario_comparison(self, options)
         options.pop("scenario")
         if self.kind in _TABLE_OUTPUTS:
             return TableOutput(self.kind, self.model, self.options).bind()
@@ -150,6 +189,42 @@ class ParametersOutput(Output):
 
     def resolve(self, assets):
         return assets[0][1]._get()
+
+
+class SurveyReferencePopulationCoverageOutput(Output):
+    """Survey support by home zone, without running the trip simulation."""
+
+    def bind(self):
+        self.model._validate_model_scope()
+        surveys = self.model._prepare_surveys(self.model.population, self.model.surveys)
+        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                 for mode in self.model.modes]
+        survey_assets = SurveyPlanAssets(
+            surveys=surveys, activities=self.model.activities, modes=modes,
+        )
+        reference = PopulationWeightedSurveyReferenceSteps(
+            population=self.model.population, survey_plan_assets=survey_assets,
+            is_weekday=self.model.day_type == "weekday",
+            exhaustive_fallback=True,
+        )
+        return None, None, ((None, reference),)
+
+    def resolve(self, assets):
+        coverage = assets[0][1].population_coverage
+        return (
+            coverage.group_by("home_zone_id")
+            .agg(
+                pl.col("n_persons").filter(pl.col("support") == "exact").sum().alias("exact_match_population"),
+                pl.col("n_persons").filter(pl.col("support").is_in(
+                    ["fallback", "fallback_car_ownership", "fallback_country"]
+                )).sum().alias("fallback_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback").sum().alias("fallback_city_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback_car_ownership").sum().alias("fallback_car_ownership_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback_country").sum().alias("fallback_country_population"),
+                pl.col("n_persons").filter(pl.col("support") == "uncovered").sum().alias("uncovered_population"),
+            )
+            .sort("home_zone_id")
+        )
 
 
 class TransportCostsOutput(Output):
@@ -212,14 +287,43 @@ class AssetOutput(Output):
         return assets[0][1]._get()
 
 
+def survey_reference_population_coverage(model):
+    """Return survey coverage as population counts for each home zone.
+
+    Use this output before simulation or in the same batch as travel indicators::
+
+        coverage = mobility.batch(
+            coverage=mobility.outputs.survey_reference_population_coverage(model),
+        ).compute()["coverage"]
+
+    Filter home_zone_id to the same zones as the comparison. For example, a
+    zone may have exact_match_population=100, fallback_population=50 and
+    uncovered_population=0. Missing categories are reported as zero.
+    """
+    return SurveyReferencePopulationCoverageOutput("survey_reference_population_coverage", model, {})
+
+
+def _survey_comparison_options(options):
+    """Route survey comparisons through the survey metric reduction."""
+    comparison = options.get("compare_with")
+    if comparison == "survey":
+        if options.get("reference") is not None or "reference_view" in options:
+            raise ValueError("Use compare_with without the old reference or reference_view arguments.")
+        options.pop("compare_with")
+        options["_survey_comparison"] = True
+    elif comparison is None:
+        options.pop("compare_with", None)
+    return options
+
+
 def trip_count(model, *, scenario=None, steps="last", **options):
     """Count trips for a selected scenario and simulation step."""
-    return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **options})
+    return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
 
 
 def travel_time(model, *, scenario=None, steps="last", **options):
     """Calculate travel time for a selected scenario and simulation step."""
-    return MetricOutput("travel_time", model, {"scenario": scenario, "steps": steps, **options})
+    return MetricOutput("travel_time", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
 
 
 def plan_steps(model, *, scenario=None, steps="last", columns=None):
@@ -251,7 +355,7 @@ def parameters(model, *, recursive=True):
 
 def travel_distance(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
     """Calculate represented travel distance."""
-    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
+    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **_survey_comparison_options(options)}})
 
 
 def cost(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):

@@ -78,8 +78,8 @@ class _FakeSurveyPlanAssets:
 
 
 class _FakeSurvey:
-    def __init__(self, country: str):
-        self.inputs = {"parameters": SimpleNamespace(country=country)}
+    def __init__(self, country: str, name: str = "survey"):
+        self.inputs = {"parameters": SimpleNamespace(country=country, survey_name=name)}
 
 
 class _AssetBox(BaseModel):
@@ -276,6 +276,28 @@ def test_group_day_trips_wrapper_raises_when_population_country_has_no_matching_
         wrapper._run_for_scenario("weekday")
 
 
+def test_group_day_trips_rejects_multiple_surveys_before_preparing_assets(monkeypatch):
+    _patch_group_day_trips_wrapper(monkeypatch)
+    def unexpected_preparation(**kwargs):
+        pytest.fail("Survey assets should not be prepared when survey selection is ambiguous")
+    monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", unexpected_preparation)
+    wrapper = PopulationGroupDayTrips(
+        population=_make_population("fr"), modes=[object()], activities=[object()],
+        surveys=[_FakeSurvey("fr", "fr-EMP-2019"), _FakeSurvey("fr", "fr-ENTD-2008")],
+    )
+    with pytest.raises(ValueError, match="country fr: fr-EMP-2019, fr-ENTD-2008.*exactly one"):
+        wrapper._run_for_scenario("weekday")
+
+
+def test_group_day_trips_selects_one_survey_for_each_country(monkeypatch):
+    _patch_group_day_trips_wrapper(monkeypatch)
+    surveys = [_FakeSurvey("fr"), _FakeSurvey("be")]
+    wrapper = PopulationGroupDayTrips(
+        population=_make_population("fr", "be"), modes=[object()], activities=[object()], surveys=surveys,
+    )
+    assert wrapper._run_for_scenario("weekday").survey_plan_assets.surveys == surveys
+
+
 def test_group_day_trips_wrapper_warns_when_some_surveys_will_not_be_used(monkeypatch):
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda self, modes: modes)
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
@@ -291,7 +313,7 @@ def test_group_day_trips_wrapper_warns_when_some_surveys_will_not_be_used(monkey
             population=_make_population("fr"),
             modes=[object()],
             activities=[object()],
-            surveys=[_FakeSurvey("fr"), _FakeSurvey("be")],
+            surveys=[_FakeSurvey("fr"), _FakeSurvey("be"), _FakeSurvey("be")],
         )
         weekday_run = wrapper._run_for_scenario("weekday")
 

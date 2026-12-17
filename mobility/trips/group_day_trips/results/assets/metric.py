@@ -63,7 +63,7 @@ class Metric(FileAsset):
         inputs = {
             # Result reductions include empty seeds and normalize each seed
             # before averaging, so older metric files must be recomputed.
-            "version": 8,
+            "version": 9,
             "name": name,
             "dependencies": tuple(dependencies),
             "query": query,
