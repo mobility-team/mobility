@@ -2107,9 +2107,9 @@ def test_whole_plan_reuse_is_reproducible_after_behavior_change(test_data, monke
     for enabled in (False, True, True):
         monkeypatch.setattr(coordinator_module, "WholePlanMemoryBudget",
                             lambda: WholePlanMemoryBudget(max_bytes=3 * 1024**3 if enabled else 0))
-        experiment = setup.experiment("weekday", scenarios=["default", "project"], replication=0)
+        model = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
         with asset_resolution_context():
-            experiment.run("weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+            _test_run(model, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
     assert 2 in reuse_calls, "Reuse must run after the behavior-change phase starts."
     assert len(states) == 6
     # Current ordering is stable on this small case; other datasets may draw
