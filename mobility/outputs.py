@@ -244,14 +244,27 @@ def survey_reference_population_coverage(model):
     return SurveyReferencePopulationCoverageOutput("survey_reference_population_coverage", model, {})
 
 
+def _survey_comparison_options(options):
+    """Route survey comparisons through the survey metric reduction."""
+    comparison = options.get("compare_with")
+    if comparison == "survey":
+        if options.get("reference") is not None or "reference_view" in options:
+            raise ValueError("Use compare_with without the old reference or reference_view arguments.")
+        options.pop("compare_with")
+        options["_survey_comparison"] = True
+    elif comparison is None:
+        options.pop("compare_with", None)
+    return options
+
+
 def trip_count(model, *, scenario=None, steps="last", **options):
     """Count trips for a selected scenario and simulation step."""
-    return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **options})
+    return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
 
 
 def travel_time(model, *, scenario=None, steps="last", **options):
     """Calculate travel time for a selected scenario and simulation step."""
-    return MetricOutput("travel_time", model, {"scenario": scenario, "steps": steps, **options})
+    return MetricOutput("travel_time", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
 
 
 def plan_steps(model, *, scenario=None, steps="last", columns=None):
@@ -283,7 +296,7 @@ def parameters(model, *, recursive=True):
 
 def travel_distance(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
     """Calculate represented travel distance."""
-    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
+    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **_survey_comparison_options(options)}})
 
 
 def cost(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):

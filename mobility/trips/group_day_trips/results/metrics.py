@@ -245,20 +245,10 @@ class GroupDayTripsResultMetrics:
         max_line_width: float = 8.0,
         min_line_width: float = 0.1,
         change: str = "absolute",
-        compare_with: Literal["survey"] | None = None,
         _require_completed_steps: bool = False,
+        _survey_comparison: bool = False,
     ) -> Metric | RenderedRequest:
         """Declare a metric table or plot for later execution."""
-        survey_comparison = compare_with == "survey"
-        if compare_with is not None:
-            if not survey_comparison:
-                raise ValueError('This comparison accepts compare_with="survey".')
-            if reference is not None or reference_view != "gap":
-                raise ValueError("Use compare_with without the old reference or reference_view arguments.")
-            if output != "table" or per_replication or change != "absolute":
-                raise ValueError("Survey comparisons currently support summary tables.")
-            if normalize_by is not None and normalize_scope is None:
-                normalize_scope = "study_area"
         if isinstance(reference, tuple) and reference and reference[0] == "model":
             raise ValueError("Model references have been removed; use a scenario reference within this model.")
         if change not in {"absolute", "relative"}:
@@ -316,6 +306,12 @@ class GroupDayTripsResultMetrics:
                 + ", ".join(sorted(METRIC_SPECS))
                 + "."
             )
+        survey_comparison = _survey_comparison
+        if survey_comparison:
+            if output != "table" or per_replication:
+                raise ValueError("Survey comparisons currently support summary tables.")
+            if normalize_by is not None and normalize_scope is None:
+                normalize_scope = "study_area"
         self._validate_metric_arguments(
             quantity=spec.quantity,
             indicator=spec.indicator,

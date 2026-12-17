@@ -5488,6 +5488,8 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
     ]
     model = PopulationGroupDayTrips(population=object(), modes=modes, activities=[], surveys=[])
     monkeypatch.setattr(model._coordinator, "bind_inputs", lambda: ())
+    with pytest.raises(ValueError, match="without the old reference"):
+        mobility.outputs.trip_count(model, compare_with="survey", reference="external")
     batch = mobility.batch(
         count=mobility.outputs.trip_count(model, compare_with="survey", normalize_by="person_count"),
         shares=mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode",
