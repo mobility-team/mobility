@@ -45,7 +45,7 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
             gtfs_reference_date="2026-01-01",
             gtfs_sources_folder=gtfs_sources_folder,
             # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253"],
+            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
             # Prefer the regional feed, then the other overlapping feeds.
             gtfs_feed_priority=[
                 "transport_data_gouv:82321",
@@ -65,8 +65,8 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
         surveys=[emp],
         parameters=GroupDayTripsParameters(
             run=GroupDayTripsRunParameters(
-                n_iterations=1,
-                n_iter_per_cost_update=0,
+                n_steps=1,
+                n_steps_per_cost_update=0,
             ),
             periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             destination_sequences=GroupDayTripsDestinationSequenceParameters(
@@ -80,6 +80,6 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
         ),
     )
 
-    plan_steps = group_day_trips.run("weekday").get()["plan_steps"].collect()
+    plan_steps = group_day_trips.run("weekday").table("plan_steps")
 
     assert plan_steps.height > 0
