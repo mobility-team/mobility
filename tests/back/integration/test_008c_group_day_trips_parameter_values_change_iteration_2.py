@@ -10,7 +10,6 @@ from mobility.trips.group_day_trips import (
     GroupDayTripsModeSequenceParameters,
     GroupDayTripsOutputParameters,
     GroupDayTripsParameters,
-    GroupDayTripsPeriodParameters,
     GroupDayTripsRunParameters,
     PopulationGroupDayTrips,
 )
@@ -77,7 +76,6 @@ def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, gtf
                 n_steps_per_cost_update=0,
                 seed=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             outputs=GroupDayTripsOutputParameters(
                 cache_step_events=True,
             ),
@@ -112,7 +110,6 @@ def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, gtf
                 n_steps_per_cost_update=0,
                 seed=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             outputs=GroupDayTripsOutputParameters(
                 cache_step_events=True,
             ),
@@ -127,8 +124,8 @@ def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, gtf
         ),
     )
 
-    static_run = static._cohort_run("weekday")
-    dynamic_run = dynamic._cohort_run("weekday")
+    static_run = static._run_for_scenario("weekday")
+    dynamic_run = dynamic._run_for_scenario("weekday")
 
     assert dynamic_run.initial_iteration_state.inputs_hash == static_run.initial_iteration_state.inputs_hash
     # The coordinated run identity includes the full scenario and its future

@@ -7,6 +7,7 @@ from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.trips.group_day_trips.evaluation.calibration_plan_steps import (
     distance_bin_expr,
+    left_closed_bins,
     time_bin_expr,
 )
 
@@ -41,11 +42,15 @@ class SurveyReferenceComparison(InMemoryAsset):
         reference_plan_steps: Asset,
         transport_zones: Asset,
         demand_groups: Asset | None = None,
+        fill_missing: bool = True,
+        time_bin_breaks: tuple[float, ...] | None = None,
     ) -> None:
         self.plan_steps = plan_steps
         self.reference_plan_steps = reference_plan_steps
         self.transport_zones = transport_zones
         self.demand_groups = demand_groups
+        self.fill_missing = fill_missing
+        self.time_bin_breaks = time_bin_breaks
 
         inputs = {
             "version": 5,
@@ -53,6 +58,8 @@ class SurveyReferenceComparison(InMemoryAsset):
             "reference_plan_steps": reference_plan_steps,
             "transport_zones": transport_zones,
                 "demand_groups": demand_groups,
+                "fill_missing": fill_missing,
+                "time_bin_breaks": time_bin_breaks,
         }
         super().__init__(inputs)
 
@@ -71,7 +78,8 @@ class SurveyReferenceComparison(InMemoryAsset):
             group_columns=JOINT_DIMENSIONS,
             value_column="reference_value",
         )
-        scope = plan_steps.select(SCOPE_COLUMNS).unique()
+        scope = (self.demand_groups.get().select(SCOPE_COLUMNS).unique()
+                 if self.demand_groups is not None else plan_steps.select(SCOPE_COLUMNS).unique())
         reference_by_scope = scope.join(reference_values, how="cross")
 
         comparison = (
@@ -89,8 +97,6 @@ class SurveyReferenceComparison(InMemoryAsset):
                 mode=pl.col("mode").cast(pl.String),
                 distance_bin=pl.col("distance_bin").cast(pl.String),
                 time_bin=pl.col("time_bin").cast(pl.String),
-                model_value=pl.col("model_value").fill_null(0.0),
-                reference_value=pl.col("reference_value").fill_null(0.0),
             )
             .select(
                 [
@@ -103,6 +109,11 @@ class SurveyReferenceComparison(InMemoryAsset):
                 ]
             )
         )
+
+        if self.fill_missing:
+            comparison = comparison.with_columns(
+                pl.col("model_value").fill_null(0.0), pl.col("reference_value").fill_null(0.0),
+            )
 
         return _with_string_dimensions(comparison)
 
@@ -150,7 +161,7 @@ class SurveyReferenceComparison(InMemoryAsset):
                 time=pl.col("time").cast(pl.Float64),
                 n_persons=pl.col("n_persons").cast(pl.Float64),
                 distance_bin=distance_bin_expr("distance"),
-                time_bin=time_bin_expr("time"),
+                time_bin=self._time_bin(),
             )
         )
 
@@ -190,9 +201,14 @@ class SurveyReferenceComparison(InMemoryAsset):
                 time=pl.col("time").cast(pl.Float64),
                 n_persons=pl.col("n_persons").cast(pl.Float64),
                 distance_bin=distance_bin_expr("distance"),
-                time_bin=time_bin_expr("time"),
+                time_bin=self._time_bin(),
             )
         )
+
+    def _time_bin(self) -> pl.Expr:
+        if self.time_bin_breaks is None:
+            return time_bin_expr("time")
+        return left_closed_bins(pl.col("time") * 60.0, list(self.time_bin_breaks)).cast(pl.String)
 
     def _transport_zone_countries(self) -> pl.LazyFrame:
         """Return inner transport zones and their country."""

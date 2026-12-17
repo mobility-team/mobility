@@ -436,6 +436,12 @@ def plot_metric_flows_by_zone(
     min_share: float | None = None,
     max_line_width: float = 8.0,
     min_line_width: float = 0.1,
+    flow_color: str | None = None,
+    flow_opacity: float = 0.35,
+    zones_color: str | None = None,
+    label_data=None,
+    label_sizes: tuple[float, float, float] = (10, 6, 4),
+    label_color: str | None = None,
 ) -> go.Figure:
     """Plot an OD metric as proportional-width flow lines."""
     if values.is_empty():
@@ -465,6 +471,12 @@ def plot_metric_flows_by_zone(
         min_share=min_share,
         max_line_width=max_line_width,
         min_line_width=min_line_width,
+        flow_color=flow_color,
+        flow_opacity=flow_opacity,
+        zones_color=zones_color,
+        label_data=label_data,
+        label_sizes=label_sizes,
+        label_color=label_color,
     )
 
 
@@ -500,8 +512,75 @@ def plot_activity_duration_distribution(
     )
     apply_report_layout(fig, title="Activity duration distribution")
     fig.update_layout(width=width, height=height, legend_title_text=None)
-    fig.update_yaxes(tickformat=".0%")
+    fig.update_yaxes(matches=None, showticklabels=True, tickformat=".0%")
+    fig.update_xaxes(matches=None, showticklabels=True)
     return fig
+
+
+def plot_travel_indicators(values: pl.DataFrame, *, dimension: str, width: int, height: int,
+                           scope_columns: list[str] | None = None) -> go.Figure:
+    """Plot the three weighted survey comparisons with independent axes."""
+    labels = {"n_trips": "Trips", "time": "Travel time", "distance": "Distance"}
+    scope_columns = scope_columns or []
+    data = values.unpivot(
+        index=scope_columns + [dimension, "variable"], on=["value", "value_ref"],
+        variable_name="source", value_name="indicator_value",
+    ).with_columns(
+        pl.col("source").replace_strict({"value": "Model", "value_ref": "Survey"}),
+        pl.col("variable").replace_strict(labels).alias("indicator"),
+        pl.col("indicator_value").fill_null(0.0),
+        pl.col(dimension).cast(pl.String),
+    )
+    facet_row = None
+    if scope_columns:
+        data = data.with_columns(pl.concat_str(scope_columns, separator=" / ").alias("scope_label"))
+        if data["scope_label"].n_unique() > 1:
+            facet_row = "scope_label"
+    figure = px.bar(
+        data.to_pandas(), x=dimension, y="indicator_value", color="source", facet_col="indicator",
+        facet_row=facet_row, barmode="group", facet_col_spacing=0.06,
+        category_orders={"source": ["Survey", "Model"], "indicator": list(labels.values())},
+        color_discrete_map={"Survey": MOBILITY_COLORS["survey"], "Model": MOBILITY_COLORS["model"]},
+        labels={dimension: dimension.replace("_", " ").capitalize(), "indicator_value": "Value", "source": ""},
+        width=width, height=height,
+    )
+    apply_report_layout(figure)
+    figure.update_layout(
+        title_text=None, paper_bgcolor=MOBILITY_COLORS["background"], plot_bgcolor=MOBILITY_COLORS["background"],
+        margin={"l": 65, "r": 20, "t": 35, "b": 120},
+        legend={"orientation": "h", "x": 0.0, "y": -0.22, "xanchor": "left", "yanchor": "top",
+                "bgcolor": "rgba(255,255,255,0.9)"},
+    )
+    figure.for_each_annotation(lambda annotation: annotation.update(text=annotation.text.split("=", 1)[-1], font_size=12))
+    figure.update_yaxes(matches=None, showticklabels=True, showgrid=True, gridcolor=MOBILITY_COLORS["grid"], zeroline=False)
+    figure.update_xaxes(showgrid=False, zeroline=False, tickangle=45)
+    return figure
+
+
+def _activity_time_colors(labels: list[str]) -> dict[str, str]:
+    fixed = {
+        "home": "#7f8c8d", "work": "#355CDE", "studies": "#FFBE3D", "shopping": "#E88AF2",
+        "other": "#B8E986", "leisure": "#FF5C8A", "in_transit:car": "#4D4D4D",
+        "in_transit:carpool": "#8C8C8C", "in_transit:walk": "#5F7F73",
+        "in_transit:bicycle": "#0B5A66", "in_transit:public_transport": "#EF4B3E",
+        "in_transit:car/public_transport/walk": "#EF4B3E",
+        "in_transit:bicycle/public_transport/walk": "#D7191C",
+        "in_transit:walk/public_transport/walk": "#F06A5A", "in_transit:other": "#7E6F9A",
+    }
+    palette = px.colors.qualitative.Safe + px.colors.qualitative.Bold + px.colors.qualitative.Set3
+    colors = {}
+    index = 0
+    for label in labels:
+        if label in fixed:
+            colors[label] = fixed[label]
+            continue
+        while index < len(palette) and palette[index] in colors.values():
+            index += 1
+        if index >= len(palette):
+            index = 0
+        colors[label] = palette[index]
+        index += 1
+    return colors
 
 
 def plot_activity_time_series(
@@ -510,33 +589,67 @@ def plot_activity_time_series(
     scenario_titles: dict[str, str] | None = None,
     width: int = 980,
     height: int = 560,
+    plot_mode: str = "stacked",
 ) -> go.Figure:
     """Plot activity occupancy over the day."""
     if values.is_empty():
         raise ValueError("No rows are available to plot.")
     plot_values = _with_scenario_label_column(values, scenario_titles)
-    fig = px.area(
-        plot_values.to_pandas(),
-        x="time_label",
-        y="n_persons",
-        color="label",
-        facet_row="source",
-        facet_col="scenario_label",
-        labels={
-            "time_label": "Time",
-            "n_persons": "Persons",
-            "label": "Activity",
-            "scenario_label": "Scenario",
-        },
-    )
-    fig.for_each_annotation(
-        lambda annotation: annotation.update(
-            text=annotation.text.replace("source=", "").replace("scenario_label=", "")
+    if plot_mode == "activity_panels":
+        plot_values = plot_values.filter(~pl.col("label").str.starts_with("in_transit:"))
+        if plot_values.is_empty():
+            raise ValueError("No activity rows are available to plot.")
+        plot_values = plot_values.with_columns(
+            pl.when(pl.col("source").is_in(["model", "observed"]))
+            .then(pl.lit("Model")).when(pl.col("source") == "survey")
+            .then(pl.lit("Survey")).otherwise(pl.col("source")).alias("source"),
         )
-    )
+        if plot_values["scenario_label"].n_unique() > 1:
+            plot_values = plot_values.with_columns(
+                pl.concat_str(["scenario_label", "label"], separator=" — ").alias("panel")
+            )
+        else:
+            plot_values = plot_values.with_columns(pl.col("label").alias("panel"))
+        plot_values = plot_values.sort(["panel", "source", "time_bin_start"])
+        time_labels = plot_values.select("time_bin_start", "time_label").unique().sort("time_bin_start")["time_label"].to_list()
+        fig = px.line(
+            plot_values.to_pandas(), x="time_label", y="n_persons", color="source",
+            facet_col="panel", facet_col_wrap=2, markers=True,
+            category_orders={"time_label": time_labels, "source": ["Survey", "Model"]},
+            color_discrete_map={"Survey": MOBILITY_COLORS["survey"], "Model": MOBILITY_COLORS["model"]},
+        )
+        fig.for_each_annotation(lambda annotation: annotation.update(text=annotation.text.split("=", 1)[-1]))
+        apply_report_layout(fig, title="Activity time series")
+        fig.update_layout(width=width, height=height, legend_title_text=None)
+        fig.update_xaxes(matches=None, showticklabels=True, nticks=8, title_text=None)
+        fig.update_yaxes(matches=None, showticklabels=True, title_text=None)
+        return fig
+    scenario_labels = plot_values["scenario_label"].unique(maintain_order=True).to_list()
+    panels = []
+    for scenario_label in scenario_labels:
+        scenario_values = plot_values.filter(pl.col("scenario_label") == scenario_label)
+        for source in ("survey", "model", "observed"):
+            frame = scenario_values.filter(pl.col("source") == source)
+            if frame.height:
+                source_title = "Survey" if source == "survey" else "Model"
+                title = source_title if len(scenario_labels) == 1 else f"{scenario_label} / {source_title}"
+                panels.append((title, frame))
+    labels = sorted(plot_values["label"].unique().to_list())
+    colors = _activity_time_colors(labels)
+    time_labels = plot_values.select("time_bin_start", "time_label").unique().sort("time_bin_start")["time_label"].to_list()
+    fig = make_subplots(rows=1, cols=len(panels), subplot_titles=[title for title, _ in panels], shared_yaxes=True)
+    for column, (_, frame) in enumerate(panels, start=1):
+        pivot = frame.pivot(index="time_label", on="label", values="n_persons", aggregate_function="sum").sort("time_label").fill_null(0.0)
+        for label in labels:
+            fig.add_bar(x=pivot["time_label"].to_list(),
+                        y=pivot[label].to_list() if label in pivot.columns else [0.0] * pivot.height,
+                        name=label, legendgroup=label, marker_color=colors[label], showlegend=column == 1,
+                        row=1, col=column)
     apply_report_layout(fig, title="Activity time series")
-    fig.update_layout(width=width, height=height, legend_title_text=None)
-    fig.update_xaxes(tickangle=0, nticks=8)
+    fig.update_layout(width=width, height=height, barmode="stack", legend_title_text=None)
+    fig.update_xaxes(tickangle=0, nticks=8, categoryorder="array", categoryarray=time_labels,
+                     showgrid=False, zeroline=False)
+    fig.update_yaxes(showgrid=True, gridcolor=MOBILITY_COLORS["grid"], zeroline=False)
     return fig
 
 

@@ -8,37 +8,10 @@ from .transition_schema import TRANSITION_EVENT_COLUMNS
 
 Quantity = Literal["distance", "utility", "travel_time", "trip_count"]
 
-def state_waterfall(
-    transitions: pl.LazyFrame,
-    demand_groups: pl.LazyFrame,
-    transport_zones: Any,
-    quantity: Quantity = "distance",
-    plot: bool = True,
-    top_n: int = 5,
-    demand_group_ids: list[int] | None = None,
-) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Compute and optionally plot state-pair waterfall diagnostics.
-
-    Args:
-        transitions (pl.LazyFrame): Transition rows with embedded from/to state
-            details.
-        demand_groups (pl.LazyFrame): Demand-group table including group size
-            and segmentation fields.
-        transport_zones (Any): Transport-zone container used to format zone
-            labels.
-        quantity (Quantity): Metric to decompose.
-        plot (bool): Whether to render the Plotly waterfall.
-        top_n (int): Number of largest absolute state-pair deltas per iteration.
-        demand_group_ids (list[int] | None): Optional demand-group filter.
-
-    Returns:
-        tuple[pl.DataFrame, pl.DataFrame]: Iteration totals and ranked
-            state-pair deltas (plus "other").
-
-    Raises:
-        ValueError: If transition or demand-group inputs are missing required
-            columns or contain invalid values.
-    """
+def _calculate_state_waterfall(
+    transitions, demand_groups, transport_zones, quantity, top_n, demand_group_ids
+):
+    """Calculate waterfall data shared by tables and plots."""
     spec = _METRIC_SPECS[quantity]
 
     transitions_df = transitions.collect(engine="streaming")
@@ -69,17 +42,7 @@ def state_waterfall(
     iter_totals = _build_iteration_totals(transitions_enriched, spec, total_population)
     ranked_pairs = _rank_state_pairs(pair_delta, pair_details, transitions_enriched, top_n)
 
-    if plot:
-        _plot_state_waterfall(
-            iter_totals,
-            ranked_pairs,
-            quantity,
-            str(spec["label"]),
-            top_n,
-            zone_label_map,
-        )
-
-    return _format_outputs(iter_totals, ranked_pairs, spec)
+    return iter_totals, ranked_pairs, zone_label_map
 
 
 _METRIC_SPECS: dict[Quantity, dict[str, str | bool]] = {
@@ -498,15 +461,18 @@ def _build_iteration_totals(
     include_stay_home = bool(spec["include_stay_home"])
     mass_expr = pl.col(spec["to_col"]).fill_null(0.0) * pl.col("n_persons_moved")
 
-    totals = (
+    step_domain = transitions_enriched.select("step").unique()
+    observed_totals = (
         transitions_enriched
         .filter(pl.lit(include_stay_home) | (pl.col("mode_seq_id_to") != 0))
         .with_columns(quantity_total=mass_expr)
         .group_by("step")
         .agg(quantity_total=pl.col("quantity_total").sum())
-        .with_columns(quantity_per_person=pl.col("quantity_total") / float(total_population))
-        .sort("step")
     )
+    totals = (step_domain.join(observed_totals, on="step", how="left")
+              .with_columns(pl.col("quantity_total").fill_null(0.0))
+              .with_columns(quantity_per_person=pl.col("quantity_total") / float(total_population))
+              .sort("step"))
 
     # Utility has non-zero baseline at iter 0 (stay-home utility). Other quantities start at 0.
     if spec["label"] == "utility" and not transitions_enriched.is_empty():
@@ -752,15 +718,16 @@ def _format_steps_with_zone_labels(
     return "<br>".join(aligned_lines)
 
 
-def _plot_state_waterfall(
+def _build_state_waterfall_plot(
     iter_totals: pl.DataFrame,
     ranked_pairs: pl.DataFrame,
     quantity: Quantity,
     label: str,
     top_n: int,
     zone_label_map: dict[str, str],
-) -> None:
-    """Render interactive waterfall chart with transition tooltips.
+    selected_steps: list[int] | None = None,
+) -> go.Figure | None:
+    """Build an interactive waterfall chart with transition tooltips.
 
     Args:
         iter_totals (pl.DataFrame): Iteration total quantities.
@@ -771,7 +738,7 @@ def _plot_state_waterfall(
         zone_label_map (dict[str, str]): Zone id to human-readable label mapping.
 
     Returns:
-        None
+        go.Figure | None: The chart, or None when there are no totals.
     """
     if iter_totals.is_empty():
         return
@@ -800,7 +767,24 @@ def _plot_state_waterfall(
     texts.append(f"{base_val:.3f}")
     hovertexts.append(f"Iteration: 0<br>Total average {quantity} per person: {base_val:.3f}")
 
-    for iteration in [int(x) for x in iter_totals["step"].to_list() if int(x) != 0]:
+    all_steps = [int(x) for x in iter_totals["step"].to_list() if int(x) != 0]
+    chosen_steps = all_steps if selected_steps is None else [step for step in all_steps if step in selected_steps]
+    previous_step = 0
+    for iteration in chosen_steps:
+        preceding_steps = [step for step in all_steps if step < iteration]
+        preceding_step = preceding_steps[-1] if preceding_steps else 0
+        if preceding_step != previous_step:
+            preceding_total = float(
+                iter_totals.filter(pl.col("step") == preceding_step)["quantity_per_person"][0]
+            )
+            labels.append(f"iter {preceding_step} total")
+            measures.append("absolute")
+            values.append(preceding_total)
+            texts.append(f"{preceding_total:.3f}")
+            hovertexts.append(
+                f"Iteration: {preceding_step}<br>Total average {quantity} per person: {preceding_total:.3f}"
+            )
+        previous_step = iteration
         changes = ranked_pairs.filter(pl.col("step") == iteration).sort("abs_delta", descending=True)
 
         for row in changes.iter_rows(named=True):
@@ -876,7 +860,7 @@ def _plot_state_waterfall(
         height=max(650, 24 * len(labels)),
         margin=dict(l=280, r=40, t=70, b=40),
     )
-    fig.show("browser")
+    return fig
 
 
 def _format_outputs(

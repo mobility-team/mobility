@@ -54,14 +54,17 @@ def test_collect_parameter_value_changes_finds_values_inside_nested_objects():
     ]
 
 
-def test_expanded_scenarios_have_case_first_ids_independent_of_declaration_order():
+def test_expanded_scenarios_have_case_first_ids_independent_of_declaration_order(monkeypatch):
     from mobility.runtime.parameter_values import SensitivityValue
-    from mobility.runtime.scenarios import expand_scenarios
+    from mobility.trips.group_day_trips.core.group_day_trips import PopulationGroupDayTrips
 
     case = SensitivityValue.relative(1.0, [0.2], name="cost").cases()[0]
 
+    monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
+    setup = object.__new__(PopulationGroupDayTrips)
+
     def expand(names):
-        members = expand_scenarios([Scenario(name=name) for name in names], [None, case])
+        _, members = setup._prepare_scenarios([Scenario(name=name) for name in names], [], [], {})
         return [(item.scenario_id, item.name, item.sensitivity_case_id) for item in members]
 
     assert expand(["project", "default"]) == expand(["default", "project"]) == [

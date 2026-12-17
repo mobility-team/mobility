@@ -4,7 +4,7 @@ import geopandas as gpd
 import polars as pl
 from shapely.geometry import Point
 
-from mobility.trips.group_day_trips.core.metrics import RunMetrics
+from mobility.reports import prominent_cities
 
 
 def test_get_prominent_cities_accepts_small_study_area():
@@ -19,26 +19,24 @@ def test_get_prominent_cities_accepts_small_study_area():
             "transport_zone_id": [1, 2, 3, 4, 5, 6],
             "local_admin_unit_id": [f"city-{i}" for i in range(1, 7)],
         },
-        geometry=[Point(i * 5000, 0) for i in range(6)],
+        geometry=[Point(i * 5000, 0) for i in range(6)], crs="EPSG:3035",
     )
     study_area = gpd.GeoDataFrame(
         {
             "local_admin_unit_id": [f"city-{i}" for i in range(1, 7)],
             "local_admin_unit_name": [f"City {i}" for i in range(1, 7)],
         },
-        geometry=[Point(i * 5000, 0) for i in range(6)],
+        geometry=[Point(i * 5000, 0) for i in range(6)], crs="EPSG:3035",
     )
-    results = SimpleNamespace(
-        plan_steps=SimpleNamespace(collect=lambda: plan_steps),
-        transport_zones=SimpleNamespace(
-            get=lambda: transport_zones,
-            study_area=SimpleNamespace(get=lambda: study_area),
-        ),
+    zones = SimpleNamespace(
+        get=lambda: transport_zones,
+        study_area=SimpleNamespace(get=lambda: study_area),
     )
 
-    labels = RunMetrics(results).get_prominent_cities(n_cities=20)
+    labels = prominent_cities(plan_steps, zones, n_cities=20)
 
     assert labels.shape[0] <= study_area.shape[0]
+    assert labels.crs == study_area.crs
     assert {
         "local_admin_unit_id",
         "local_admin_unit_name",

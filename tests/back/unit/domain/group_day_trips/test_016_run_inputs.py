@@ -119,9 +119,9 @@ def test_run_inputs_keep_context_objects_out_of_direct_dependencies(tmp_path, mo
         survey_plan_assets=survey_plan_assets, parameters=parameters,
         is_weekday=True, scenario="default",
     )
-    before = Run(**run_args, cohort_state_identity="original")
-    changed = Run(**run_args, cohort_state_identity="changed")
-    restored = Run(**run_args, cohort_state_identity="original")
+    before = Run(**run_args, shared_search_inputs_hash="original")
+    changed = Run(**run_args, shared_search_inputs_hash="changed")
+    restored = Run(**run_args, shared_search_inputs_hash="original")
     assert before.iterations.run_inputs_hash != changed.iterations.run_inputs_hash
     assert before.iterations.run_inputs_hash == restored.iterations.run_inputs_hash
 

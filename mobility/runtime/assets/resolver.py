@@ -74,7 +74,7 @@ class AssetResolver:
         self.shared_road_worker_key = None
         self._execution_cost_consumer_stack: list[tuple] = []
         self._spill_directory: tempfile.TemporaryDirectory | None = None
-        self.simulation_coordinator = None
+        self.active_pooled_run = None
         self.simulation_step_result = None
 
     def get(self, requested_asset: Asset, *args, **kwargs) -> Any:

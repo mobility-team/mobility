@@ -1,5 +1,6 @@
 import json
-import logging
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import polars as pl
 import geopandas as gpd
@@ -9,6 +10,7 @@ from shapely import linestrings
 from importlib import resources
 from sklearn.neighbors import NearestNeighbors
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
+from mobility.runtime.temporary import check_temporary_disk_limit, temporary_folder
 
 class RoutingEvaluation:
     """
@@ -30,26 +32,12 @@ class RoutingEvaluation:
         self.results = results
     
     
-    def get(
-            self,
-            routes: pl.DataFrame
-        ):
-        """
-        Generate and evaluate route paths for the current run.
-        
-        Parameters
-        ----------
-        routes : pl.DataFrame
-            Route list with origin and destination coordinates.
-        
-        Returns
-        -------
-        gpd.GeoDataFrame
-            Route geometries with travel attributes.
-        """
-        
+    def calculate(self, routes: pl.DataFrame) -> gpd.GeoDataFrame:
+        """Calculate route geometries without writing an export."""
         graph = self.get_mode_graph(self.results.modes, "car")
         transport_zones = self.results.transport_zones
+        graph.get()
+        transport_zones.get()
         
         graph_folder, graph_hash = self.get_graph_folder_and_hash(graph)
         
@@ -67,11 +55,6 @@ class RoutingEvaluation:
         cpprouting_paths = self.run_cpprouting_get_path_pair(routes, graph)
         graph_data, graph_dict = self.get_graph_data(graph_folder, graph_hash)
         gpd_paths = self.create_geopandas_paths(cpprouting_paths, graph_data, graph_dict, vertices, routes)
-
-        self.save_gpkg(
-            gpd_paths,
-            graph.cache_path.parent / "routes.gpkg"
-            )
 
         return gpd_paths
     
@@ -192,6 +175,9 @@ class RoutingEvaluation:
     
         
         transport_zones = transport_zones.get()
+        if transport_zones.crs is None:
+            raise ValueError("Transport zones need a CRS to match route coordinates.")
+        transport_zones = transport_zones.to_crs("EPSG:3035")
         
         origins = gpd.GeoDataFrame(
             routes.to_pandas()[["ref_index"]],
@@ -396,20 +382,19 @@ class RoutingEvaluation:
         unique_ods = routes.select(["vertex_id", "vertex_id_to"]).unique()
         
         script = RScriptRunner(resources.files('mobility.transport.graphs.core').joinpath('get_path_pair.R'))
-        output_path = graph.cache_path.parent / "path_pairs.parquet"
+        with TemporaryDirectory(prefix="mobility-routing-", dir=temporary_folder()) as temporary_directory:
+            output_path = Path(temporary_directory) / "path_pairs.parquet"
+            script.run(
+                args=[
+                    str(graph.cache_path),
+                    json.dumps(unique_ods["vertex_id"].to_list()),
+                    json.dumps(unique_ods["vertex_id_to"].to_list()),
+                    str(output_path),
+                ]
+            )
+            check_temporary_disk_limit()
+            return pl.read_parquet(output_path)
 
-        script.run(
-            args=[
-                str(graph.cache_path),
-                json.dumps(unique_ods["vertex_id"].to_list()),
-                json.dumps(unique_ods["vertex_id_to"].to_list()),
-                str(output_path)
-            ]
-        )
-        
-        paths = pl.read_parquet(output_path)
-        
-        return paths
     
     
     def get_graph_data(self, graph_folder, graph_hash):
@@ -549,30 +534,3 @@ class RoutingEvaluation:
         )
         
         return gdf
-    
-    
-    def save_gpkg(self, gdf, path):
-        """
-        Save route geometries to a GeoPackage file.
-        
-        Parameters
-        ----------
-        gdf : gpd.GeoDataFrame
-            Geodataframe of route geometries.
-        path : Path
-            Output file path (.gpkg).
-        
-        Returns
-        -------
-        None
-        """
-        
-        gdf.to_file(
-            path,
-            layer="routes",
-            driver="GPKG"
-        )
-        
-        logging.info(f"Routes gpkg created in {path}")
-        
-        return None

@@ -69,18 +69,6 @@ class Scenario(BaseModel):
         return self.title or self.name
 
 
-def expand_scenarios(scenarios: list[Scenario], cases: list[SensitivityCase | None]) -> tuple[Scenario, ...]:
-    """Assign stable case-first IDs to enabled scenario members."""
-    definitions = {scenario.name: scenario for scenario in scenarios if scenario.enabled}
-    ordered_cases = sorted(cases, key=lambda case: (case is not None, "" if case is None else case.case_id))
-    return tuple(
-        definitions[name]._for_case(case, index)
-        for index, (case, name) in enumerate(
-            (case, name) for case in ordered_cases for name in sorted(definitions)
-        )
-    )
-
-
 @dataclass(frozen=True)
 class ScenarioParameterChange:
     """One parameter value that changes by scenario or iteration."""

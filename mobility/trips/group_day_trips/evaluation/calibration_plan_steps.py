@@ -2,14 +2,10 @@ from __future__ import annotations
 
 import os
 import pathlib
-from typing import TYPE_CHECKING
 
 import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
-
-if TYPE_CHECKING:
-    from mobility.trips.group_day_trips.core.run import Run
 
 DISTANCE_BIN_BREAKS = [0.0, 1.0, 5.0, 10.0, 20.0, 40.0, 80.0, 1e6]
 TIME_BIN_BREAKS_MINUTES = [0.0, 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 1e9]
@@ -97,41 +93,6 @@ class PopulationWeightedCalibrationPlanSteps(FileAsset):
     def create_and_get_asset(self) -> pl.LazyFrame:
         standardized = to_calibration_plan_steps(
             self.population_weighted_plan_steps.get().rename({"travel_time": "time"})
-        ).collect(engine="streaming")
-        standardized.write_parquet(self.cache_path)
-        return self.get_cached_asset()
-
-
-class ObservedCalibrationPlanSteps(FileAsset):
-    """Persist simulated final plan steps prepared for calibration."""
-
-    def __init__(
-        self,
-        *,
-        run: Run,
-        is_weekday: bool,
-    ) -> None:
-        project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
-        cache_path = (
-            project_folder
-            / "group_day_trips"
-            / f"calibration_observed_plan_steps_{'weekday' if is_weekday else 'weekend'}.parquet"
-        )
-        inputs = {
-            "version": 3,
-            "plan_steps": run._table_asset("plan_steps"),
-            "is_weekday": is_weekday,
-        }
-        self.run = run
-        self.is_weekday = is_weekday
-        super().__init__(inputs, cache_path)
-
-    def get_cached_asset(self) -> pl.LazyFrame:
-        return pl.scan_parquet(self.cache_path)
-
-    def create_and_get_asset(self) -> pl.LazyFrame:
-        standardized = to_calibration_plan_steps(
-            self.run._table_asset("plan_steps").get().lazy()
         ).collect(engine="streaming")
         standardized.write_parquet(self.cache_path)
         return self.get_cached_asset()

@@ -18,7 +18,6 @@ class MetricLaneResult:
 
     values: pl.DataFrame
     population: pl.DataFrame | None = None
-    paired_values: pl.DataFrame | None = None
     reference_values: pl.DataFrame | None = None
     scope: pl.DataFrame | None = None
 
@@ -37,9 +36,13 @@ class Metric(FileAsset):
         compute: Callable[[], pl.DataFrame | pl.LazyFrame],
         selected_iterations: Sequence[int] = (),
         compute_iteration: Callable[[int], pl.DataFrame | pl.LazyFrame] | None = None,
+        requires_simulation: bool = True,
     ) -> None:
         self.compute = compute
+        self.requires_simulation = requires_simulation
         self.results = results
+        self.owner = getattr(results, "owner", results)
+        self.replications = tuple(results.replications)
         # Runner metadata controls reuse and lifetime; result identity comes
         # from exact dependencies and the normalized query below.
         self.planned_outputs = tuple(planned_outputs)

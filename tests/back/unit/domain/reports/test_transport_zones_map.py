@@ -408,6 +408,9 @@ def test_metric_flows_draws_top_od_lines_with_proportional_widths():
         min_line_width=0.1,
         hover_columns=["travel_time_std"],
         labels=False,
+        flow_color="red",
+        flow_opacity=0.7,
+        zones_color="#cccccc",
     )
 
     flow_traces = [
@@ -421,6 +424,7 @@ def test_metric_flows_draws_top_od_lines_with_proportional_widths():
         if trace.type == "scattergeo" and trace.showlegend
     ]
     assert len(flow_traces) == 3
+    assert all(trace.line.color == "red" and trace.opacity == 0.7 for trace in flow_traces)
     assert sorted(trace.line.width for trace in flow_traces) == pytest.approx([2.0, 4.0, 8.0])
     assert [trace.name for trace in legend_traces] == ["25", "50", "100"]
     assert [trace.line.width for trace in legend_traces] == pytest.approx([2.0, 4.0, 8.0])
@@ -430,6 +434,25 @@ def test_metric_flows_draws_top_od_lines_with_proportional_widths():
     assert fig.layout.width >= 1240
     assert fig.layout.geo.projection.type == "azimuthal equal area"
     assert fig.layout.geo2.projection.type == "azimuthal equal area"
+
+
+def test_metric_flows_accepts_custom_city_labels():
+    from shapely.geometry import Point
+
+    labels = gpd.GeoDataFrame(
+        {"local_admin_unit_name": ["First", "Second"], "prominence": [1, 3]},
+        geometry=[Point(2.0, 48.0), Point(2.1, 48.1)], crs="EPSG:4326",
+    )
+    values = pl.DataFrame({"origin_zone_id": ["1"], "destination_zone_id": ["2"],
+                           "scenario": ["default"], "trip_count": [10.0]})
+    fig = TransportZoneMaps(_zones()).metric_flows(
+        values, value_column="trip_count", origin_column="origin_zone_id", destination_column="destination_zone_id",
+        save_name="flows", labels=False, label_data=labels, label_sizes=(12, 8, 5), label_color="red",
+    )
+    label_traces = [trace for trace in fig.data if trace.type == "scattergeo" and trace.mode == "text"]
+    assert label_traces[-1].textfont.color == "red"
+    assert list(label_traces[-1].textfont.size) == [12, 5]
+    assert list(label_traces[-1].text) == ["First", "Second"]
 
 
 def test_metric_flows_drops_lines_below_render_width_threshold():

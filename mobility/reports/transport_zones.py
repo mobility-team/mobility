@@ -32,6 +32,42 @@ _INTERNAL_CRS = "EPSG:3035"
 _PLOTLY_CRS = "EPSG:4326"
 _FACET_MIN_WIDTH = 620
 _FACET_MIN_HEIGHT = 620
+
+
+def prominent_cities(plan_steps, transport_zones, *, n_cities=20, n_levels=3, distance_km=2):
+    """Select city labels by represented departures, demoting nearby cities.
+
+    ``plan_steps`` is a Polars DataFrame or LazyFrame; ``transport_zones`` is
+    the transport-zone asset with its associated study area. The returned
+    GeoDataFrame can be passed as ``label_data`` to an OD flow map.
+    """
+    if isinstance(plan_steps, pl.LazyFrame):
+        plan_steps = plan_steps.collect(engine="streaming")
+    departures = plan_steps.to_pandas()
+    zones = transport_zones.get()
+    study_area = transport_zones.study_area.get()
+    flows = (departures.merge(zones, left_on="from", right_on="transport_zone_id")
+             .groupby("local_admin_unit_id")["n_persons"].sum().reset_index()
+             .merge(study_area).sort_values("n_persons", ascending=False)
+             .head(n_cities * 2).reset_index(drop=True))
+    if flows.empty:
+        return gpd.GeoDataFrame(
+            columns=["local_admin_unit_id", "local_admin_unit_name", "prominence", "x", "y", "geometry"],
+            geometry="geometry", crs=getattr(study_area, "crs", None),
+        )
+    flows.loc[0, "prominence"] = 1
+    flows.loc[1:n_cities // 2, "prominence"] = 2
+    flows.loc[n_cities // 2 + 1:n_cities * 2, "prominence"] = 3
+    selected = gpd.GeoDataFrame(flows)
+    for index in range(min(n_cities // 2, len(selected))):
+        distances = selected.geometry.distance(selected.loc[index, "geometry"])
+        nearby = (distances < distance_km * 1000) & (selected.index > index)
+        selected.loc[nearby, "prominence"] += 2
+        selected = selected.sort_values("prominence").reset_index(drop=True)
+    selected = selected[selected["prominence"] <= n_levels]
+    return selected.merge(selected.geometry.centroid.get_coordinates(), left_index=True, right_index=True)
+
+
 _EUROPE_EQUAL_AREA_GEO = {
     "projection_type": "azimuthal equal area",
     "projection_rotation_lon": 10,
@@ -505,6 +541,12 @@ class TransportZoneMaps:
         min_share: float | None = None,
         max_line_width: float = 8.0,
         min_line_width: float = 0.1,
+        flow_color: str | None = None,
+        flow_opacity: float = 0.35,
+        zones_color: str | None = None,
+        label_data: gpd.GeoDataFrame | None = None,
+        label_sizes: tuple[float, float, float] = (10, 6, 4),
+        label_color: str | None = None,
     ) -> go.Figure:
         """Create report maps for OD-like flows with proportional line widths."""
         flow_frame = _metric_flow_values_frame(
@@ -555,7 +597,7 @@ class TransportZoneMaps:
             color="__flow_base__",
             facet_col=facet_column if len(facet_values) > 1 else None,
             facet_col_wrap=2 if len(facet_values) > 2 else 0,
-            color_discrete_map={"zone": MOBILITY_COLORS["outer_zone"]},
+            color_discrete_map={"zone": zones_color or MOBILITY_COLORS["outer_zone"]},
             hover_data={"transport_zone_id": True, "__flow_base__": False},
             category_orders={facet_column: [str(value) for value in facet_values]},
         )
@@ -567,7 +609,7 @@ class TransportZoneMaps:
         )
 
         geo_by_facet = _facet_geo_ids(fig, facet_values)
-        flow_color = MOBILITY_COLORS.get("model", "#355CDE")
+        flow_color = flow_color or MOBILITY_COLORS.get("model", "#355CDE")
         for _, flow in plot_flows.iterrows():
             is_intrazonal = flow[origin_column] == flow[destination_column]
             hover_lines = [
@@ -587,7 +629,7 @@ class TransportZoneMaps:
                         marker={
                             "size": float(flow["_line_width"]),
                             "color": flow_color,
-                            "opacity": 0.35,
+                            "opacity": flow_opacity,
                         },
                         hoverinfo="text",
                         text="<br>".join(hover_lines),
@@ -602,7 +644,7 @@ class TransportZoneMaps:
                     lat=[flow["_origin_lat"], flow["_destination_lat"]],
                     mode="lines",
                     line={"width": float(flow["_line_width"]), "color": flow_color},
-                    opacity=0.35,
+                    opacity=flow_opacity,
                     hoverinfo="text",
                     text="<br>".join(hover_lines),
                     showlegend=False,
@@ -643,15 +685,32 @@ class TransportZoneMaps:
             },
         )
 
-        if labels:
-            label_df = _filter_labels_to_zones(self._map_data.labels, self._map_data.plotly_zones)
+        if labels or label_data is not None:
+            if label_data is None:
+                label_df = _filter_labels_to_zones(self._map_data.labels, self._map_data.plotly_zones)
+            else:
+                if label_data.crs is None:
+                    raise ValueError("Custom map labels require a coordinate reference system.")
+                points = label_data.copy()
+                if not points.geometry.geom_type.eq("Point").all():
+                    if points.crs.is_geographic:
+                        points = points.to_crs("EPSG:3035")
+                    points.geometry = points.geometry.centroid
+                points = points.to_crs("EPSG:4326")
+                prominence = points["prominence"] if "prominence" in points else pd.Series(1, index=points.index)
+                label_df = pd.DataFrame({
+                    "label": points["local_admin_unit_name"],
+                    "lon": points.geometry.x, "lat": points.geometry.y,
+                    "font_size": prominence.map(lambda rank: label_sizes[0] if rank == 1 else label_sizes[1] if rank < 3 else label_sizes[2]),
+                })
             geo_ids = [
                 geo_id
                 for geo_id in dict.fromkeys(getattr(trace, "geo", "geo") for trace in fig.data)
                 if geo_id is not None
             ]
             for geo_id in geo_ids:
-                _add_label_traces(fig, label_df, self._map_data.plotly_zones.total_bounds, geo=geo_id)
+                _add_label_traces(fig, label_df, self._map_data.plotly_zones.total_bounds, geo=geo_id,
+                                  label_color=label_color)
 
         return fig
 
@@ -1361,6 +1420,7 @@ def _add_label_traces(
     label_df: pd.DataFrame | None,
     bounds: tuple[float, float, float, float],
     geo: str | None = None,
+    label_color: str | None = None,
 ) -> None:
     if label_df is None or label_df.empty:
         return
@@ -1378,7 +1438,7 @@ def _add_label_traces(
             mode="markers",
             marker={
                 "size": 3,
-                "color": MOBILITY_COLORS["label"],
+                "color": label_color or MOBILITY_COLORS["label"],
                 "opacity": 0.75,
             },
             geo=geo,
@@ -1386,7 +1446,7 @@ def _add_label_traces(
             showlegend=False,
         )
     )
-    for color in ["white", MOBILITY_COLORS["label"]]:
+    for color in ["white", label_color or MOBILITY_COLORS["label"]]:
         fig.add_trace(
             go.Scattergeo(
                 lon=label_lons,

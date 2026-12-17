@@ -25,7 +25,7 @@ from mobility.surveys.mobility_survey import MobilitySurveyParameters
 from mobility.trips.group_day_trips.core.group_day_trips import PopulationGroupDayTrips
 from mobility.trips.group_day_trips.core.parameters import GroupDayTripsParameters
 import mobility.trips.group_day_trips.core.group_day_trips as group_day_trips
-from mobility.trips.group_day_trips.results import GroupDayTripsResults as _Results
+from mobility.trips.group_day_trips.results.results import _GroupDayTripsScope
 from mobility.trips.group_day_trips.results.metrics import GroupDayTripsResultMetrics
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.survey_time_diagnostics import ActivityTimeSeries, ActivityDurationDistribution
@@ -39,18 +39,46 @@ from mobility.trips.group_day_trips.results.plots import (
 from mobility.group_day_trips import outputs as day_trip_outputs
 
 
-def GroupDayTripsResults(**kwargs):
+@pytest.fixture
+def plotly_svg_writer(monkeypatch):
+    """Keep export and figure checks independent of the Chrome renderer."""
+    calls = []
+
+    def write_image(figure, path, **kwargs):
+        calls.append((figure, Path(path)))
+        Path(path).write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', encoding="utf-8")
+
+    monkeypatch.setattr(BaseFigure, "write_image", write_image)
+    return calls
+
+
+class _Results(_GroupDayTripsScope):
+    """Test adapter for exercising the internal result planner directly."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.tables = self._table_builder
+        self.metrics = self._metric_builder
+        self.diagnostics = self.tables
+
+    def get_all(self, **requests):
+        return self._execute_requests(requests)
+
+    def _validate_model_scope(self):
+        pass
+
+
+def _TestResultScope(**kwargs):
     """Build result fixtures from selected members, as a configured model does."""
-    from mobility.runtime.scenarios import expand_scenarios
     scenarios = kwargs.pop("scenarios", None)
     names = ["default"] if scenarios is None else [scenarios] if isinstance(scenarios, str) else scenarios
     if not isinstance(names, (list, tuple)) or not all(isinstance(item, (str, Scenario)) for item in names):
-        raise TypeError("GroupDayTripsResults.scenarios should only contain scenario names")
+        raise TypeError("_TestResultScope.scenarios should only contain scenario names")
     if not names:
-        raise ValueError("GroupDayTripsResults needs at least one scenario")
+        raise ValueError("_TestResultScope needs at least one scenario")
     name_values = [item.name if isinstance(item, Scenario) else item for item in names]
     if len(set(name_values)) != len(name_values):
-        raise ValueError("GroupDayTripsResults.scenarios should not contain duplicate names")
+        raise ValueError("_TestResultScope.scenarios should not contain duplicate names")
     definitions = kwargs.pop("scenario_definitions", None)
     if definitions is not None and set(name_values) - set(definitions):
         raise ValueError("Missing scenarios")
@@ -59,8 +87,10 @@ def GroupDayTripsResults(**kwargs):
     cases = kwargs.pop("sensitivity_cases", None)
     cases = [None] if cases is None else cases
     if not cases:
-        raise ValueError("GroupDayTripsResults needs at least one sensitivity case")
-    members = expand_scenarios(declarations, cases)
+        raise ValueError("_TestResultScope needs at least one sensitivity case")
+    setup = object.__new__(PopulationGroupDayTrips)
+    setup._collect_sensitivity_cases = lambda *args: cases
+    _, members = setup._prepare_scenarios(declarations, [], [], {})
     scenario_order = {name: index for index, name in enumerate(name_values)}
     case_order = {"base" if case is None else case.case_id: index for index, case in enumerate(cases)}
     members = sorted(members, key=lambda item: (scenario_order[item.name], case_order[item.sensitivity_case_id]))
@@ -95,12 +125,12 @@ class _FakeRun(FileAsset):
             "iteration_metrics": iteration_metrics,
         }
         self._reference_plan_steps = reference_plan_steps
-        self._iteration_plan_steps = iteration_plan_steps or {}
+        self._iteration_plan_steps = iteration_plan_steps or {1: plan_steps}
         self._iteration_costs = iteration_costs or {}
         self.parameters = SimpleNamespace(
             run=SimpleNamespace(n_steps=max(self._iteration_plan_steps, default=1))
         )
-        self.coordinated_run_key = 0
+        self.pooled_run_key = 0
         self.population = SimpleNamespace(transport_zones=transport_zones)
         self.surveys = surveys or []
         cache_path = {
@@ -377,7 +407,7 @@ def _results(
     n_replications: int = 2,
     replication=None,
 ):
-    return GroupDayTripsResults(
+    return _TestResultScope(
         run=_run_factory(tmp_path),
         day_type="weekday",
         scenarios=scenarios,
@@ -387,7 +417,7 @@ def _results(
 
 
 def _titled_results(tmp_path: Path):
-    return GroupDayTripsResults(
+    return _TestResultScope(
         run=_run_factory(tmp_path),
         day_type="weekday",
         scenarios=["default", "test"],
@@ -419,9 +449,59 @@ def test_metric_counts_replication_with_no_matching_trips(tmp_path, grouped):
             context.run.frames["plan_steps"] = context.run.frames["plan_steps"].filter(
                 pl.col("mode") != "car"
             )
+            context.run._iteration_plan_steps[2] = context.run._iteration_plan_steps[2].filter(
+                pl.col("mode") != "car"
+            )
     metric = results.metrics.trip_count(modes=["car"], by_variable="mode" if grouped else None).get()
     assert metric["trip_count"].to_list() == [1.0]
     assert metric["n_replications"].to_list() == [2]
+
+
+def test_final_trip_counts_use_allocation_without_final_costs(tmp_path, monkeypatch):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    requirements_seen = []
+    original = _FakeRunTable.create_and_get_asset
+
+    def forbid_final_plan(table):
+        if table.table_name == "costs" or (table.table_name == "plan_steps" and table.iteration is None):
+            pytest.fail("A final trip count should not build enriched trips or final costs")
+        return original(table)
+
+    class Coordinator(InMemoryAsset):
+        def __init__(self):
+            super().__init__({"test": "final-allocation"})
+            self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
+                                              outputs=SimpleNamespace(checkpoint_each_step=False))
+        def _advance_pooled_run_step(self):
+            pass
+        def get(self, *, step_consumer=None, requirements=None):
+            requirements_seen.append(requirements)
+            for step in (1, 2):
+                step_consumer(step, None)
+
+    run.pooled_run = Coordinator()
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", forbid_final_plan)
+    requests = {"total": results.metrics.trip_count(), "by_mode": results.metrics.trip_count(by_variable="mode"),
+                "earlier": results.metrics.trip_count(steps=1)}
+    plan = results.explain(**requests)
+    assert plan["lanes"][0]["final_costs"] == "not needed"
+    values = results.get_all(**requests)
+    assert values["total"]["trip_count"].to_list() == [3.0]
+    assert values["by_mode"]["trip_count"].sum() == 3.0
+    assert len(requirements_seen) == 1 and not requirements_seen[0].final_outputs
+
+
+def test_step_history_requests_enable_recording_without_changing_the_default(tmp_path):
+    results = _results(tmp_path, replication=0)
+    coordinator = SimpleNamespace(parameters=SimpleNamespace(
+        run=SimpleNamespace(n_steps=2), outputs=SimpleNamespace(checkpoint_each_step=False),
+    ))
+    runner = SimulationRunner(requests=[], resolver=None)
+    counts = results.metrics.trip_count(steps=1)
+    history = results.tables.step_metrics(steps=1)
+    assert not runner._simulation_requirements(coordinator, requests=[counts]).record_diagnostics
+    assert runner._simulation_requirements(coordinator, requests=[history]).record_diagnostics
 
 
 def test_activity_bins_include_missing_replications():
@@ -493,7 +573,7 @@ def _record_metric_plot(monkeypatch, name: str) -> list[dict]:
 
 def test_results_scope_selects_all_replications(tmp_path):
     """The result scope includes every configured seed."""
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=_run_factory(tmp_path), day_type="weekday", scenarios=["default"], n_replications=2,
     )
     assert results.scenarios == ["default"]
@@ -505,7 +585,7 @@ def test_results_rejects_empty_and_duplicate_scenarios(tmp_path, monkeypatch):
     """Check that scenario selection fails before any run is built."""
 
     with pytest.raises(ValueError, match="at least one scenario"):
-        GroupDayTripsResults(
+        _TestResultScope(
             run=_run_factory(tmp_path),
             day_type="weekday",
             scenarios=[],
@@ -513,7 +593,7 @@ def test_results_rejects_empty_and_duplicate_scenarios(tmp_path, monkeypatch):
         )
 
     with pytest.raises(ValueError, match="duplicate"):
-        GroupDayTripsResults(
+        _TestResultScope(
             run=_run_factory(tmp_path),
             day_type="weekday",
             scenarios=["default", "default"],
@@ -522,10 +602,10 @@ def test_results_rejects_empty_and_duplicate_scenarios(tmp_path, monkeypatch):
 
 
 def test_results_rejects_scenarios_missing_from_manifest(tmp_path, monkeypatch):
-    """Check that direct result objects still use the scenario manifest."""
+    """Check that scenario selection uses the configured scenario manifest."""
 
     with pytest.raises(ValueError, match="Missing scenarios"):
-        GroupDayTripsResults(
+        _TestResultScope(
             run=_run_factory(tmp_path),
             day_type="weekday",
             scenarios=["unknown"],
@@ -538,7 +618,7 @@ def test_results_object_no_longer_accepts_iterations(tmp_path, monkeypatch):
     """Check iteration selection belongs to tables and metrics."""
 
     with pytest.raises(TypeError, match="unexpected keyword"):
-        GroupDayTripsResults(
+        _TestResultScope(
             run=_run_factory(tmp_path),
             day_type="weekday",
             scenarios="default",
@@ -580,7 +660,7 @@ def test_sensitivity_metric_compares_cases_to_base(tmp_path, monkeypatch):
                 labels=["+20%"],
             )
         },
-        results=lambda day_type, scenarios, sensitivity_cases: GroupDayTripsResults(
+        results=lambda day_type, scenarios, sensitivity_cases: _TestResultScope(
             run=run,
             day_type=day_type,
             scenarios=scenarios,
@@ -660,17 +740,24 @@ def test_get_all_shares_run_outputs_between_metrics_and_tables(tmp_path, monkeyp
 
     assert outputs["trip_count"].height == 2
     assert outputs["plan_steps"].collect().height == 2
-    assert plan_step_builds == [("default-base-weekday-0", None)]
+    assert set(plan_step_builds) == {("default-base-weekday-0", None), ("default-base-weekday-0", 2)}
+    assert len(plan_step_builds) == 2
 
 
 def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     """The configured model plans a metric, raw table and plot together."""
-    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_modes", lambda *args: None)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_activities", lambda *args: None)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: None)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_select_surveys", lambda self, population, surveys: surveys)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
     lane_calls = []
     factory = _run_factory(tmp_path)
+    plan_builds = []
+    original_table_build = _FakeRunTable.create_and_get_asset
+
+    def record_table_build(table):
+        if table.table_name == "plan_steps":
+            plan_builds.append((table.run.inputs["name"], table.iteration))
+        return original_table_build(table)
 
     def build_lane(setup, parameters, day_type, scenarios, replication):
         lane_calls.append([(scenario.name, scenario.sensitivity_case_id) for scenario in scenarios])
@@ -682,7 +769,8 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
         }
         return SimpleNamespace(runs=runs)
 
-    monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", record_table_build)
     monkeypatch.setattr(
         _FakeRun, "parameters_dataframe",
         lambda self, recursive=True: pd.DataFrame({"parameter": ["test"], "value": [1]}),
@@ -707,7 +795,7 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     plan = model.explain()
     assert plan["outputs"]["plot"]["type"] == "plot"
     assert "self" in plan["outputs"]
-    assert plan["cohort_member_count"] == 2
+    assert plan["run_count"] == 2
     assert lane_calls == [[("default", "base"), ("test", "base")]]
     model.modes.append(InMemoryAsset({"name": "changed"}))
     with pytest.raises(ValueError, match="simulation scope has changed"):
@@ -720,6 +808,9 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
     assert len(values["plot"].data) == 2
     assert set(values["parameters"]["scenario"]) == {"default", "test"}
     assert len(lane_calls) == 1
+    assert set(plan_builds) == {(f"{name}-base-weekday-0", step)
+                                for name in ("default", "test") for step in (None, 2)}
+    assert len(plan_builds) == 4
     values["steps"].close()
     assert model.parameters is parameters
     parameters.run.n_steps += 1
@@ -728,10 +819,9 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
 
 
 def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path, monkeypatch):
-    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_modes", lambda *args: None)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_activities", lambda *args: None)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: None)
-    monkeypatch.setattr(PopulationGroupDayTrips, "_select_surveys", lambda self, population, surveys: surveys)
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
     cost = PathGeneralizedCost(
         InMemoryAsset({}), GeneralizedCostParameters(
             cost_constant=SensitivityValue.relative(3.0, [-0.2, 0.2]),
@@ -750,14 +840,14 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
             for scenario in scenarios
         })
 
-    monkeypatch.setattr(group_day_trips, "_build_cohort_lane", build_lane)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
     model = PopulationGroupDayTrips(
         population=object(), modes=[mode], activities=[], surveys=[],
         scenarios=[Scenario(name="default"), Scenario(name="test")],
         outputs={"trips": day_trip_outputs.trip_count(by_variable="mode")},
     )
     plan = model.explain()
-    assert plan["cohort_member_count"] == 6
+    assert plan["run_count"] == 6
     assert plan["sensitivity_cases"][1]["label"] == "Car · cost constant"
     values = model.get()["trips"]
     assert lane_calls == [[
@@ -822,7 +912,7 @@ def test_plot_request_rejects_another_results_scope(tmp_path):
     results = _results(tmp_path, replication=0)
     other = _results(tmp_path, replication=0)
     plot = other.metrics.trip_count(by_variable="mode", output="plot")
-    with pytest.raises(ValueError, match="different GroupDayTripsResults"):
+    with pytest.raises(ValueError, match="different configured model"):
         results.get_all(plot=plot)
 
 
@@ -855,9 +945,6 @@ def test_detailed_costs_are_transient_tables(tmp_path):
     assert table.collect().columns == ["step", "mode", "cost"]
     assert not list((tmp_path / "group_day_trips" / "metrics").glob("*travel_costs*"))
     table.close()
-    alias = results.metrics.travel_costs(steps=1).get()
-    assert alias.collect().height == 2
-    alias.close()
 
 
 def test_result_tables_can_include_multiple_scenarios(tmp_path, monkeypatch):
@@ -945,14 +1032,23 @@ def test_raw_tables_stream_one_replication_lane_at_a_time(tmp_path, monkeypatch)
             reference=("scenario", "default"),
         ),
         "demand_groups": results.metrics.trip_count_by_demand_group(steps="all"),
+        "inner_demand_groups": results.metrics.trip_count_by_demand_group(steps="all", inner_zone_residents_only=True),
         "immobility": results.metrics.immobility(steps="all"),
         "survey_immobility": results.metrics.immobility(reference="external"),
+        "survey_immobility_history": results.metrics.immobility(reference="external", steps="all"),
         "durations": results.metrics.activity_duration_distribution(steps="all"),
         "survey_durations": results.metrics.activity_duration_distribution(reference="external"),
         "activity_time": results.metrics.activity_time_series(steps="all", interval_minutes=60),
         "survey_activity_time": results.metrics.activity_time_series(reference="external", interval_minutes=60),
+        "inner_durations": results.metrics.activity_duration_distribution(
+            steps="all", reference="external", inner_zone_residents_only=True),
+        "inner_activity_time": results.metrics.activity_time_series(
+            steps="all", reference="external", inner_zone_residents_only=True, interval_minutes=60),
         "occupation": results.metrics.opportunity_occupation(
             steps="all", inner_zone_residents_only=False,
+        ),
+        "occupation_inner": results.metrics.opportunity_occupation(
+            steps="all", inner_zone_residents_only=True,
         ),
         "external": results.metrics.trip_count(by_variable="mode", reference="external"),
         "external_history": results.metrics.trip_count(by_variable="mode", reference="external", steps="all"),
@@ -968,7 +1064,8 @@ def test_raw_tables_stream_one_replication_lane_at_a_time(tmp_path, monkeypatch)
     }
     with asset_resolution_context():
         expected = {
-            name: pl.concat([request.compute_iteration(step) for step in request.selected_iterations])
+            name: (pl.concat([request.compute_iteration(step) for step in request.selected_iterations])
+                   if request.compute_iteration is not None else request.compute())
             for name, request in requests.items() if name not in {"table", "costs", "final_costs"}
         }
         expected_costs = pl.concat([
@@ -985,7 +1082,7 @@ def test_raw_tables_stream_one_replication_lane_at_a_time(tmp_path, monkeypatch)
             self._cached_result = None
             self.current_step = 0
 
-        def _advance_cohort_step(self):
+        def _advance_pooled_run_step(self):
             pass
 
         def create_and_get_asset(self):
@@ -994,19 +1091,31 @@ def test_raw_tables_stream_one_replication_lane_at_a_time(tmp_path, monkeypatch)
         def get(self, *, step_consumer=None, requirements=None):
             if step_consumer is None:
                 return SimpleNamespace(current_iteration=self.current_step)
-            for step in (1, 2):
+            for step in range(1, self.parameters.run.n_steps + 1):
                 self.current_step = step
                 events.append((self.replication, step))
                 step_consumer(step, None)
-            return None
+            return SimpleNamespace(current_iteration=self.current_step)
 
     coordinators = {replication: FakeCoordinator(replication) for replication in (0, 1)}
     for context in results.run_contexts:
-        context.run.coordinated_run_asset = coordinators[context.replication]
+        context.run.pooled_run = coordinators[context.replication]
+    table_builds = []
+    original_table_build = _FakeRunTable.create_and_get_asset
+
+    def record_table_build(table):
+        table_builds.append((table.run.inputs["name"], table.table_name, table.iteration))
+        return original_table_build(table)
+
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", record_table_build)
     outputs = results.get_all(**requests)
     table = outputs["table"]
     rows = table.collect()
     assert events == [(0, 1), (0, 2), (1, 1), (1, 2)]
+    plan_builds = [entry for entry in table_builds if entry[1] == "plan_steps"]
+    assert len(plan_builds) == len(set(plan_builds))
+    assert {(context.run.inputs["name"], "plan_steps", step)
+            for context in results.run_contexts for step in (1, 2)} <= set(plan_builds)
     assert rows.group_by(["replication", "scenario", "step"]).len().height == 8
     for name, expected_table in (("costs", expected_costs), ("final_costs", expected_final_costs)):
         actual_table = outputs[name].collect()
@@ -1163,7 +1272,7 @@ def test_result_declaration_does_not_run_coordinated_simulation(tmp_path):
     def unexpected_execution():
         raise AssertionError("Declaring a result must not execute the simulation.")
 
-    results.first_run.coordinated_run_asset = SimpleNamespace(get=unexpected_execution)
+    results.first_run.pooled_run = SimpleNamespace(get=unexpected_execution)
     results.tables.plan_steps(steps="last")
     results.tables.plan_steps(steps="all")
     results.metrics.trip_count(by_variable="mode")
@@ -1205,7 +1314,7 @@ def test_explain_describes_cohort_and_outputs_without_running(tmp_path, monkeypa
     assert description["outputs"]["steps"]["cache"] == "transient"
     assert description["lanes"][0]["computations"] == [
         "Prepare inputs and initial cohort state",
-        "Advance the cohort through configured steps, using valid checkpoints when available",
+        "Advance the cohort through step 2, using valid checkpoints when available",
     ]
     assert description["lanes"][0]["step_outputs"] == {1: ["trips", "steps"], 2: ["trips"]}
     assert description["temporary_storage"]["limit_bytes"] is None
@@ -1242,8 +1351,8 @@ def test_demand_groups_only_preserve_scope_without_running_steps(tmp_path):
         raise AssertionError("Demand groups do not require simulation steps.")
 
     for context in results.run_contexts:
-        context.run.coordinated_run_asset = SimpleNamespace(
-            _advance_cohort_step=unexpected_simulation, _is_running=False,
+        context.run.pooled_run = SimpleNamespace(
+            _advance_pooled_run_step=unexpected_simulation, _is_running=False,
         )
     request = results.tables.demand_groups(steps="all", columns=[
         "scenario", "replication", "step", "demand_group_id"
@@ -1283,8 +1392,8 @@ def test_opportunities_need_only_initial_state(tmp_path):
         raise AssertionError("Opportunities do not require simulation steps.")
 
     for context in results.run_contexts:
-        context.run.coordinated_run_asset = SimpleNamespace(
-            _advance_cohort_step=unexpected_simulation, _is_running=False,
+        context.run.pooled_run = SimpleNamespace(
+            _advance_pooled_run_step=unexpected_simulation, _is_running=False,
         )
     request = results.tables._table("opportunities", iterations="last")
     description = results.explain(opportunities=request)
@@ -1338,26 +1447,6 @@ def test_failed_metric_publication_preserves_existing_cache(tmp_path, monkeypatc
     assert not list(metric.cache_path.parent.glob(f".{metric.cache_path.name}.*.tmp"))
 
 
-def test_result_tables_use_completed_iterations_after_early_stop(tmp_path):
-    """Label final outputs correctly and omit iterations the run never reached."""
-    results = _results(tmp_path, replication=0)
-    run = results.first_run
-    run.scenario = "default"
-    run.coordinated_run_asset = SimpleNamespace(
-        get=lambda: SimpleNamespace(
-            current_iteration=1
-        )
-    )
-
-    tables = results.get_all(
-        final=results.tables.plan_steps(),
-        history=results.tables.plan_steps(steps="all"),
-    )
-
-    assert tables["final"].collect()["step"].unique().to_list() == [1]
-    assert tables["history"].collect()["step"].unique().to_list() == [1]
-
-
 def test_trip_count_metrics_keep_selected_iterations(tmp_path, monkeypatch):
     """Check that metric tables keep iteration when several iterations are selected."""
     results = _results(tmp_path, replication=0)
@@ -1374,10 +1463,13 @@ def test_trip_count_metrics_keep_selected_iterations(tmp_path, monkeypatch):
 @pytest.mark.parametrize("per_person", [False, True])
 def test_trip_count_reduces_live_tables_without_resolving_assets(tmp_path, monkeypatch, per_person):
     """A runner can reduce the same tables while a simulation step is live."""
+    from mobility.trips.group_day_trips.results.assets.trip_metrics import TripCountMetric
+
     results = _results(tmp_path, replication=0)
-    metric = results.metrics._trip_count(
+    metric = TripCountMetric(
+        plan_steps=results.tables.plan_steps(steps=2), demand_groups=results.tables.demand_groups(steps=2),
+        transport_zones=results.transport_zones,
         output_column="trip_count", group_columns=["mode"], per_person=per_person,
-        iterations=2,
     )
     with asset_resolution_context():
         plan_steps = metric.plan_steps.get()
@@ -1581,7 +1673,7 @@ def test_zone_person_count_normalization_aligns_zone_id_types(tmp_path, monkeypa
             iteration_metrics=pl.DataFrame({"step": [1], "total_loss": [0.0]}),
         )
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios="default",
@@ -1659,7 +1751,7 @@ def test_metrics_can_filter_to_inner_zone_residents(tmp_path, monkeypatch):
             transport_zones=transport_zones,
         )
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios="default",
@@ -1742,7 +1834,7 @@ def test_weighted_metrics_count_zero_trip_groups_in_each_replication(tmp_path, m
             )
         return run_asset
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios="default",
@@ -1892,7 +1984,7 @@ def test_metric_projection_accepts_plan_steps_without_demand_group_id(tmp_path):
             transport_zones=transport_zones,
         )
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios="default",
@@ -2061,7 +2153,7 @@ def test_external_reference_person_count_uses_reference_population(tmp_path, mon
             transport_zones=transport_zones,
         )
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios="default",
@@ -2125,6 +2217,134 @@ def test_metrics_can_use_scenario_reference(tmp_path, monkeypatch):
     assert emissions_by_home_zone["gap"].to_list() == pytest.approx([0.0, 0.0])
 
 
+def test_scenario_comparison_views_use_the_same_last_step_inputs(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    for context in results.run_contexts:
+        context.run.frames["plan_steps"] = context.run.frames["plan_steps"].with_columns(
+            (pl.col("distance") * 10).alias("distance")
+        )
+    options = dict(by_variable="mode", reference=("scenario", "default"))
+    gaps = results.metrics.travel_distance(**options).get().sort("mode")
+    values = results.metrics.travel_distance(**options, reference_view="values").get()
+    model = values.filter(pl.col("series") == "model").sort("mode")
+    reference = values.filter(pl.col("series") == "reference").sort("mode")
+    final = results.metrics.travel_distance(by_variable="mode").get().filter(
+        pl.col("scenario") == "test"
+    ).sort("mode")
+    assert model["travel_distance"].to_list() == final["travel_distance"].to_list()
+    assert model["travel_distance"].to_list() == gaps["travel_distance"].to_list()
+    assert reference["travel_distance"].to_list() == gaps["travel_distance_reference"].to_list()
+    assert gaps["gap"].to_list() == pytest.approx(
+        (model["travel_distance"] - reference["travel_distance"]).to_list()
+    )
+
+
+def test_scenario_values_return_reference_only_once_for_multiple_scenarios(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test", "another"])
+    values = results.metrics.travel_distance(
+        by_variable="mode", reference=("scenario", "default"), reference_view="values",
+    ).get()
+    reference = values.filter(pl.col("series") == "reference")
+    assert reference.height == reference.select(["scenario", "sensitivity_case", "day_type", "step", "mode"]).unique().height
+
+
+def test_last_comparison_uses_numbered_steps_when_model_lengths_differ(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    reference_population = object()
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.parameters.run.n_steps = parameters.run.n_steps
+        if setup.population is not reference_population:
+            run.frames["plan_steps"] = run.frames["plan_steps"].with_columns((pl.col("distance") * 10).alias("distance"))
+        else:
+            run.inputs["name"] += "-reference"
+            run.inputs_hash = run.compute_inputs_hash()
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    reference = PopulationGroupDayTrips(
+        population=reference_population, modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_steps=2)),
+        outputs={"p": day_trip_outputs.parameters()},
+    )
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_steps=1)),
+        outputs={"delta": day_trip_outputs.travel_distance(by_variable="mode", reference=("model", reference, "default", "base"))},
+    )
+    assert model.get()["delta"]["gap"].to_list() == [0.0, 0.0]
+
+
+def test_saved_diagnostic_history_does_not_run_simulation(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.iterations.iterations import Iterations
+    from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
+
+    results = _results(tmp_path)
+    for context in results.run_contexts:
+        iterations = Iterations(run_inputs_hash="saved", is_weekday=True, base_folder=tmp_path)
+        row = {name: 3.0 for name in IterationMetricsHistory.schema()}
+        row["step"] = 1
+        row["trip_count_loss"] = row.pop("trip_count_loss")
+        iterations.write_diagnostic(1, row)
+        context.run.iterations = iterations
+    def reject(*args, **kwargs):
+        raise AssertionError("Recorded history must not run a simulation")
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", reject)
+    requests = {
+        "loss": results.metrics.calibration_loss(view="history", steps=1),
+        "entropy": results.metrics.trip_pattern_entropy(view="history", steps=1),
+        "trips": results.metrics.trip_count_distribution(view="history", steps=1),
+        "steps": results.tables.step_metrics(steps=1),
+    }
+    plan = results.explain(**requests)
+    assert plan["outputs"]["loss"]["steps"] == [1]
+    values = results.get_all(**requests)
+    assert values["loss"]["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+    assert values["entropy"]["observed_entropy"].to_list() == [3.0] * len(results.run_contexts)
+    assert values["trips"]["trip_count_loss"].to_list() == [3.0] * len(results.run_contexts)
+    steps = values["steps"].collect()
+    assert steps["total_loss"].to_list() == [3.0] * len(results.run_contexts)
+    assert steps.columns == [*IterationMetricsHistory.schema(), "scenario", "sensitivity_case", "day_type", "replication"]
+    values["steps"].close()
+
+
+def test_saved_history_does_not_add_steps_to_mixed_simulation(tmp_path):
+    from mobility.trips.group_day_trips.iterations.iterations import Iterations
+    from mobility.trips.group_day_trips.evaluation.iteration_metrics import IterationMetricsHistory
+
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run.iterations = Iterations(run_inputs_hash="saved", is_weekday=True, base_folder=tmp_path)
+    for step in (1, 2):
+        row = {name: 3.0 for name in IterationMetricsHistory.schema()}
+        row["step"] = step
+        run.iterations.write_diagnostic(step, row)
+    seen = []
+
+    class Coordinator(InMemoryAsset):
+        def __init__(self):
+            super().__init__({"test": "mixed-history"})
+            self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
+                                              outputs=SimpleNamespace(checkpoint_each_step=False))
+        def _advance_pooled_run_step(self):
+            pass
+        def get(self, *, step_consumer=None, requirements=None):
+            seen.append(requirements.steps)
+            for step in (1, 2):
+                step_consumer(step, None)
+
+    run.pooled_run = Coordinator()
+    values = results.get_all(history=results.metrics.calibration_loss(view="history", steps="all"),
+                             trips=results.metrics.trip_count(steps=2))
+    assert values["history"]["step"].to_list() == [1, 2]
+    assert seen == [frozenset({2})]
+
+
 def test_scenario_reference_pairs_replications_within_sensitivity_case(tmp_path, monkeypatch):
     """Check scenario deltas do not mix reference runs from other sensitivity cases."""
     base_factory = _run_factory(tmp_path)
@@ -2155,7 +2375,7 @@ def test_scenario_reference_pairs_replications_within_sensitivity_case(tmp_path,
             )
         return run_asset
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios=["default", "test"],
@@ -2198,9 +2418,14 @@ def test_scenario_reference_compares_missing_dimension_rows_to_zero(tmp_path, mo
                 .otherwise(pl.col("mode"))
                 .alias("mode")
             )
+            run_asset._iteration_plan_steps[2] = run_asset._iteration_plan_steps[2].with_columns(
+                pl.when(pl.col("demand_group_id") == 1)
+                .then(pl.lit("walk/public_transport/walk"))
+                .otherwise(pl.col("mode")).alias("mode")
+            )
         return run_asset
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios=["default", "test"],
@@ -2213,11 +2438,11 @@ def test_scenario_reference_compares_missing_dimension_rows_to_zero(tmp_path, mo
         reference=("scenario", "default"),
     ).get().sort(["home_zone_id", "mode"])
 
-    assert trip_count["home_zone_id"].to_list() == ["z1", "z1", "z2"]
-    assert trip_count["mode"].to_list() == ["car", "walk/public_transport/walk", "walk"]
-    assert trip_count["trip_count"].to_list() == pytest.approx([0.0, 2.0, 1.0])
-    assert trip_count["trip_count_reference"].to_list() == pytest.approx([2.0, 0.0, 1.0])
-    assert trip_count["gap"].to_list() == pytest.approx([-2.0, 2.0, 0.0])
+    assert trip_count["home_zone_id"].to_list() == ["z1"] * 3 + ["z2"] * 3
+    assert trip_count["mode"].to_list() == ["car", "walk", "walk/public_transport/walk"] * 2
+    assert trip_count["trip_count"].to_list() == pytest.approx([0.0, 0.0, 2.0, 0.0, 1.0, 0.0])
+    assert trip_count["trip_count_reference"].to_list() == pytest.approx([2.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+    assert trip_count["gap"].to_list() == pytest.approx([-2.0, 0.0, 2.0, 0.0, 0.0, 0.0])
 
 
 def test_iteration_metrics_can_use_scenario_reference(tmp_path, monkeypatch):
@@ -2279,6 +2504,129 @@ def test_immobility_and_demand_group_metrics_remain_special_methods(tmp_path, mo
 
     assert immobility["p_immobility_reference"].to_list() == pytest.approx([0.1, 0.2])
     assert demand_group["n_trips_per_person"].to_list() == pytest.approx([1.0, 1.0])
+    history = results.metrics.immobility(reference="external", steps="all").get()
+    assert history.group_by("step").agg(pl.col("p_immobility_reference").null_count())["p_immobility_reference"].to_list() == [0, 0]
+    figure = results.metrics.immobility(reference="external", steps=1, output="plot").get()
+    assert any(trace.name == "Reference" for trace in figure.data)
+
+
+def test_demand_group_trip_counts_filter_and_plot_inner_zones(tmp_path, monkeypatch):
+    results = _results(tmp_path)
+    results.transport_zones.frame.loc[1, "is_inner_zone"] = False
+    all_groups = results.metrics.trip_count_by_demand_group(steps=1).get()
+    inner_groups = results.metrics.trip_count_by_demand_group(steps=1, inner_zone_residents_only=True).get()
+    assert set(all_groups["home_zone_id"]) == {"z1", "z2"}
+    assert inner_groups["home_zone_id"].to_list() == ["z1"]
+    calls = _record_metric_plot(monkeypatch, "plot_metric_by_zone")
+    results.metrics.trip_count_by_demand_group(
+        steps=1, inner_zone_residents_only=True, output="plot", mask_outliers=True,
+    ).get()
+    plotted = calls[0]["args"][1].sort("home_zone_id")
+    assert plotted["home_zone_id"].to_list() == ["z1", "z2"]
+    assert plotted["n_trips_per_person"].to_list() == [1.0, 0.0]
+
+
+def test_demand_group_metric_keeps_groups_and_paired_replications(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        runs = {scenario.scenario_id: factory(day_type.value, scenario=scenario.name, replication=replication)
+                for scenario in scenarios}
+        for run in runs.values():
+            run._iteration_plan_steps[1] = run._iteration_plan_steps[1].drop("cost", "ghg_emissions_per_trip")
+        return SimpleNamespace(runs=runs)
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
+        outputs={
+            "values": day_trip_outputs.demand_group_metric(metric="travel_distance"),
+            "delta": day_trip_outputs.demand_group_metric(metric="travel_distance", reference=("scenario", "default")),
+            "pairs": day_trip_outputs.demand_group_metric(metric="travel_distance", reference=("scenario", "default"),
+                                                           per_replication=True),
+            "cost": day_trip_outputs.demand_group_metric(metric="cost", steps=1),
+            "emissions": day_trip_outputs.demand_group_metric(metric="ghg_emissions", steps=1),
+            "raw": day_trip_outputs.demand_group_metric(metric="travel_distance", per_replication=True),
+        },
+    )
+    values = model.get()
+    groups = values["values"].filter(pl.col("scenario") == "default").sort("home_zone_id")
+    assert groups.select("home_zone_id", "csp", "n_cars").rows() == [("z1", "worker", "1"), ("z2", "retired", "0")]
+    assert groups["travel_distance_per_person"].to_list() == pytest.approx([15.0, 6.0])
+    assert values["delta"].sort("home_zone_id")["gap"].to_list() == pytest.approx([3.0, 3.0])
+    assert values["delta"]["n_pairs"].to_list() == [2, 2]
+    assert values["pairs"].height == 4
+    assert values["cost"].filter(pl.col("scenario") == "default").sort("home_zone_id")["cost_per_person"].to_list() == pytest.approx([3.0, 2.0])
+    assert values["emissions"].filter(pl.col("scenario") == "default").sort("home_zone_id")["ghg_emissions_per_person"].to_list() == pytest.approx([1.5, 0.75])
+    actual = values["raw"].filter((pl.col("scenario") == "default") & (pl.col("replication") == 0)).select(
+        "home_zone_id", "csp", "n_cars", "n_persons", "travel_distance", "travel_distance_per_person",
+    ).sort("home_zone_id")
+    assert actual.rows() == [("z1", "worker", "1", 2.0, 20.0, 10.0),
+                             ("z2", "retired", "0", 1.0, 5.0, 5.0)]
+
+
+def test_demand_group_comparison_counts_pairs_missing_a_group_on_both_sides(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        runs = {scenario.scenario_id: factory(day_type.value, scenario=scenario.name, replication=replication)
+                for scenario in scenarios}
+        if replication == 0:
+            for run in runs.values():
+                run.frames["demand_groups"] = run.frames["demand_groups"].filter(pl.col("demand_group_id") == 1)
+                run._iteration_plan_steps[2] = run._iteration_plan_steps[2].filter(pl.col("demand_group_id") == 1)
+        return SimpleNamespace(runs=runs)
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
+        outputs={"delta": day_trip_outputs.demand_group_metric(reference=("scenario", "default"))},
+    )
+    group = model.get()["delta"].filter(pl.col("home_zone_id") == "z2")
+    assert group["gap"].to_list() == pytest.approx([1.5])
+    assert group["gap_std"].to_list() == pytest.approx([3 / 2**0.5])
+    assert group["n_pairs"].to_list() == [2]
+
+
+def test_configured_immobility_history_and_plot_share_calculation(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[_FakeSurvey()],
+        outputs={
+            "history": day_trip_outputs.immobility(reference="external", steps="all"),
+            "table": day_trip_outputs.immobility(reference="external", steps=1),
+            "plot": day_trip_outputs.immobility(reference="external", steps=1, output="plot"),
+        },
+    )
+    plan = model.explain()
+    assert "plot" in plan["outputs"]["table"]["shared_with"]
+    values = model.get()
+    assert set(values["history"]["step"]) == {1, 2}
+    assert values["history"]["p_immobility_reference"].null_count() == 0
+    assert any(trace.name == "Reference" for trace in values["plot"].data)
 
 
 def test_sparse_dimension_groups_count_missing_seed_as_zero(tmp_path, monkeypatch):
@@ -2323,7 +2671,7 @@ def test_sparse_dimension_groups_count_missing_seed_as_zero(tmp_path, monkeypatc
             iteration_metrics=pl.DataFrame({"step": [1], "total_loss": [0.0]}),
         )
 
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=run,
         day_type="weekday",
         scenarios="default",
@@ -2357,6 +2705,49 @@ def test_activity_duration_distribution_and_time_series_are_model_only_by_defaul
     assert {"model", "survey"} == set(time_series_with_external["source"].to_list())
 
 
+def test_activity_diagnostics_filter_inner_residents_for_model_and_survey(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.population.transport_zones.frame.loc[1, "is_inner_zone"] = False
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={
+            "duration": day_trip_outputs.activity_duration_distribution(
+                reference="external", inner_zone_residents_only=True, bin_width_minutes=60),
+            "time": day_trip_outputs.activity_time_series(
+                reference="external", inner_zone_residents_only=True, interval_minutes=60),
+            "early": day_trip_outputs.activity_duration_distribution(
+                reference="external", steps=1, inner_zone_residents_only=True, bin_width_minutes=60),
+        },
+    )
+    values = model.get()
+    assert values["duration"].group_by("source").agg(pl.col("weighted_visits").sum()).sort("source")["weighted_visits"].to_list() == [2.0, 2.0]
+    assert values["early"].group_by("source").agg(pl.col("weighted_visits").sum()).sort("source")["weighted_visits"].to_list() == [2.0, 2.0]
+    totals = values["time"].group_by("source", "time_bin_start").agg(pl.col("n_persons").sum())
+    assert totals["n_persons"].to_list() == pytest.approx([2.0] * totals.height)
+
+
+def test_terminal_home_filter_keeps_replications_independent():
+    from mobility.trips.group_day_trips.results.assets.survey_time_diagnostics import _filter_terminal_home_steps
+
+    steps = pl.DataFrame({
+        "scenario": ["default"] * 4, "sensitivity_case": ["base"] * 4,
+        "day_type": ["weekday"] * 4, "step": [1] * 4, "replication": [0, 0, 1, 1],
+        "activity_seq_id": [1] * 4, "seq_step_index": [1, 2, 1, 3],
+        "activity": ["work", "home", "work", "home"],
+    }).lazy()
+    filtered = _filter_terminal_home_steps(steps, set(steps.collect_schema().names())).collect()
+    assert filtered["activity"].to_list() == ["work", "work"]
+
+
 def test_activity_duration_distribution_and_time_series_can_plot(tmp_path, monkeypatch):
     """Check time-distribution products can return figures."""
     results = _results(tmp_path)
@@ -2373,13 +2764,88 @@ def test_activity_duration_distribution_and_time_series_can_plot(tmp_path, monke
         width=640,
         height=360,
     ).get()
+    panels = results.metrics.activity_time_series(
+        reference="external", interval_minutes=60, output="plot", plot_mode="activity_panels",
+    ).get()
 
     assert isinstance(duration_fig, BaseFigure)
+    assert {trace.name for trace in panels.data} == {"Model", "Survey"}
+    assert all(trace.type == "scatter" for trace in panels.data)
     assert duration_fig.layout.title.text == "Activity duration distribution"
     assert duration_fig.layout.width == 640
     assert isinstance(time_series_fig, BaseFigure)
     assert time_series_fig.layout.title.text == "Activity time series"
     assert time_series_fig.layout.width == 640
+    assert all(trace.type == "bar" for trace in time_series_fig.data)
+    assert time_series_fig.layout.barmode == "stack"
+
+
+def test_activity_plot_exports_are_explicit_and_share_calculations(tmp_path, monkeypatch, plotly_svg_writer):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run",
+                        lambda setup, parameters, day_type, scenarios, replication:
+                        SimpleNamespace(runs={scenarios[0].scenario_id: factory(day_type.value)}))
+    duration_path = tmp_path / "duration.svg"
+    time_path = tmp_path / "activity.svg"
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], outputs={
+            "duration": day_trip_outputs.activity_duration_distribution(),
+            "duration_svg": day_trip_outputs.activity_duration_distribution(output="plot", destination=duration_path),
+            "time": day_trip_outputs.activity_time_series(),
+            "time_svg": day_trip_outputs.activity_time_series(output="plot", destination=time_path),
+        },
+    )
+    explanation = model.explain()
+    assert "duration_svg" in explanation["outputs"]["duration"]["shared_with"]
+    assert "time_svg" in explanation["outputs"]["time"]["shared_with"]
+    assert not duration_path.exists() and not time_path.exists()
+    outputs = model.get()
+    assert outputs["duration_svg"] == duration_path
+    assert outputs["time_svg"] == time_path
+    assert duration_path.read_text(encoding="utf-8").lstrip().startswith("<svg")
+    assert time_path.read_text(encoding="utf-8").lstrip().startswith("<svg")
+    assert len(plotly_svg_writer) == 2
+    assert all(isinstance(figure, BaseFigure) and path.suffix == ".svg" for figure, path in plotly_svg_writer)
+
+
+def test_configured_demand_group_and_opportunity_views_share_work(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    builds = []
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        builds.append(replication)
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.population.transport_zones.frame.loc[1, "is_inner_zone"] = False
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    zone_calls = _record_metric_plot(monkeypatch, "plot_metric_by_zone")
+    grid_calls = _record_metric_plot(monkeypatch, "plot_metric_grid_by_zone")
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], outputs={
+            "demand": day_trip_outputs.trip_count_by_demand_group(steps=1),
+            "demand_plot": day_trip_outputs.trip_count_by_demand_group(steps=1, output="plot"),
+            "occupation": day_trip_outputs.opportunity_occupation(steps=1),
+            "occupation_plot": day_trip_outputs.opportunity_occupation(steps=1, output="plot"),
+            "all_residents": day_trip_outputs.opportunity_occupation(steps=1, inner_zone_residents_only=False),
+        },
+    )
+    plan = model.explain()
+    assert "demand_plot" in plan["outputs"]["demand"]["shared_with"]
+    assert "occupation_plot" in plan["outputs"]["occupation"]["shared_with"]
+    assert {"demand_groups", "plan_steps", "opportunities"} <= set(plan["outputs"]["occupation"]["inputs"])
+    values = model.get()
+    assert values["demand"].sort("home_zone_id")["n_trips_per_person"].to_list() == [1.0, 1.0]
+    assert values["occupation"].sort("activity")["opportunity_occupation"].to_list() == pytest.approx([0.0, 0.85])
+    assert values["all_residents"].sort("activity")["opportunity_occupation"].to_list() == pytest.approx([0.075, 0.85])
+    assert len(zone_calls) == len(grid_calls) == 1
+    assert builds == [0]
 
 
 def test_opportunity_occupation_returns_table(tmp_path, monkeypatch):
@@ -2393,6 +2859,34 @@ def test_opportunity_occupation_returns_table(tmp_path, monkeypatch):
     assert occupation["duration"].to_list() == pytest.approx([0.75, 17.0])
     assert occupation["opportunity_occupation"].to_list() == pytest.approx([0.075, 0.85])
     assert occupation["n_replications"].to_list() == [2, 2]
+
+
+def test_opportunity_occupation_retains_unused_stock_and_masks_map(tmp_path, monkeypatch):
+    results = _results(tmp_path)
+    for context in results.run_contexts:
+        run = context.run
+        run.frames["opportunities"] = pl.concat([
+            run.frames["opportunities"],
+            pl.DataFrame({"to": ["z1"], "activity": ["work"], "opportunity_capacity": [50.0]}),
+        ])
+    values = results.metrics.opportunity_occupation(inner_zone_residents_only=False).get()
+    unused = values.filter(pl.col("transport_zone_id") == "z1")
+    assert unused["opportunity_capacity"].to_list() == [50.0]
+    assert unused["duration"].to_list() == [0.0]
+    assert unused["opportunity_occupation"].to_list() == [0.0]
+    calls = _record_metric_plot(monkeypatch, "plot_metric_by_zone")
+    results.metrics.opportunity_occupation(activity="work", output="plot", mask_outliers=True).get()
+    assert calls[0]["args"][1].sort("transport_zone_id")["opportunity_occupation"].to_list() == [0.0, 0.0]
+
+
+def test_zone_outlier_filter_uses_zero_for_zones_without_values():
+    from mobility.trips.group_day_trips.results.metrics import _mask_zone_outliers
+
+    zones = SimpleNamespace(get=lambda: pd.DataFrame({"transport_zone_id": ["a", "b", "c", "d"]}))
+    values = pl.DataFrame({"scenario": ["one", "one"], "zone": ["a", "b"], "value": [1.0, 100.0]})
+    masked = _mask_zone_outliers(values, transport_zones=zones, zone_column="zone",
+                                metric="value", groups=["scenario"]).sort("zone")
+    assert masked["value"].to_list() == [1.0, None, 0.0, 0.0]
 
 
 def test_opportunity_occupation_plot_uses_zone_helpers(tmp_path, monkeypatch):
@@ -2488,7 +2982,7 @@ def test_sensitivity_plot_and_table_share_a_result_batch(tmp_path):
         case_id="car_1", parameter_name="car.cost", parameter_label="Car cost",
         variation_type="relative", variation_value=-0.2, variation_label="−20%",
     )
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
         n_replications=1, sensitivity_cases=[None, case],
     )
@@ -2512,7 +3006,7 @@ def test_survey_reference_metric_covers_each_sensitivity_case(tmp_path):
         case_id="car_1", parameter_name="car.cost", variation_type="relative",
         variation_value=-0.2, variation_label="−20%",
     )
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
         n_replications=1, sensitivity_cases=[None, case],
     )
@@ -2531,7 +3025,7 @@ def test_activity_survey_reference_covers_each_sensitivity_case(tmp_path, method
         case_id="car_1", parameter_name="car.cost", variation_type="relative",
         variation_value=-0.2, variation_label="−20%",
     )
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
         n_replications=1, sensitivity_cases=[None, case],
     )
@@ -2555,7 +3049,7 @@ def test_specialized_plots_keep_sensitivity_cases(tmp_path, monkeypatch, method,
         case_id="car_1", parameter_name="car.cost", variation_type="relative",
         variation_value=-0.2, variation_label="−20%",
     )
-    results = GroupDayTripsResults(
+    results = _TestResultScope(
         run=_run_factory(tmp_path), day_type="weekday", scenarios=["default", "test"],
         n_replications=1, sensitivity_cases=[None, case],
     )
@@ -2734,6 +3228,72 @@ def test_reference_gap_map_uses_diverging_colors(tmp_path, monkeypatch):
     assert zone_calls[0]["args"][1]["gap"].to_list() == pytest.approx([0.0, 0.0])
 
 
+def test_configured_od_flows_filter_modes_and_share_the_map_calculation(tmp_path, monkeypatch, plotly_svg_writer):
+    from mobility.trips.group_day_trips.results import od_flows
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    calls = []
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        steps = run._iteration_plan_steps[1]
+        first, second = steps.head(1), steps.tail(1)
+        run._iteration_plan_steps[1] = pl.concat([
+            first.with_columns(pl.lit("walk/public_transport/walk").alias("mode")),
+            first.with_columns(pl.lit("bicycle/public_transport/walk").alias("mode")),
+            second.with_columns(pl.lit("walk/public_transport/walk").alias("mode"),
+                                pl.col("from").alias("to")),
+        ])
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    def plot(maps, values, **kwargs):
+        calls.append((values, kwargs))
+        return go.Figure()
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(od_flows, "plot_metric_flows_by_zone", plot)
+    common = dict(mode="public_transport", steps=1, n_largest=1)
+    label_data = gpd.GeoDataFrame({"local_admin_unit_name": ["City"], "prominence": [1]},
+                                 geometry=gpd.points_from_xy([2.0], [48.0]), crs="EPSG:4326")
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], outputs={
+            "flows": day_trip_outputs.od_flows(**common),
+            "plot": day_trip_outputs.od_flows(**common, output="plot", color="red", opacity=0.4,
+                                               label_data=label_data, label_sizes=(12, 8, 5), label_color="green"),
+            "export": day_trip_outputs.od_flows(**common, output="plot", destination=tmp_path / "flows.svg"),
+            "mode_counts": day_trip_outputs.od_flows(mode="count", steps=1),
+        },
+    )
+    assert "plot" in model.explain()["outputs"]["flows"]["shared_with"]
+    assert not (tmp_path / "flows.svg").exists()
+    result = model.get()
+    assert result["flows"].select("origin_zone_id", "destination_zone_id", "trip_count").rows() == [("z1", "z3", 4.0)]
+    assert dict(result["mode_counts"].select("mode", "count").rows()) == {
+        "walk/public_transport/walk": 2.0, "bicycle/public_transport/walk": 1.0,
+    }
+    assert calls[0][1]["flow_color"] == "red"
+    assert calls[0][1]["flow_opacity"] == 0.4
+    assert calls[0][1]["label_data"] is label_data
+    assert calls[0][1]["label_sizes"] == (12, 8, 5)
+    assert calls[0][1]["label_color"] == "green"
+    assert result["export"].read_text(encoding="utf-8").lstrip().startswith("<svg")
+    assert len(plotly_svg_writer) == 1 and isinstance(plotly_svg_writer[0][0], BaseFigure)
+
+
+def test_od_flow_mode_counts_include_empty_replications(tmp_path):
+    results = _results(tmp_path, n_replications=2)
+    for context in results.run_contexts:
+        if context.replication == 1:
+            context.run._iteration_plan_steps[1] = context.run._iteration_plan_steps[1].head(0)
+    values = results.metrics.od_flows(mode="count", steps=1).get().sort("mode")
+    assert values["mode"].to_list() == ["car", "walk"]
+    assert values["count"].to_list() == [0.5, 0.5]
+    assert values["n_replications"].to_list() == [2, 2]
+
+
 def test_origin_destination_metric_plot_uses_flow_map_helper(tmp_path, monkeypatch):
     """Check OD metric plots use the flow-map helper with default top-N filtering."""
     results = _results(tmp_path, scenarios=["default", "test"])
@@ -2892,11 +3452,16 @@ def test_reference_gap_metric_map_uses_zero_centered_diverging_scale():
 
 
 def test_results_do_not_expose_parallel_analysis_namespaces(tmp_path, monkeypatch):
-    """Check figures and references are requested from metric methods."""
-    results = _results(tmp_path)
+    """The configured model and its runs expose no retired analysis namespaces."""
+    from mobility.trips.group_day_trips.core.run import Run
 
-    assert not hasattr(results, "plots")
-    assert not hasattr(results.diagnostics, "survey")
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
+                                    outputs={"steps": day_trip_outputs.step_metrics()})
+    assert all(not hasattr(model, name) for name in ("plots", "diagnostics", "results"))
+    assert all(not hasattr(Run, name) for name in ("results", "diagnostics", "transitions"))
 
 
 def test_metric_arguments_are_validated(tmp_path, monkeypatch):
@@ -2946,7 +3511,7 @@ def test_results_rejects_invalid_replication(tmp_path, monkeypatch):
     """Check that invalid seed indices fail before any run is built."""
 
     with pytest.raises(ValueError, match="n_replications=2"):
-        GroupDayTripsResults(
+        _TestResultScope(
             run=_run_factory(tmp_path),
             day_type="weekday",
             scenarios="default",
@@ -2980,3 +3545,1836 @@ def test_result_scope_derives_metadata_from_selected_members_in_display_order(tm
     assert [(context.scenario, context.sensitivity_case_id) for context in results.run_contexts] == [
         ("project", "cost_1"), ("default", "base"),
     ]
+
+
+def test_configured_waterfall_views_share_calculation_and_require_event_capture(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsOutputParameters, GroupDayTripsRunParameters
+    from mobility.trips.group_day_trips.transitions import transition_metrics
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    calculations = []
+    actual_tables = []
+    create_table = _FakeRunTable.create_and_get_asset
+
+    def record_table(table):
+        actual_tables.append(table.table_name)
+        return create_table(table)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            run.parameters.run.n_steps = 1
+            run.frames["transitions"] = pl.DataFrame({"step": [1], "demand_group_id": [1]})
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    def calculate(transitions, groups, zones, quantity, top_n, demand_group_ids):
+        calculations.append(transitions.collect().height)
+        totals = pl.DataFrame({"step": [0, 1], "quantity_total": [3.0, 4.0],
+                               "quantity_per_person": [1.5, 2.0]})
+        pairs = pl.DataFrame({"step": [1], "state_pair": ["a → b"], "delta_quantity_per_person": [0.5]})
+        return totals, pairs, {}
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", record_table)
+    monkeypatch.setattr(transition_metrics, "_calculate_state_waterfall", calculate)
+    monkeypatch.setattr(transition_metrics, "_build_state_waterfall_plot", lambda *args, **kwargs: "figure")
+    declarations = {
+        "summary": day_trip_outputs.transition_waterfall(quantity="utility"),
+        "detail": day_trip_outputs.transition_waterfall(quantity="utility", view="detail"),
+        "plot": day_trip_outputs.transition_waterfall(quantity="utility", view="plot"),
+    }
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], outputs=declarations,
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_steps=1),
+                                           outputs=GroupDayTripsOutputParameters(cache_step_events=True)),
+    )
+    plan = model.explain()
+    assert plan["outputs"]["summary"]["event_capture"] == {"required": True, "enabled": True}
+    assert plan["outputs"]["summary"]["type"] == "table"
+    assert plan["outputs"]["summary"]["query"]["history_semantics_version"] == 2
+    assert plan["outputs"]["plot"]["type"] == "plot"
+    assert set(plan["outputs"]["summary"]["shared_with"]) == {"detail", "plot"}
+    assert set(plan["outputs"]["summary"]["inputs"]) == {"transitions", "demand_groups"}
+    assert actual_tables == []
+    values = model.get()
+    assert values["summary"]["utility_per_person"].to_list() == [1.5, 2.0]
+    assert values["detail"]["step"].to_list() == [0, 1]
+    assert values["detail"]["delta_utility_per_person"].to_list() == [1.5, 0.5]
+    assert values["plot"] == "figure"
+    assert calculations == [1]
+    assert set(actual_tables) == set(plan["outputs"]["summary"]["inputs"])
+
+    disabled = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], outputs=declarations,
+    )
+    assert disabled.explain()["outputs"]["summary"]["event_capture"]["enabled"] is False
+    with pytest.raises(ValueError, match="cache_step_events=True"):
+        disabled.get()
+
+
+def test_waterfall_rejects_missing_intermediate_event_history(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsOutputParameters, GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.parameters.run.n_steps = 3
+        run.frames["transitions"] = pl.DataFrame({"step": [1, 3], "demand_group_id": [1, 1]})
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_steps=3),
+                                           outputs=GroupDayTripsOutputParameters(cache_step_events=True)),
+        outputs={"waterfall": day_trip_outputs.transition_waterfall(steps=[3])},
+    )
+    with pytest.raises(ValueError, match=r"steps \[2\].*regenerate"):
+        model.get()
+
+
+def test_waterfall_late_step_keeps_initial_utility_baseline(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsOutputParameters
+    from mobility.trips.group_day_trips.transitions.transition_schema import TRANSITION_EVENT_SCHEMA
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.parameters.run.n_steps = 2
+        run.frames["demand_groups"] = run.frames["demand_groups"].with_columns(
+            pl.col("home_zone_id").replace_strict({"z1": "1", "z2": "2"})
+        )
+        run.population.transport_zones.frame["transport_zone_id"] = ["1", "2"]
+        event = {
+            "step": 1, "demand_group_id": 1,
+            "activity_seq_id": 1, "time_seq_id": 1, "dest_seq_id": 1, "mode_seq_id": 1,
+            "activity_seq_id_trans": 2, "time_seq_id_trans": 2, "dest_seq_id_trans": 2,
+            "mode_seq_id_trans": 2, "n_persons_moved": 2.0,
+            "utility_prev_from": 1.0, "utility_prev_to": 2.0,
+            "utility_from": 1.5, "utility_to": 2.5,
+            "tau_transition": 0.0, "q_transition": 1.0, "adjustment_factor": 1.0,
+            "is_self_transition": False, "trip_count_from": 1.0, "trip_count_to": 1.0,
+            "activity_time_from": 10.0, "activity_time_to": 9.5,
+            "travel_time_from": 1.0, "travel_time_to": 1.2,
+            "distance_from": 5.0, "distance_to": 7.0,
+            "steps_from": "from", "steps_to": "to",
+        }
+        second = {**event, "step": 2, "utility_from": 2.5, "utility_to": 3.5,
+                  "mode_seq_id_trans": 0, "distance_to": 0.0}
+        run.frames["transitions"] = pl.DataFrame([event, second], schema=TRANSITION_EVENT_SCHEMA)
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(outputs=GroupDayTripsOutputParameters(cache_step_events=True)),
+        outputs={
+            "summary": day_trip_outputs.transition_waterfall(quantity="utility", steps=[2]),
+            "plot": day_trip_outputs.transition_waterfall(quantity="utility", steps=[2], view="plot"),
+            "distance": day_trip_outputs.transition_waterfall(quantity="distance", steps="all"),
+        },
+    )
+    values = model.get()
+    summary = values["summary"]
+    assert summary["step"].to_list() == [0, 2]
+    assert summary["utility_total"].to_list() == [3.0, 7.0]
+    assert values["distance"]["step"].to_list() == [0, 1, 2]
+    assert values["distance"]["distance_total"].to_list() == [0.0, 14.0, 0.0]
+    trace = values["plot"].data[0]
+    assert list(trace.y)[:2] == ["iter 0 total", "iter 1 total"]
+    assert list(trace.measure)[:2] == ["absolute", "absolute"]
+
+
+def test_combined_travel_indicators_with_missing_modes(tmp_path, monkeypatch, plotly_svg_writer):
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    run = factory("weekday", scenario="default")
+    run._reference_plan_steps.frame = run._reference_plan_steps.frame.with_columns(
+        (pl.col("n_persons") * 2).alias("n_persons"),
+        pl.when(pl.col("mode") == "walk").then(pl.lit("bicycle"))
+        .otherwise(pl.col("mode")).alias("mode"),
+    )
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"grouped": day_trip_outputs.travel_indicators(by_variable="mode"),
+                 "country": day_trip_outputs.travel_indicators(),
+                 "bins": day_trip_outputs.travel_indicators(by_variable="time_bin"),
+                 "activity_time": day_trip_outputs.activity_time_series(reference="external", interval_minutes=60),
+                 "plot": day_trip_outputs.travel_indicators(by_variable="mode", output="plot"),
+                 "export": day_trip_outputs.travel_indicators(by_variable="mode", output="plot",
+                                                             destination=tmp_path / "indicators.svg")},
+    )
+    assert "plot" in model.explain()["outputs"]["grouped"]["shared_with"]
+    output = model.get()
+    grouped = output["grouped"].select(["variable", "mode", "value", "value_ref", "delta", "delta_relative"])
+    country = output["country"].select(["country", "variable", "value", "value_ref", "delta", "delta_relative"])
+    grouped = grouped.sort(["variable", "mode"])
+    assert grouped["value"].to_list() == pytest.approx([None, 20/3, 5/3, None, 2/3, 1/3, None, 2/3, 1/6])
+    assert grouped["value_ref"].to_list() == pytest.approx([8/3, 32/3, None, 2/3, 4/3, None, 2/3, 4/3, None])
+    assert grouped["delta"].to_list() == pytest.approx([None, -4.0, None, None, -2/3, None, None, -2/3, None])
+    country = country.sort(["country", "variable"])
+    assert country["value"].to_list() == pytest.approx([25/3, 1.0, 5/6])
+    assert country["value_ref"].to_list() == pytest.approx([40/3, 2.0, 2.0])
+    assert country["delta"].to_list() == pytest.approx([-5.0, -1.0, -7/6])
+    bins = output["bins"].select(["variable", "time_bin", "value", "value_ref", "delta", "delta_relative"])
+    bins = bins.sort(["variable", "time_bin"])
+    assert bins["time_bin"].to_list() == ["[30, 45)", "[60, 1000000)"] * 3
+    assert bins["value"].to_list() == pytest.approx([5/3, 20/3, 1/3, 2/3, 1/6, 2/3])
+    assert bins["value_ref"].to_list() == pytest.approx([None, 40/3, None, 2.0, None, 2.0])
+    assert {trace.name for trace in output["plot"].data} == {"Survey", "Model"}
+    at_eight = output["activity_time"].filter(pl.col("time_label") == "08:00")
+    occupancy = {(row["source"], row["label"]): row["n_persons"] for row in at_eight.to_dicts()}
+    assert occupancy == pytest.approx({("model", "home"): 1.0, ("model", "in_transit:car"): 1.0,
+                                      ("model", "work"): 1.0, ("survey", "home"): -1.0,
+                                      ("survey", "in_transit:car"): 2.0, ("survey", "work"): 2.0})
+    assert {annotation.text for annotation in output["plot"].layout.annotations} == {"Trips", "Travel time", "Distance"}
+    assert output["plot"].layout.yaxis.matches is None
+    assert output["export"].read_text(encoding="utf-8").lstrip().startswith("<svg")
+    assert len(plotly_svg_writer) == 1 and isinstance(plotly_svg_writer[0][0], BaseFigure)
+
+
+def test_combined_indicators_include_replications_missing_a_mode(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        if replication == 1:
+            run.frames["plan_steps"] = run.frames["plan_steps"].with_columns(pl.lit("car").alias("mode"))
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
+        outputs={"indicators": day_trip_outputs.travel_indicators(by_variable="mode")},
+    )
+    walk = model.get()["indicators"].filter((pl.col("mode") == "walk") & (pl.col("variable") == "n_trips"))
+    assert walk["value"].to_list() == pytest.approx([1 / 6])
+    assert walk["value_ref"].to_list() == pytest.approx([1 / 3])
+    assert walk["n_replications"].to_list() == [2]
+
+
+@pytest.mark.parametrize("epsilon", [float("nan"), float("inf"), -1.0, 0.0, True])
+def test_diagnostic_rejects_invalid_epsilon_during_planning(monkeypatch, epsilon):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
+                                   outputs={"loss": day_trip_outputs.calibration_loss(epsilon=epsilon)})
+    with pytest.raises(ValueError, match="positive finite"):
+        model.explain()
+
+
+@pytest.mark.parametrize("groups", [["country"], ["mode", "mode"], "mode"])
+def test_diagnostic_rejects_invalid_group_columns_during_planning(monkeypatch, groups):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"loss": day_trip_outputs.calibration_loss(view="comparison", group_columns=groups)},
+    )
+    with pytest.raises((TypeError, ValueError), match="group_columns"):
+        model.explain()
+
+
+def test_configured_diagnostic_histories_return_recorded_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.parameters.run.n_steps = 2
+        run.frames["iteration_metrics"] = pl.DataFrame({
+            "step": [1, 2], "total_loss": [4.0, 7.0], "trip_count_loss": [3.0, 5.0],
+            "activity_loss": [0.1, 0.2], "distance_bin_loss": [0.2, 0.3],
+            "time_bin_loss": [0.3, 0.4], "mode_loss": [0.4, 0.5],
+            "observed_entropy": [0.7, 0.8],
+        })
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={
+            "loss": day_trip_outputs.calibration_loss(view="history", steps="all"),
+            "entropy": day_trip_outputs.trip_pattern_entropy(view="history", steps=[2]),
+            "trips": day_trip_outputs.trip_count_distribution(view="history", steps="all"),
+            "recorded_steps": day_trip_outputs.step_metrics(steps=[2]),
+        },
+    )
+    values = model.get()
+    assert values["loss"]["total_loss"].to_list() == [4.0, 7.0]
+    assert values["loss"]["trip_count_loss"].to_list() == [3.0, 5.0]
+    assert values["entropy"]["observed_entropy"].to_list() == [0.8]
+    assert values["trips"]["trip_count_loss"].to_list() == [3.0, 5.0]
+    assert values["loss"]["scenario"].to_list() == ["default", "default"]
+    recorded_steps = values["recorded_steps"].collect()
+    assert recorded_steps["step"].to_list() == [2]
+    assert recorded_steps["total_loss"].to_list() == values["loss"].filter(pl.col("step") == 2)["total_loss"].to_list()
+    assert {"scenario", "sensitivity_case", "day_type", "replication", "step"} <= set(recorded_steps.columns)
+    values["recorded_steps"].close()
+
+    invalid = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"history": day_trip_outputs.calibration_loss(view="history", epsilon=1e-5)},
+    )
+    with pytest.raises(ValueError, match="history does not accept epsilon"):
+        invalid.explain()
+
+
+@pytest.mark.parametrize("different_observations", [False, True])
+def test_configured_diagnostics_recompute_from_selected_plan_steps(tmp_path, monkeypatch, different_observations):
+    from mobility.trips.group_day_trips.evaluation.calibration_plan_steps import to_calibration_plan_steps
+    from mobility.trips.group_day_trips.evaluation.model_entropy import ModelEntropy
+    from mobility.trips.group_day_trips.evaluation.model_loss import ModelLoss
+    from mobility.trips.group_day_trips.evaluation.model_trip_count_loss import ModelTripCountLoss
+    from mobility.trips.group_day_trips.evaluation.trip_pattern_distribution import build_trip_pattern_distribution
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    reference_run = factory("weekday", scenario="default")
+    reference = reference_run.frames["plan_steps"].with_columns(
+        pl.lit(1).alias("time_seq_id"), pl.lit(1).alias("seq_step_index"), pl.lit("fr").alias("country")
+    )
+    observed = (reference.with_columns(
+        pl.when(pl.col("mode") == "car").then(1.0).otherwise(pl.col("n_persons")).alias("n_persons")
+    ) if different_observations else reference)
+    expected_calibration = _FakeLazyFrameAsset(
+        base_folder=tmp_path, name="calibration_reference",
+        frame=to_calibration_plan_steps(reference.lazy()).collect(),
+    )
+    expected_entropy = _FakeLazyFrameAsset(
+        base_folder=tmp_path, name="entropy_reference",
+        frame=build_trip_pattern_distribution(reference.lazy()),
+    )
+    expected_trips = _FakeLazyFrameAsset(base_folder=tmp_path, name="trip_reference", frame=reference)
+    monkeypatch.setattr(_FakeRun, "_get_expected_diagnostics_inputs", lambda self: SimpleNamespace(
+        calibration_plan_steps=expected_calibration,
+        trip_pattern_distribution=expected_entropy,
+        population_weighted_plan_steps=expected_trips,
+    ))
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.frames["plan_steps"] = observed
+        run._iteration_plan_steps[1] = reference
+        run._iteration_plan_steps[2] = observed
+        run.frames["iteration_metrics"] = pl.DataFrame({
+            "step": [2], "total_loss": [7.0], "trip_count_loss": [5.0],
+            "activity_loss": [0.1], "distance_bin_loss": [0.2], "time_bin_loss": [0.3], "mode_loss": [0.4],
+        })
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    views = {
+        "calibration_loss": ["expected_marginals", "observed_marginals", "comparison", "metric_losses",
+                             "total_loss", "marginal_losses", "total_loss_for_group", "summary"],
+        "trip_pattern_entropy": ["expected_distribution", "observed_distribution", "comparison",
+                                 "expected_entropy", "observed_entropy", "summary"],
+        "trip_count_distribution": ["expected_distribution", "observed_distribution", "comparison",
+                                    "total_loss", "summary"],
+    }
+    declarations = {
+        f"{kind}_{view}": getattr(day_trip_outputs, kind)(
+            view=view, **({"group_columns": ["mode"]} if view == "total_loss_for_group" else {})
+        )
+        for kind, choices in views.items() for view in choices
+    }
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={
+            "loss": day_trip_outputs.calibration_loss(),
+            "recorded_loss": day_trip_outputs.calibration_loss(view="history", steps=2),
+            "loss_steps": day_trip_outputs.calibration_loss(view="total_loss", steps=[1, 2]),
+            "entropy_steps": day_trip_outputs.trip_pattern_entropy(view="summary", steps=[1, 2]),
+            "trips_steps": day_trip_outputs.trip_count_distribution(view="summary", steps=[1, 2]),
+            "by_mode": day_trip_outputs.calibration_loss(view="comparison", group_columns=["mode"]),
+            "group_loss": day_trip_outputs.calibration_loss(view="total_loss_for_group", group_columns=["mode"]),
+            "entropy": day_trip_outputs.trip_pattern_entropy(),
+            "trips": day_trip_outputs.trip_count_distribution(),
+            **declarations,
+        },
+    )
+    values = model.get()
+    assert values["recorded_loss"]["total_loss"].to_list() == [7.0]
+    assert values["recorded_loss"]["trip_count_loss"].to_list() == [5.0]
+    assert values["loss"]["total_loss"][0] != 7.0
+    if different_observations:
+        assert values["loss"]["total_loss"][0] > 0.0
+        assert values["entropy"]["entropy_gap"][0] != 0.0
+    else:
+        assert values["loss"]["total_loss"].to_list() == [0.0]
+        assert values["entropy"]["entropy_gap"].to_list() == [0.0]
+    assert set(values["by_mode"]["mode"]) == {"car", "walk"}
+    assert (values["group_loss"]["total_loss_for_group"][0] > 0.0) == different_observations
+    assert set(values["trips"]["trip_count_bin"]) == {"0", "1", "2", "3", "4", "5+"}
+    assert values["loss"]["step"].to_list() == [2]
+    loss_steps = values["loss_steps"].sort("step")
+    assert loss_steps["step"].to_list() == [1, 2]
+    assert loss_steps["total_loss"].to_list() == pytest.approx([0.0, values["loss"]["total_loss"][0]])
+    entropy_steps = values["entropy_steps"].sort("step")
+    assert entropy_steps["entropy_gap"].to_list() == pytest.approx([0.0, values["entropy"]["entropy_gap"][0]])
+    trip_steps = values["trips_steps"].sort("step")
+    assert trip_steps["step"].to_list() == [1, 2]
+    assert trip_steps["trip_count_loss"][-1] == pytest.approx(values["trip_count_distribution_summary"]["trip_count_loss"][0])
+    observed_calibration = SimpleNamespace(get=lambda: to_calibration_plan_steps(observed.lazy()))
+    observed_entropy = SimpleNamespace(get=lambda: build_trip_pattern_distribution(observed.lazy()).lazy())
+    calculators = {
+        "calibration_loss": ModelLoss(expected_plan_steps=expected_calibration,
+                                      observed_plan_steps=observed_calibration),
+        "trip_pattern_entropy": ModelEntropy(expected_plan_steps=expected_entropy,
+                                             observed_plan_steps=observed_entropy),
+        "trip_count_distribution": ModelTripCountLoss(expected_plan_steps=reference.lazy(),
+                                                        observed_plan_steps=observed.lazy(),
+                                                        surveys=reference_run.surveys),
+    }
+    scope_columns = ["scenario", "sensitivity_case", "day_type", "replication", "step"]
+    for kind, choices in views.items():
+        for view in choices:
+            kwargs = {"group_columns": ["mode"]} if view == "total_loss_for_group" else {}
+            expected = getattr(calculators[kind], view)(**kwargs)
+            if isinstance(expected, dict):
+                expected = pl.DataFrame([expected])
+            elif isinstance(expected, (float, int)):
+                expected = pl.DataFrame({view: [expected]})
+            actual = values[f"{kind}_{view}"].drop(scope_columns)
+            assert_frame_equal(actual.sort(actual.columns), expected.sort(expected.columns),
+                               check_exact=False, abs_tol=1e-12)
+
+    expected_only = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"expected": day_trip_outputs.trip_pattern_entropy(view="expected_entropy")},
+    )
+    assert expected_only.explain()["simulation"].startswith("No simulation is required")
+    assert expected_only.get()["expected"]["expected_entropy"].to_list() == pytest.approx(
+        values["entropy"]["expected_entropy"].to_list()
+    )
+    calibration_override = to_calibration_plan_steps(reference.lazy()).collect()
+    changed = pl.concat([reference, reference.head(1).with_columns(pl.lit(0, dtype=pl.Int64).alias("activity_seq_id"))])
+    overridden = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={
+            "loss": day_trip_outputs.calibration_loss(view="observed_marginals", observed_plan_steps=calibration_override),
+            "entropy": day_trip_outputs.trip_pattern_entropy(view="observed_entropy", observed_plan_steps=reference),
+            "trips": day_trip_outputs.trip_count_distribution(view="observed_distribution", observed_plan_steps=reference),
+            "changed": day_trip_outputs.trip_count_distribution(view="observed_distribution", observed_plan_steps=changed),
+        },
+    )
+    assert overridden.explain()["simulation"].startswith("No simulation is required")
+    custom = overridden.get()
+    assert custom["loss"]["value"].sum() == 3.0
+    assert custom["entropy"]["observed_entropy"].to_list() == pytest.approx(values["entropy"]["expected_entropy"].to_list())
+    assert custom["trips"].filter(pl.col("trip_count_bin") == "0")["probability"].to_list() == [0.0]
+    assert custom["changed"].filter(pl.col("trip_count_bin") == "0")["probability"][0] > 0.0
+    custom_asset = _FakeLazyFrameAsset(base_folder=tmp_path, name="custom_plans", frame=changed)
+    asset_model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"trips": day_trip_outputs.trip_count_distribution(
+            view="observed_distribution", observed_plan_steps=custom_asset)},
+    )
+    assert asset_model.get()["trips"].filter(pl.col("trip_count_bin") == "0")["probability"][0] > 0.0
+    invalid = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"history": day_trip_outputs.calibration_loss(view="history", observed_plan_steps=calibration_override)},
+    )
+    with pytest.raises(ValueError, match="history does not accept"):
+        invalid.explain()
+
+
+def test_direct_run_table_requests_use_explicit_contexts(tmp_path):
+    from mobility.trips.group_day_trips.core.run import Run
+
+    fake = _run_factory(tmp_path)("weekday", scenario="default")
+    run = object.__new__(Run)
+    run.scenario_context = Scenario(name="default")._for_case(None, 0)
+    run.replication = 0
+    run.is_weekday = True
+    run.parameters = fake.parameters
+    run.pooled_run = None
+    run._ensure_pooled_run = lambda: None
+    run._validate_external_inputs = lambda: None
+    run._table_asset = fake._table_asset
+
+    values = run._resolve_run_tables({"plan_steps": None, "demand_groups": None})
+
+    assert values["plan_steps"].height == 2
+    assert values["demand_groups"].height == 2
+    assert "scenario" not in values["plan_steps"].columns
+    assert "replication" not in values["demand_groups"].columns
+
+
+def test_routing_outputs_are_graph_only_and_distinguish_route_inputs(tmp_path, monkeypatch):
+    from shapely.geometry import Point
+    from mobility.trips.group_day_trips.evaluation.routing_evaluation import RoutingEvaluation
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    graph = _FakeLazyFrameAsset(base_folder=tmp_path, name="routing_graph", frame=pl.DataFrame({"x": [1]}))
+    mode = SimpleNamespace(inputs={
+        "parameters": SimpleNamespace(name="car"),
+        "travel_costs": SimpleNamespace(congested_path_graph=graph),
+    })
+    calculations = []
+
+    def calculate(self, routes):
+        calculations.append(routes[0]["origin"]["lon"])
+        return gpd.GeoDataFrame({"distance": [1.0]}, geometry=[Point(routes[0]["origin"]["lon"], 1)], crs="EPSG:4326")
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.modes = []
+        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode]) for _ in range(run.parameters.run.n_steps)]
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(RoutingEvaluation, "calculate", calculate)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    def reject_simulation(*args, **kwargs):
+        raise AssertionError("A graph-only routing export must not resolve run tables.")
+    monkeypatch.setattr(_FakeRun, "create_and_get_asset", reject_simulation)
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", reject_simulation)
+    def route(lon):
+        return [{"origin": {"name": "a", "lon": lon, "lat": 1},
+                 "destination": {"name": "b", "lon": 2, "lat": 2}}]
+    destination = tmp_path / "route.gpkg"
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={
+            "first": day_trip_outputs.routing(route(1)),
+            "export": day_trip_outputs.routing(route(1), destination=destination),
+            "second": day_trip_outputs.routing(route(3)),
+        },
+    )
+    plan = model.explain()
+    assert plan["outputs"]["export"]["exports"] == [str(destination)]
+    assert plan["simulation"].startswith("No simulation is required")
+    assert not destination.exists()
+    values = model.get()
+    assert calculations == [1, 3]
+    assert values["first"].geometry.iloc[0].x == 1
+    assert values["second"].geometry.iloc[0].x == 3
+    assert values["export"] == destination
+    assert destination.exists()
+    assert gpd.read_file(destination).geometry.iloc[0].x == 1
+
+    def fail_parameters(self, recursive=True):
+        raise RuntimeError("parameter report failed")
+
+    monkeypatch.setattr(_FakeRun, "parameters_dataframe", fail_parameters, raising=False)
+    failed_destination = tmp_path / "failed.gpkg"
+    failing = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"export": day_trip_outputs.routing(route(1), destination=failed_destination),
+                 "parameters": day_trip_outputs.parameters()},
+    )
+    with pytest.raises(RuntimeError, match="parameter report failed"):
+        failing.get()
+    assert not failed_destination.exists()
+
+
+def test_network_outputs_share_graph_work_and_do_not_advance_runs(tmp_path, monkeypatch):
+    from shapely.geometry import Point
+    from mobility.trips.group_day_trips.evaluation.public_transport_network_evaluation import PublicTransportNetworkEvaluation
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    graph = _FakeLazyFrameAsset(base_folder=tmp_path, name="transit_graph", frame=pl.DataFrame({"x": [1]}))
+    travel_costs = SimpleNamespace(intermodal_graph=SimpleNamespace(public_transport_graph=graph))
+    mode = SimpleNamespace(inputs={"parameters": SimpleNamespace(name="walk/public_transport/walk"),
+                                   "travel_costs": travel_costs})
+    calculations = []
+
+    def calculate(self):
+        calculations.append(True)
+        return gpd.GeoDataFrame({"time": [1.0]}, geometry=[Point(1, 2)], crs="EPSG:4326")
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.modes = []
+        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode]) for _ in range(run.parameters.run.n_steps)]
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(PublicTransportNetworkEvaluation, "calculate", calculate)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    def reject_run_tables(*args, **kwargs):
+        raise AssertionError("A transit network export must not resolve run tables.")
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", reject_run_tables)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
+        outputs={"network": day_trip_outputs.public_transport_network(),
+                 "exports": day_trip_outputs.public_transport_network(destination=tmp_path / "transit-{replication}.gpkg")},
+    )
+    plan = model.explain()
+    assert plan["simulation"].startswith("No simulation is required")
+    assert "exports" in plan["outputs"]["network"]["shared_with"]
+    assert not (tmp_path / "transit-0.gpkg").exists()
+    values = model.get()
+    networks = values["network"]
+    assert set(networks) == {("default", "base", "weekday", 0), ("default", "base", "weekday", 1)}
+    assert networks[("default", "base", "weekday", 1)]["replication"].tolist() == [1]
+    assert calculations == [True]
+    for replication in (0, 1):
+        path = values["exports"][("default", "base", "weekday", replication)]
+        assert path == tmp_path / f"transit-{replication}.gpkg"
+        assert gpd.read_file(path)["replication"].tolist() == [replication]
+
+
+def test_transit_network_uses_each_scenarios_resolved_graph(tmp_path, monkeypatch):
+    from shapely.geometry import Point
+    from mobility.trips.group_day_trips.evaluation.public_transport_network_evaluation import PublicTransportNetworkEvaluation
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    graphs = {
+        name: _FakeLazyFrameAsset(base_folder=tmp_path, name=name, frame=pl.DataFrame({"x": [value]}))
+        for name, value in (("default", 1), ("test", 2))
+    }
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            mode = SimpleNamespace(inputs={
+                "parameters": SimpleNamespace(name="walk/public_transport/walk"),
+                "travel_costs": SimpleNamespace(intermodal_graph=SimpleNamespace(public_transport_graph=graphs[scenario.name])),
+            })
+            run.modes = []
+            run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode])]
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    def calculate(self):
+        graph = self.results.modes[0].inputs["travel_costs"].intermodal_graph.public_transport_graph
+        x = 1 if graph is graphs["default"] else 2
+        return gpd.GeoDataFrame({"time": [1.0]}, geometry=[Point(x, 1)], crs="EPSG:4326")
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(PublicTransportNetworkEvaluation, "calculate", calculate)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"network": day_trip_outputs.public_transport_network()},
+    )
+    networks = model.get()["network"]
+    assert networks[("default", "base", "weekday", 0)].geometry.iloc[0].x == 1
+    assert networks[("test", "base", "weekday", 0)].geometry.iloc[0].x == 2
+
+
+def test_car_traffic_output_preserves_selected_steps(tmp_path, monkeypatch):
+    from shapely.geometry import Point
+    from mobility.trips.group_day_trips.evaluation.car_traffic_evaluation import CarTrafficEvaluation
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    graph = _FakeLazyFrameAsset(base_folder=tmp_path, name="road_graph", frame=pl.DataFrame({"x": [1]}))
+    mode = SimpleNamespace(inputs={"parameters": SimpleNamespace(name="car"),
+                                   "travel_costs": SimpleNamespace(modified_path_graph=graph)})
+    calculations = []
+    requirements_seen = []
+    captured_flows = object()
+    original_table = _FakeRunTable.create_and_get_asset
+
+    def reject_cost_table(table):
+        if table.table_name == "costs":
+            pytest.fail("Car traffic should not materialize OD costs")
+        return original_table(table)
+
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", reject_cost_table)
+
+    def calculate(self, iteration):
+        assert self.results.road_flow_asset is captured_flows
+        calculations.append(iteration)
+        return gpd.GeoDataFrame({"time": [float(iteration)]}, geometry=[Point(iteration, 1)], crs="EPSG:4326")
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.modes = []
+        run.iteration_transport_cost_assets = [SimpleNamespace(modes=[mode], congestion_flows=InMemoryAsset({"step": step}))
+                                               for step in range(1, run.parameters.run.n_steps + 1)]
+        class Coordinator(InMemoryAsset):
+            def __init__(self):
+                super().__init__({"test": "traffic-graph"})
+                self.runs = {scenarios[0].scenario_id: run}
+                self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
+                                                  outputs=SimpleNamespace(checkpoint_each_step=False))
+            def _advance_pooled_run_step(self):
+                pass
+            def get(self, *, step_consumer=None, requirements=None):
+                from mobility.runtime.assets.resolver import get_current_asset_resolver
+                resolver = get_current_asset_resolver()
+                requirements_seen.append(requirements)
+                previous = resolver.active_pooled_run, resolver.simulation_step_result
+                try:
+                    resolver.active_pooled_run = self
+                    resolver.simulation_step_result = SimpleNamespace(congestion_flows_by_run_key={run.pooled_run_key: captured_flows})
+                    for step in (1, 2):
+                        step_consumer(step, None)
+                finally:
+                    resolver.active_pooled_run, resolver.simulation_step_result = previous
+        coordinator = Coordinator()
+        run.pooled_run = coordinator
+        return coordinator
+
+    monkeypatch.setattr(CarTrafficEvaluation, "calculate", calculate)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"traffic": day_trip_outputs.car_traffic(steps=[1, 2])},
+    )
+    plan = model.explain()
+    assert "costs" not in plan["outputs"]["traffic"]["inputs"]
+    traffic = model.get()["traffic"]
+    assert set(traffic) == {("default", "base", "weekday", 0, 1), ("default", "base", "weekday", 0, 2)}
+    assert traffic[("default", "base", "weekday", 0, 2)]["step"].tolist() == [2]
+    assert calculations == [1, 2]
+    assert requirements_seen[0].traffic_steps == frozenset({1, 2})
+
+
+def test_travel_cost_reference_output_shares_table_and_plot(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.evaluation.travel_costs_evaluation import TravelCostsEvaluation
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    joins = []
+
+    def join_zones(self, reference, zones):
+        joins.append(True)
+        return reference.with_columns(pl.lit("z1").alias("from"), pl.lit("z3").alias("to"))
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run._iteration_costs[2] = run._iteration_costs[2].with_columns(
+            pl.lit(2.0).alias("time"), pl.lit(10.0).alias("distance")
+        )
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(TravelCostsEvaluation, "join_transport_zone_ids", join_zones)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    reference = [{"source": "survey", "origin": {"name": "a", "lon": 1, "lat": 1},
+                  "destination": {"name": "b", "lon": 2, "lat": 2}, "departure_hour": 8,
+                  "travel_costs": [{"mode": "car", "time": 1.0, "distance": 8.0}]}]
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"table": day_trip_outputs.travel_costs(reference),
+                 "plot": day_trip_outputs.travel_costs(reference, output="plot")},
+    )
+    plan = model.explain()
+    assert plan["outputs"]["plot"]["type"] == "plot"
+    assert "plot" in plan["outputs"]["table"]["shared_with"]
+    values = model.get()
+    assert values["table"]["time_model"].to_list() == [2.0]
+    assert values["table"]["scenario"].to_list() == ["default"]
+    assert len(values["plot"].data) == 1
+    assert joins == [True]
+
+
+def test_travel_cost_output_matches_real_zone_mapping_and_exports_svg(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.evaluation.travel_costs_evaluation import TravelCostsEvaluation
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    run = factory("weekday", scenario="default")
+    points = gpd.GeoSeries(gpd.points_from_xy([2.35, 2.45], [48.85, 48.85]), crs="EPSG:4326").to_crs("EPSG:3035")
+    zones = gpd.GeoDataFrame(
+        {"transport_zone_id": ["z1", "z3"], "local_admin_unit_id": ["fr001", "fr001"],
+         "is_inner_zone": [True, True]}, geometry=points.buffer(500), crs="EPSG:3035",
+    ).to_crs("EPSG:4326")
+    run.population.transport_zones.frame = zones
+    run._iteration_costs[2] = run._iteration_costs[2].with_columns(
+        pl.lit(2.0).alias("time"), pl.lit(10.0).alias("distance")
+    )
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    reference = [{"source": "survey", "origin": {"name": "A", "lon": 2.35, "lat": 48.85},
+                  "destination": {"name": "B", "lon": 2.45, "lat": 48.85}, "departure_hour": 8,
+                  "travel_costs": [{"mode": "car", "time": 1.0, "distance": 8.0},
+                                   {"mode": "bicycle", "time": 0.8, "distance": 8.0}]}]
+    path = tmp_path / "costs.svg"
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"table": day_trip_outputs.travel_costs(reference),
+                 "plot": day_trip_outputs.travel_costs(reference, output="plot"),
+                 "export": day_trip_outputs.travel_costs(reference, output="plot", destination=path)},
+    )
+    values = model.get()
+    expected = TravelCostsEvaluation().compare(reference, run._iteration_costs[2], zones)
+    actual = values["table"].drop(["scenario", "sensitivity_case", "day_type", "replication", "step"])
+    assert_frame_equal(actual, expected)
+    assert actual.select("from", "to", "mode").rows() == [("z1", "z3", "car")]
+    assert values["export"] == path
+    assert "<svg" in path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("difference", ["day_type", "zones", "steps", "pairs", "duplicate_pair"])
+def test_model_comparison_rejects_incompatible_references(tmp_path, monkeypatch, difference):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    reference_population = object()
+    reference_factory = _run_factory(tmp_path / "reference")
+    model_factory = _run_factory(tmp_path / "model")
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        factory = reference_factory if setup.population is reference_population else model_factory
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        if setup.population is reference_population:
+            run.parameters.run.n_steps = parameters.run.n_steps
+            if difference == "zones":
+                run.population.transport_zones.frame.loc[1, "transport_zone_id"] = "other"
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    reference = PopulationGroupDayTrips(
+        population=reference_population, modes=[], activities=[], surveys=[],
+        day_type="weekend" if difference == "day_type" else "weekday",
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_steps=1 if difference == "steps" else 2)),
+        outputs={"parameters": day_trip_outputs.parameters()},
+    )
+    options = ({"replication_pairs": [(0, 1)]} if difference == "pairs" else
+               {"replication_pairs": [(0, 0), (0, 0)]} if difference == "duplicate_pair" else {})
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], outputs={
+            "comparison": day_trip_outputs.trip_count(by_zone="home_zone", steps=2,
+                reference=("model", reference, "default", "base"), **options),
+        },
+    )
+    message = {"day_type": "same day type", "zones": "same transport-zone identifiers",
+               "steps": "does not contain every selected step", "pairs": "replication is absent",
+               "duplicate_pair": "one-to-one"}[difference]
+    with pytest.raises(ValueError, match=message):
+        model.get() if difference == "zones" else model.explain()
+
+
+def test_independent_model_comparison_pairs_missing_zones_and_modes(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    reference_population = object()
+    model_population = object()
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        if replication == 1:
+            frame = run._iteration_plan_steps[1]
+            extra = frame.filter(pl.col("demand_group_id") == 1).with_columns(pl.lit("bicycle").alias("mode"))
+            run._iteration_plan_steps[1] = pl.concat([frame, extra])
+        if setup.population is reference_population:
+            run.inputs["name"] += "-reference"
+            run.inputs_hash = run.compute_inputs_hash()
+            if replication == 0:
+                run._iteration_plan_steps[1] = run._iteration_plan_steps[1].filter(pl.col("demand_group_id") != 2)
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    parameters = GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1]))
+    reference = PopulationGroupDayTrips(
+        population=reference_population, modes=[], activities=[], surveys=[], parameters=parameters,
+        outputs={"parameters": day_trip_outputs.parameters()},
+    )
+    model = PopulationGroupDayTrips(
+        population=model_population, modes=[], activities=[], surveys=[], parameters=parameters,
+        outputs={"delta": day_trip_outputs.trip_count(
+            by_zone="home_zone", by_variable="mode", steps=1,
+            reference=("model", reference, "default", "base"),
+        ), "pairs": day_trip_outputs.trip_count(
+            by_zone="home_zone", by_variable="mode", steps=1,
+            reference=("model", reference, "default", "base"),
+            replication_pairs=[(0, 1), (1, 0)], per_replication=True,
+        ), "selected_modes": day_trip_outputs.trip_count(
+            by_zone="home_zone", by_variable="mode", steps=1, modes=["car", "bicycle"],
+            reference=("model", reference, "default", "base"), per_replication=True,
+        ), "national_modes": day_trip_outputs.trip_count(
+            by_variable="mode", steps=1, reference=("model", reference, "default", "base"),
+        ), "od_modes": day_trip_outputs.trip_count(
+            by_zone=["origin_zone", "destination_zone"], by_variable="mode", steps=1,
+            reference=("model", reference, "default", "base"),
+        ), "absent_mode": day_trip_outputs.trip_count(
+            by_variable="mode", modes=["scooter"], steps=1,
+            reference=("model", reference, "default", "base"),
+        ), "absent_total": day_trip_outputs.trip_count(
+            modes=["scooter"], steps=1, reference=("model", reference, "default", "base"),
+        )},
+    )
+    plan = model.explain()
+    assert len(plan["lanes"]) == 4
+    assert sum(bool(lane.get("reference_model")) for lane in plan["lanes"]) == 2
+    values = model.get()
+    result = values["delta"]
+    paired = values["pairs"].filter((pl.col("home_zone_id") == "z2") & (pl.col("mode") == "walk"))
+    assert paired["replication"].to_list() == [0, 1]
+    assert paired["reference_replication"].to_list() == [1, 0]
+    assert paired["gap"].to_list() == [0.0, 1.0]
+    absent_in_first_pair = result.filter((pl.col("home_zone_id") == "z2") & (pl.col("mode") == "walk"))
+    assert absent_in_first_pair["gap"].to_list() == [0.5]
+    assert absent_in_first_pair["n_replications"].to_list() == [2]
+    assert absent_in_first_pair["n_pairs"].to_list() == [2]
+    assert absent_in_first_pair["gap_std"].to_list() == pytest.approx([2 ** -0.5])
+    bicycle = result.filter((pl.col("home_zone_id") == "z1") & (pl.col("mode") == "bicycle"))
+    assert bicycle["n_pairs"].to_list() == [2]
+    assert bicycle["gap"].to_list() == [0.0]
+    national_bicycle = values["national_modes"].filter(pl.col("mode") == "bicycle")
+    assert national_bicycle["n_pairs"].to_list() == [2]
+    assert national_bicycle["trip_count"].to_list() == [1.0]
+    od_bicycle = values["od_modes"].filter(pl.col("mode") == "bicycle")
+    assert od_bicycle["n_pairs"].to_list() == [2]
+    assert od_bicycle["trip_count"].to_list() == [1.0]
+    assert values["absent_mode"]["trip_count"].to_list() == [0.0]
+    assert values["absent_mode"]["n_pairs"].to_list() == [2]
+    assert values["absent_total"]["trip_count"].to_list() == [0.0]
+    assert values["absent_total"]["n_pairs"].to_list() == [2]
+    first_pair_bicycle = values["selected_modes"].filter(
+        (pl.col("home_zone_id") == "z1") & (pl.col("mode") == "bicycle") & (pl.col("replication") == 0)
+    )
+    assert first_pair_bicycle["gap"].to_list() == [0.0]
+
+
+def test_modal_share_animation_is_batched_and_exports_after_computation(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import animation
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    frames = []
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        runs = {scenario.scenario_id: factory(day_type.value, scenario=scenario.name, replication=replication)
+                for scenario in scenarios}
+        return SimpleNamespace(runs=runs)
+
+    def render(results, values, **options):
+        frames.append((values["step"].unique().sort().to_list(), options["mode"], values["gap"].to_list()))
+        return b"GIF89a-test"
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    monkeypatch.setattr(animation, "_animation_bytes", render)
+    destination = tmp_path / "{scenario}-{mode}.gif"
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"animation": day_trip_outputs.modal_share_delta_animation(
+            reference=("scenario", "default"), modes=["car", "public_transport", "bicycle"], steps=[1, 2], destination=destination,
+        )},
+    )
+    all_zones = model._metric_builder.modal_share_delta_animation(
+        reference=("scenario", "default"), modes=["car"], steps=[1, 2],
+    )
+    inner_zones = model._metric_builder.modal_share_delta_animation(
+        reference=("scenario", "default"), modes=["car"], steps=[1, 2], inner_zones_only=True,
+    )
+    assert all_zones.metric.inputs_hash != inner_zones.metric.inputs_hash
+    plan = model.explain()
+    assert plan["outputs"]["animation"]["type"] == "artifact"
+    assert not (tmp_path / "test-car.gif").exists()
+    result = model.get()["animation"]
+    assert result[("test", "base", "weekday", "car")] == tmp_path / "test-car.gif"
+    assert result[("test", "base", "weekday", "public_transport")] == tmp_path / "test-public_transport.gif"
+    assert result[("test", "base", "weekday", "bicycle")] == tmp_path / "test-bicycle.gif"
+    assert (tmp_path / "test-car.gif").read_bytes() == b"GIF89a-test"
+    assert {mode for _, mode, _ in frames} == {"car", "public_transport", "bicycle"}
+    assert all(steps == [1, 2] for steps, _, _ in frames)
+    assert all(gap == 0.0 for _, mode, gaps in frames if mode == "bicycle" for gap in gaps)
+
+
+def test_configured_zone_maps_share_metrics_and_keep_steps_and_scopes(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    calls = []
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        runs = {scenario.scenario_id: factory(day_type.value, scenario=scenario.name, replication=replication)
+                for scenario in scenarios}
+        for scenario in scenarios:
+            if scenario.name == "test":
+                run = runs[scenario.scenario_id]
+                for step in (1, 2):
+                    run._iteration_plan_steps[step] = run._iteration_plan_steps[step].with_columns(
+                        pl.when(pl.col("demand_group_id") == 2).then(pl.lit("car"))
+                        .otherwise(pl.col("mode")).alias("mode")
+                    )
+        return SimpleNamespace(runs=runs)
+
+    class FakeMaps:
+        def __init__(self, zones, **options):
+            calls.append(("init", options))
+
+        def metric(self, values, **options):
+            calls.append((values, options))
+            return options["frame_title"]
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", FakeMaps)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={
+            "values": day_trip_outputs.trip_count(
+                by_zone="home_zone", by_variable="mode", normalize_by="metric_total", normalize_scope="zone",
+                reference=("scenario", "default"), steps="all"),
+            "maps": day_trip_outputs.zone_map(
+                metric="modal_share", mode="car", reference=("scenario", "default"), steps="all",
+                inner_zones_only=True, color_range=0.25, max_labels=7),
+            "absent_mode": day_trip_outputs.zone_map(
+                metric="modal_share", mode="bicycle", reference=("scenario", "default"), steps="all",
+                inner_zones_only=True, color_range=0.25, max_labels=7),
+            "automatic": day_trip_outputs.zone_map(
+                metric="modal_share", mode="bicycle", reference=("scenario", "default"), steps=1,
+                inner_zones_only=True),
+        },
+    )
+    assert "absent_mode" in model.explain()["outputs"]["maps"]["shared_with"]
+    values = model.get()
+    maps = values["maps"]
+    assert set(maps) == {("test", "base", "weekday", 1), ("test", "base", "weekday", 2)}
+    assert calls[0][1]["max_labels"] == 7
+    map_calls = [call for call in calls if isinstance(call[0], pl.DataFrame)]
+    assert all(call[1]["range_color"] == (-0.25, 0.25) for call in map_calls[:-1])
+    assert all(call[1]["inner_zones_only"] for call in map_calls)
+    assert all("global change +33.33%" in call[1]["frame_title"] for call in map_calls[:2])
+    assert map_calls[-1][0]["gap"].to_list() == [0.0, 0.0]
+    assert map_calls[-1][1]["range_color"] == (-0.01, 0.01)
+
+
+def test_distance_map_includes_unused_zones_and_uses_resident_population(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    captured = []
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        zones = run.population.transport_zones
+        zones.frame.loc[len(zones.frame)] = ["z3", "fr001", False, None]
+        run.frames["demand_groups"] = run.frames["demand_groups"].with_columns(pl.lit(2.0).alias("n_persons"))
+        run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+            pl.lit(2.0).alias("n_persons"),
+            pl.when(pl.col("demand_group_id") == 1).then(10.0).otherwise(8.0).alias("distance"),
+        )
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            captured.append((values.sort("transport_zone_id"), kwargs))
+            return "map"
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"map": day_trip_outputs.zone_map(metric="travel_distance", steps=1,
+                   normalize_by="person_count", normalize_scope="zone", inner_zones_only=True, labels=False)},
+    )
+    model.get()
+    values, options = captured[0]
+    assert values["transport_zone_id"].to_list() == ["z1", "z2", "z3"]
+    assert values["travel_distance_per_person"].to_list() == pytest.approx([10.0, 8.0, 0.0])
+    assert options["range_color"] == pytest.approx((8.0, 10.0))
+    assert "global value 9.00" in options["frame_title"]
+
+
+def test_scenario_emissions_map_matches_weighted_absolute_and_relative_deltas(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    captured = []
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            current = scenario.name == "test"
+            run.frames["demand_groups"] = run.frames["demand_groups"].with_columns(pl.lit(2.0).alias("n_persons"))
+            run._iteration_plan_steps[1] = run._iteration_plan_steps[1].drop("ghg_emissions_per_trip").with_columns(
+                pl.when(pl.col("demand_group_id") == 1).then(2.0 if current else 1.0)
+                .otherwise(1.0).alias("n_persons")
+            )
+            costs = run.frames["costs"].with_columns(
+                pl.when(pl.col("mode") == "car").then(5.0).otherwise(0.0 if current else 2.0)
+                .alias("ghg_emissions_per_trip")
+            )
+            run.frames["costs"] = costs
+            run._iteration_costs[1] = costs
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            captured.append(values.sort("transport_zone_id"))
+            return "map"
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    common = dict(metric="ghg_emissions", normalize_by="person_count", normalize_scope="zone",
+                  reference=("scenario", "default"), steps=1)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"absolute": day_trip_outputs.zone_map(**common),
+                 "relative": day_trip_outputs.zone_map(**common, relative_delta=True)},
+    )
+    model.get()
+    assert captured[0]["ghg_emissions_per_person"].to_list() == pytest.approx([5.0, 0.0])
+    assert captured[0]["ghg_emissions_per_person_reference"].to_list() == pytest.approx([2.5, 1.0])
+    assert captured[0]["gap"].to_list() == pytest.approx([2.5, -1.0])
+    assert captured[1]["gap"].to_list() == pytest.approx([1.0, -1.0])
+
+
+def test_scenario_car_share_map_includes_unused_zones(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    captured = []
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            zones = run.population.transport_zones
+            if "z3" not in zones.frame["transport_zone_id"].values:
+                zones.frame.loc[len(zones.frame)] = ["z3", "fr001", True, None]
+            steps = run._iteration_plan_steps[1]
+            first = steps.filter(pl.col("demand_group_id") == 1)
+            second = steps.filter(pl.col("demand_group_id") == 2)
+            current = scenario.name == "test"
+            run._iteration_plan_steps[1] = pl.concat([
+                first.with_columns(pl.lit("car").alias("mode"), pl.lit(3.0 if current else 1.0).alias("n_persons")),
+                first.with_columns(pl.lit("walk").alias("mode"), pl.lit(1.0).alias("n_persons")),
+                second.with_columns(pl.lit("walk" if current else "car").alias("mode"), pl.lit(2.0).alias("n_persons")),
+            ])
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            captured.append(values.sort("transport_zone_id"))
+            return "map"
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"map": day_trip_outputs.zone_map(metric="modal_share", mode="car",
+                   reference=("scenario", "default"), steps=1)},
+    )
+    model.get()
+    assert captured[0]["transport_zone_id"].to_list() == ["z1", "z2", "z3"]
+    assert captured[0]["trip_count_share"].to_list() == pytest.approx([0.75, 0.0, 0.0])
+    assert captured[0]["trip_count_share_reference"].to_list() == pytest.approx([0.5, 1.0, 0.0])
+    assert captured[0]["gap"].to_list() == pytest.approx([0.25, -1.0, 0.0])
+
+
+def test_scenario_zone_map_counts_pairs_when_zone_is_absent_on_both_sides(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+    from mobility.trips.group_day_trips.results import zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    captured = []
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            zones = run.population.transport_zones
+            if "z3" not in zones.frame["transport_zone_id"].values:
+                zones.frame.loc[len(zones.frame)] = ["z3", "fr001", True, None]
+            steps = run._iteration_plan_steps[1]
+            if replication == 0:
+                steps = steps.filter(pl.col("demand_group_id") != 2)
+            elif scenario.name == "test":
+                steps = steps.with_columns(
+                    pl.when(pl.col("demand_group_id") == 2).then(pl.col("n_persons") * 2)
+                    .otherwise(pl.col("n_persons")).alias("n_persons")
+                )
+            run._iteration_plan_steps[1] = steps
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            captured.append(values)
+            return "map"
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"map": day_trip_outputs.zone_map(metric="trip_count", reference=("scenario", "default"), steps=1),
+                 "table": day_trip_outputs.trip_count(by_zone="home_zone", reference=("scenario", "default"), steps=1)},
+    )
+    result = model.get()
+    row = captured[0].filter(pl.col("transport_zone_id") == "z2").row(0, named=True)
+    assert row["gap"] == pytest.approx(0.5)
+    assert row["gap_std"] == pytest.approx(2 ** -0.5)
+    assert row["n_pairs"] == 2
+    never_used = captured[0].filter(pl.col("transport_zone_id") == "z3").row(0, named=True)
+    assert never_used["gap"] == 0.0
+    assert never_used["gap_std"] == 0.0
+    assert never_used["n_pairs"] == 2
+    table_row = result["table"].filter(pl.col("home_zone_id") == "z2").row(0, named=True)
+    assert table_row["gap"] == pytest.approx(row["gap"])
+    assert table_row["gap_std"] == pytest.approx(row["gap_std"])
+    assert table_row["n_replications"] == 2
+    absent_table_row = result["table"].filter(pl.col("home_zone_id") == "z3").row(0, named=True)
+    assert absent_table_row["gap"] == 0.0
+    assert absent_table_row["n_pairs"] == 2
+
+
+def test_public_transport_zone_map_combines_route_modes_before_comparison(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import animation, zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    captured = []
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            steps = run._iteration_plan_steps[1]
+            car = steps.filter(pl.col("demand_group_id") == 1)
+            transit = steps.filter(pl.col("demand_group_id") == 2).with_columns(pl.lit(1, dtype=pl.Int64).alias("demand_group_id"))
+            if scenario.name == "test":
+                steps = pl.concat([car, transit.with_columns(pl.lit("walk/public_transport/walk").alias("mode")),
+                                   transit.with_columns(pl.lit("bicycle/public_transport/walk").alias("mode"))])
+            else:
+                steps = pl.concat([car, transit.with_columns(pl.lit("walk/public_transport/walk").alias("mode"))])
+            run._iteration_plan_steps[1] = steps
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            captured.append((values, kwargs))
+            return "map"
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    animations = []
+    monkeypatch.setattr(animation, "_animation_bytes",
+                        lambda results, values, **kwargs: animations.append(values) or b"GIF")
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"map": day_trip_outputs.zone_map(metric="modal_share", mode="public_transport",
+                   reference=("scenario", "default"), steps=1),
+                 "animation": day_trip_outputs.modal_share_delta_animation(
+                     modes=["public_transport"], reference=("scenario", "default"), steps=1)},
+    )
+    model.get()
+    values, options = captured[0]
+    row = values.filter(pl.col("transport_zone_id") == "z1").row(0, named=True)
+    assert row["gap"] == pytest.approx(0.5 - 1 / 3)
+    assert row["gap_std"] == 0.0
+    assert row["n_pairs"] == 1
+    assert "global change +16.67%" in options["frame_title"]
+    transit_zone = animations[0].filter(pl.col("home_zone_id") == "z1")
+    assert transit_zone["gap"].to_list() == pytest.approx([0.5 - 1 / 3])
+    assert transit_zone["global_gap"].to_list() == pytest.approx([0.5 - 1 / 3])
+
+
+def test_zone_map_renders_actual_inner_zone_geometry(tmp_path):
+    from shapely.geometry import box
+
+    results = _results(tmp_path, n_replications=1)
+    zones = results.transport_zones
+    zones.frame = gpd.GeoDataFrame(
+        zones.frame.drop(columns="geometry").assign(is_inner_zone=[True, False], local_admin_unit_name=["Town", "Town"]),
+        geometry=[box(0, 0, 1000, 1000), box(3000, 0, 4000, 1000)], crs="EPSG:3035",
+    )
+    figure = results.metrics.zone_map(
+        metric="trip_count", steps=1, inner_zones_only=True, labels=False,
+    ).get()
+    locations = [str(location) for trace in figure.data if getattr(trace, "locations", None) is not None
+                 for location in trace.locations]
+    assert locations == ["z1"]
+
+
+def test_zone_map_global_per_person_uses_selected_population(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    results = _results(tmp_path, n_replications=1)
+    results.transport_zones.frame.loc[1, "is_inner_zone"] = False
+    calls = []
+
+    class FakeMaps:
+        def __init__(self, zones, **options):
+            pass
+
+        def metric(self, values, **options):
+            calls.append(options)
+            return options["frame_title"]
+
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", FakeMaps)
+    results.metrics.zone_map(
+        metric="trip_count", steps=1, normalize_by="person_count", normalize_scope="zone",
+        inner_zones_only=True,
+    ).get()
+    assert "global value 1.00" in calls[0]["frame_title"]
+    results.metrics.zone_map(
+        metric="trip_count", by_zone="origin_zone", steps=1, inner_zones_only=True,
+    ).get()
+    assert "global value 2.00" in calls[1]["frame_title"]
+    results.metrics.zone_map(
+        metric="trip_count", by_zone="origin_zone", steps=1, inner_zones_only=True,
+        normalize_by="person_count", normalize_scope="zone",
+    ).get()
+    assert "global value 1.00" in calls[2]["frame_title"]
+
+
+def test_zone_map_masks_outliers_without_changing_metric_table(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    frames = []
+    ranges = []
+
+    class FakeMaps:
+        def __init__(self, zones, **options):
+            pass
+
+        def metric(self, values, **options):
+            frames.append(values.sort("transport_zone_id"))
+            ranges.append(options["range_color"])
+            return options["frame_title"]
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        ids = [f"z{number}" for number in range(1, 6)]
+        run.population.transport_zones.frame = pd.DataFrame({
+            "transport_zone_id": ids, "local_admin_unit_id": ["fr001"] * 5,
+            "is_inner_zone": [True] * 5, "geometry": [None] * 5,
+        })
+        groups = pl.concat([run.frames["demand_groups"].head(1)] * 5).with_columns(
+            pl.Series("demand_group_id", [1, 2, 3, 4, 5], dtype=pl.Int64),
+            pl.Series("home_zone_id", ids), pl.lit(1.0).alias("n_persons"),
+        )
+        plans = pl.concat([run._iteration_plan_steps[1].head(1)] * 5).with_columns(
+            pl.Series("demand_group_id", [1, 2, 3, 4, 5], dtype=pl.Int64),
+            pl.Series("from", ids), pl.Series("distance", [1.0, 2.0, 3.0, 4.0, 100.0]),
+            pl.lit(1.0).alias("n_persons"),
+        )
+        run.frames["demand_groups"] = groups
+        run._iteration_plan_steps[1] = plans
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", FakeMaps)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        outputs={"table": day_trip_outputs.travel_distance(by_zone="home_zone", steps=1),
+                 "map": day_trip_outputs.zone_map(metric="travel_distance", steps=1, mask_outliers=True),
+                 "clamped": day_trip_outputs.zone_map(metric="travel_distance", steps=1,
+                                                        clamp_outliers=True, outlier_quantile=0.75)},
+    )
+    values = model.get()
+    assert values["table"].sort("home_zone_id")["travel_distance"].to_list() == [1.0, 2.0, 3.0, 4.0, 100.0]
+    assert frames[0]["travel_distance"].to_list() == [1.0, 2.0, 3.0, 4.0, None]
+    assert ranges[1] == pytest.approx((2.0, 4.0))
+
+
+@pytest.mark.parametrize("kind", ["trip_count", "demand_group_metric", "modal_share_evolution"])
+def test_comparison_executes_only_selected_replication_pairs(tmp_path, monkeypatch, kind):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    reference_population = object()
+    executions = []
+    cohorts = []
+
+    class Coordinator(InMemoryAsset):
+        def __init__(self, side, replication, runs):
+            super().__init__({"side": side, "replication": replication})
+            self.side, self.replication, self.runs = side, replication, runs
+            self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=2),
+                                              outputs=SimpleNamespace(checkpoint_each_step=False))
+        def _advance_pooled_run_step(self):
+            pass
+        def get(self, *, step_consumer=None, requirements=None):
+            executions.append((self.side, self.replication))
+            cohorts.append((self.side, sorted(run.scenario for run in self.runs.values())))
+            for step in (1, 2):
+                step_consumer(step, None)
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        side = "reference" if setup.population is reference_population else "model"
+        runs = {scenario.scenario_id: factory(day_type.value, scenario=scenario.name, replication=replication)
+                for scenario in scenarios}
+        coordinator = Coordinator(side, replication, runs)
+        for scenario in scenarios:
+            runs[scenario.scenario_id].scenario = scenario.name
+        for run in runs.values():
+            run.inputs["name"] += f"-{side}"
+            run.inputs_hash = run.compute_inputs_hash()
+            run.pooled_run = coordinator
+        return coordinator
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    parameters = GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=3, seeds=[0, 1, 2]))
+    reference = PopulationGroupDayTrips(population=reference_population, modes=[], activities=[], surveys=[],
+                                        parameters=parameters, outputs={"p": day_trip_outputs.parameters()})
+    declaration = getattr(day_trip_outputs, kind)(
+        steps=1, reference=("model", reference, "default", "base"), replication_pairs=[(0, 0)],
+    )
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
+                                    parameters=parameters, scenarios=[Scenario(name="default"), Scenario(name="test")],
+                                    outputs={"result": declaration})
+    selected = model._select_replications([0])
+    assert selected.owner is model
+    assert selected is model._select_replications([0])
+    assert {lane["replication"] for lane in model.explain()["lanes"]} == {0}
+    model.get()
+    assert sorted(executions) == [("model", 0), ("reference", 0)]
+    assert ("model", ["default", "test"]) in cohorts
+
+
+def test_independent_comparison_batches_each_pooled_run_once(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+    from mobility.trips.group_day_trips.results import zone_map
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    reference_population = object()
+    model_population = object()
+    executions = []
+    execution_requirements = {}
+
+    class FakeMaps:
+        def __init__(self, zones, **options):
+            pass
+
+        def metric(self, values, **options):
+            return options["frame_title"]
+
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", FakeMaps)
+
+    class Coordinator(InMemoryAsset):
+        def __init__(self, side, replication, runs):
+            super().__init__({"side": side, "replication": replication})
+            self.side = side
+            self.replication = replication
+            self.runs = runs
+            self.parameters = SimpleNamespace(run=SimpleNamespace(n_steps=1 if side == "reference" else 2),
+                                              outputs=SimpleNamespace(checkpoint_each_step=False))
+            self.current_step = 0
+
+        def _advance_pooled_run_step(self):
+            pass
+
+        def get(self, *, step_consumer=None, requirements=None):
+            if step_consumer is None:
+                return SimpleNamespace(current_iteration=self.current_step)
+            executions.append((self.side, self.replication))
+            execution_requirements[(self.side, self.replication)] = requirements
+            for step in range(1, self.parameters.run.n_steps + 1):
+                self.current_step = step
+                step_consumer(step, None)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        side = "reference" if setup.population is reference_population else "model"
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        if side == "reference":
+            run.frames["demand_groups"] = run.frames["demand_groups"].with_columns(pl.col("n_persons") * 2)
+            run.parameters.run.n_steps = 1
+        run.inputs["name"] += f"-{side}"
+        run.inputs_hash = run.compute_inputs_hash()
+        runs = {scenarios[0].scenario_id: run}
+        coordinator = Coordinator(side, replication, runs)
+        run.pooled_run = coordinator
+        return coordinator
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    parameters = GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1]))
+    reference = PopulationGroupDayTrips(
+        population=reference_population, modes=[], activities=[], surveys=[], parameters=parameters,
+        outputs={"parameters": day_trip_outputs.parameters()},
+    )
+    model = PopulationGroupDayTrips(
+        population=model_population, modes=[], activities=[], surveys=[], parameters=parameters,
+        outputs={
+            "delta": day_trip_outputs.trip_count(by_variable="mode", steps=1,
+                reference=("model", reference, "default", "base")),
+            "trips": day_trip_outputs.trip_count(by_variable="mode", steps=1),
+            "later_trips": day_trip_outputs.trip_count(by_variable="mode", steps=2),
+            "final_distance": day_trip_outputs.travel_distance(by_variable="mode"),
+            "map": day_trip_outputs.zone_map(metric="modal_share", mode="car", steps=1,
+                reference=("model", reference, "default", "base")),
+            "origin_map": day_trip_outputs.zone_map(metric="trip_count", by_zone="origin_zone", steps=1,
+                reference=("model", reference, "default", "base"), inner_zones_only=True,
+                normalize_by="person_count", normalize_scope="zone"),
+            "indicators": day_trip_outputs.travel_indicators(by_variable="mode", steps=1),
+            "demand_groups": day_trip_outputs.demand_group_metric(
+                metric="travel_distance", steps=1, reference=("model", reference, "default", "base")),
+            "demand_pairs": day_trip_outputs.demand_group_metric(
+                metric="travel_distance", steps=1, reference=("model", reference, "default", "base"),
+                replication_pairs=[(0, 1), (1, 0)], per_replication=True),
+        },
+    )
+    plan = model.explain()
+    values = model.get()
+    assert values["delta"]["gap"].to_list() == [0.0, 0.0]
+    assert "global change +0.00%" in values["map"]
+    assert "global change +0.50" in values["origin_map"]
+    assert set(values["indicators"]["variable"]) == {"n_trips", "time", "distance"}
+    assert values["demand_groups"].sort("home_zone_id")["gap"].to_list() == pytest.approx([3.75, 1.5])
+    paired = values["demand_pairs"].filter(pl.col("home_zone_id") == "z1").sort("replication")
+    assert paired["reference_replication"].to_list() == [1, 0]
+    assert paired["gap"].to_list() == pytest.approx([0.0, 7.5])
+    assert sorted(executions) == [("model", 0), ("model", 1), ("reference", 0), ("reference", 1)]
+    assert all(execution_requirements[("model", replication)].final_outputs for replication in (0, 1))
+    assert all(not execution_requirements[("reference", replication)].final_outputs for replication in (0, 1))
+    for lane in plan["lanes"]:
+        side = "reference" if lane.get("reference_model") else "model"
+        requirement = execution_requirements[(side, lane["replication"])]
+        assert (lane["final_costs"] == "planned") == requirement.final_outputs
+        assert (lane["inner_flow_diagnostics"] == "planned") == requirement.mnl_flows
+        assert set(lane["step_outputs"]) == set(requirement.steps)
+
+
+def test_mean_utility_is_weighted_from_saved_plans_per_replication(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.core.parameters import GroupDayTripsRunParameters
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    original = _FakeRunTable.create_and_get_asset
+
+    def table(table_asset):
+        if table_asset.table_name == "plans":
+            return table_asset.run.saved_plans[table_asset.iteration]
+        return original(table_asset)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        run.saved_plans = {1: pl.DataFrame({
+            "demand_group_id": [1, 1, 2], "n_persons": [1.0, 1.0, 1.0],
+            "utility": [1.0 + replication, 3.0 + replication, 4.0 + replication],
+        })}
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", table)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        parameters=GroupDayTripsParameters(run=GroupDayTripsRunParameters(n_replications=2, seeds=[0, 1])),
+        outputs={"mean": day_trip_outputs.mean_utility(steps=1),
+                 "per_replication": day_trip_outputs.mean_utility(steps=1, per_replication=True)},
+    )
+    values = model.get()
+    first_zone = values["mean"].filter(pl.col("home_zone_id") == "z1")
+    assert first_zone["mean_utility"].to_list() == [2.5]
+    assert first_zone["n_replications"].to_list() == [2]
+    per_replication = values["per_replication"].filter(pl.col("home_zone_id") == "z1").sort("replication")
+    assert per_replication["mean_utility"].to_list() == [2.0, 3.0]
+
+
+def test_mean_utility_compares_independent_models(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    reference_population = object()
+    model_population = object()
+    original = _FakeRunTable.create_and_get_asset
+
+    def table(table_asset):
+        if table_asset.table_name == "plans":
+            return table_asset.run.saved_plans[table_asset.iteration]
+        return original(table_asset)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        is_reference = setup.population is reference_population
+        run.inputs["name"] += "-reference" if is_reference else "-model"
+        run.inputs_hash = run.compute_inputs_hash()
+        run.saved_plans = {1: pl.DataFrame({
+            "demand_group_id": [1, 2], "n_persons": [2.0, 1.0],
+            "utility": [1.0 if is_reference else 2.0, 4.0 if is_reference else 5.0],
+        })}
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(_FakeRunTable, "create_and_get_asset", table)
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    reference = PopulationGroupDayTrips(
+        population=reference_population, modes=[], activities=[], surveys=[],
+        outputs={"parameters": day_trip_outputs.parameters()},
+    )
+    model = PopulationGroupDayTrips(
+        population=model_population, modes=[], activities=[], surveys=[],
+        outputs={"utility": day_trip_outputs.mean_utility(
+            steps=1, reference=("model", reference, "default", "base"),
+        )},
+    )
+    result = model.get()["utility"]
+    assert result["gap"].to_list() == [1.0, 1.0]
+    assert result["n_pairs"].to_list() == [1, 1]
+
+
+def test_relative_scenario_delta_uses_paired_reference_values(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            if scenario.name == "test":
+                run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+                    (pl.col("n_persons") * 2).alias("n_persons")
+                )
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"delta": day_trip_outputs.trip_count(
+            by_zone="home_zone", by_variable="mode", steps=1,
+            reference=("scenario", "default"), relative_delta=True,
+        )},
+    )
+    result = model.get()["delta"]
+    assert result.filter(pl.col("home_zone_id") == "z1")["gap"].to_list() == [1.0, 0.0]
+    assert result.filter(pl.col("home_zone_id") == "z1")["relative_gap"].to_list() == [1.0, 0.0]
+
+
+def test_modal_share_evolution_aggregates_public_transport_before_normalization(tmp_path, monkeypatch):
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, replication=replication)
+            if scenario.name == "test":
+                for step in (1, 2):
+                    frame = run._iteration_plan_steps[step]
+                    car = frame.filter(pl.col("demand_group_id") == 1)
+                    transit = frame.filter(pl.col("demand_group_id") == 2)
+                    run._iteration_plan_steps[step] = pl.concat([
+                        car, transit.with_columns(pl.lit("walk/public_transport/walk").alias("mode")),
+                        transit.with_columns(pl.lit("bicycle/public_transport/walk").alias("mode")),
+                    ])
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[],
+        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        outputs={"shares": day_trip_outputs.modal_share_evolution(
+                     steps=[1, 2], modes=["car", "public_transport"]),
+                 "delta": day_trip_outputs.modal_share_evolution(
+                     reference=("scenario", "default"), steps=1,
+                     modes=["car", "public_transport"]),
+                 "share_plot": day_trip_outputs.modal_share_evolution(
+                     steps=1, modes=["car", "public_transport"], output="plot"),
+                 "delta_plot": day_trip_outputs.modal_share_evolution(
+                     reference=("scenario", "default"), steps=1,
+                     modes=["car", "public_transport"], output="plot")},
+    )
+    values = model.get()
+    transit = values["shares"].filter((pl.col("scenario") == "test") & (pl.col("mode") == "public_transport"))
+    assert transit["modal_share"].to_list() == [0.5, 0.5]
+    assert transit["mode_label"].to_list() == ["Public transport", "Public transport"]
+    delta = values["delta"].filter(pl.col("mode") == "public_transport")
+    assert delta["modal_share_delta"].to_list() == [0.5]
+    assert delta["n_pairs"].to_list() == [1]
+    assert values["shares"].filter((pl.col("scenario") == "test") & (pl.col("step") == 1))["mode"].to_list() == ["public_transport", "car"]
+    assert values["share_plot"].data[0].marker.color == "#EF4B3E"
+    assert values["delta_plot"].data[0].type == "scatter"
+    assert values["delta_plot"].layout.yaxis.tickformat == ".1%"
+
+
+def test_outputs_compare_sensitivity_cases_in_same_scenario(tmp_path, monkeypatch):
+    from mobility.trips.group_day_trips.results import animation, zone_map
+
+    case = SensitivityCase(
+        case_id="car_1", parameter_name="car.cost", parameter_label="Car cost",
+        variation_type="relative", variation_value=-0.2, variation_label="-20%",
+    )
+    results = _TestResultScope(
+        run=_run_factory(tmp_path), day_type="weekday", scenarios=["default"],
+        n_replications=1, sensitivity_cases=[None, case],
+    )
+    results._validate_model_scope = lambda: None
+    for chart_type in ("line", "stacked_bar"):
+        figure = results.metrics.modal_share_evolution(
+            steps=[1, 2], modes=["car"], show_sensitivity=True,
+            chart_type=chart_type, output="plot",
+        ).get()
+        assert len(figure.data) == 2
+        assert all(list(trace.x) == [1, 2] for trace in figure.data)
+        assert len({trace.xaxis for trace in figure.data}) == 2
+    for context in results.run_contexts:
+        if context.sensitivity_case_id == "car_1":
+            context.run._iteration_plan_steps[1] = context.run._iteration_plan_steps[1].with_columns(
+                pl.when(pl.col("mode") == "car").then(pl.col("n_persons") * 2)
+                .otherwise(pl.col("n_persons")).alias("n_persons")
+            )
+    comparison = results.metrics.modal_share_evolution(
+        reference=("scenario", "default", "base"), steps=1, modes=["car"],
+    ).get().filter(pl.col("sensitivity_case") == "car_1")
+    assert comparison["modal_share"].to_list() == pytest.approx([0.8])
+    assert comparison["modal_share_reference"].to_list() == pytest.approx([2 / 3])
+    assert comparison["modal_share_delta"].to_list() == pytest.approx([0.8 - 2 / 3])
+    reference = ("scenario", "default", "base")
+    counts = results.metrics.trip_count(by_zone="home_zone", reference=reference, steps=1).get()
+    changed = counts.filter((pl.col("sensitivity_case") == "car_1") & (pl.col("home_zone_id") == "z1"))
+    assert changed["gap"].to_list() == [2.0]
+    assert changed["reference_source"].to_list() == ["scenario:default:base"]
+    groups = results.metrics.demand_group_metric(metric="trip_count", reference=reference, steps=1).get()
+    changed_group = groups.filter((pl.col("sensitivity_case") == "car_1") & (pl.col("home_zone_id") == "z1"))
+    assert changed_group["gap"].to_list() == [1.0]
+
+    maps = []
+    class Maps:
+        def __init__(self, *args, **kwargs):
+            pass
+        def metric(self, values, **kwargs):
+            maps.append(values)
+            return "map"
+    monkeypatch.setattr(zone_map, "TransportZoneMaps", Maps)
+    results.metrics.zone_map(metric="trip_count", reference=reference, steps=1, show_sensitivity=True).get()
+    assert any(frame.filter(pl.col("sensitivity_case") == "car_1").filter(
+        pl.col("transport_zone_id") == "z1")["gap"].to_list() == [2.0] for frame in maps)
+
+    frames = []
+    monkeypatch.setattr(animation, "_animation_bytes", lambda results, values, **kwargs: frames.append(values) or b"GIF")
+    results.metrics.modal_share_delta_animation(reference=reference, modes=["car"], steps=1,
+                                                 show_sensitivity=True).get()
+    changed_frame = next(frame for frame in frames if frame["sensitivity_case"][0] == "car_1")
+    assert changed_frame.filter(pl.col("home_zone_id") == "z1")["gap"].to_list() == [0.0]
+
+
+def test_configured_model_compares_a_selected_sensitivity_case(tmp_path, monkeypatch):
+    case = SensitivityCase(
+        case_id="car_1", parameter_name="car.cost", parameter_label="Car cost",
+        variation_type="relative", variation_value=-0.2, variation_label="-20%",
+    )
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_collect_sensitivity_cases", lambda *args: [None, case])
+    factory = _run_factory(tmp_path)
+
+    def build(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for scenario in scenarios:
+            run = factory(day_type.value, scenario=scenario.name, sensitivity_case=scenario.sensitivity_case,
+                          replication=replication)
+            if scenario.sensitivity_case_id == "car_1":
+                run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+                    pl.when(pl.col("mode") == "car").then(pl.col("n_persons") * 2)
+                    .otherwise(pl.col("n_persons")).alias("n_persons")
+                )
+            runs[scenario.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    reference = ("scenario", "default", "base")
+    model = PopulationGroupDayTrips(
+        population=object(), modes=[], activities=[], surveys=[], outputs={
+            "counts": day_trip_outputs.trip_count(by_zone="home_zone", reference=reference, steps=1),
+            "groups": day_trip_outputs.demand_group_metric(metric="trip_count", reference=reference, steps=1),
+        },
+    )
+    values = model.get()
+    for name, expected in [("counts", 2.0), ("groups", 1.0)]:
+        row = values[name].filter((pl.col("sensitivity_case") == "car_1") & (pl.col("home_zone_id") == "z1"))
+        assert row["gap"].to_list() == [expected]

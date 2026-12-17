@@ -71,7 +71,6 @@ population_trips = mobility.PopulationGroupDayTrips(
         outputs=mobility.GroupDayTripsOutputParameters(
             cache_step_events=True,
         ),
-        periods=mobility.GroupDayTripsPeriodParameters(simulate_weekend=False),
         destination_sequences=mobility.GroupDayTripsDestinationSequenceParameters(
             dest_prob_cutoff=0.9,
             cost_uncertainty_sd=1.0,
