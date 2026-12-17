@@ -385,3 +385,42 @@ present, and diagnostics behave consistently across steps. Survey comparisons
 are a first screen, not a replacement for validation against independent local
 observations. Parameter reports are returned as pandas DataFrames; raw model
 tables use the managed table interface described above.
+
+## Usual workplaces in France
+
+Use this reference to inspect where employed residents of complete French
+communes usually work. It uses the 2019 INSEE MOBPRO census weights and sums
+all transport modes, including no transport. It does not need a trip run.
+
+```python
+import mobility
+
+workplaces = mobility.FrenchUsualWorkplaces(["fr-87085"])
+reference = mobility.batch(
+    workplaces=mobility.outputs.asset(workplaces),
+).compute()["workplaces"]
+print(reference["pairs"])
+print(reference["coverage"])
+print(reference["unresolved"])
+```
+
+`pairs` contains weighted people for each known home and workplace commune,
+including the same commune and destinations outside the selected area.
+`coverage` gives total, known and unresolved people per home commune; a missing
+value means no source records were found for that commune, so its coverage is
+unknown. `unresolved` gives the original foreign and workplace codes and their
+weighted people. Check that known and unresolved people add to the total.
+
+Use 2019 commune codes and complete communes. Paris, Lyon and Marseille are
+reported as whole communes; their arrondissement workplace codes are combined
+into their parent commune. Do not select individual arrondissements or partial
+communes. No conversion is made for commune changes after 2019. Swiss workplace
+codes are mapped where the configured INSEE/BFS mapping permits it; other
+foreign and missing codes remain unresolved. The source and mapping are
+retrieved on first use and the prepared result is cached.
+
+This is a reference table, not a model comparison. Mobility chooses work
+destinations in daily plans and has no usual-workplace assignment covering
+employed residents who do not work on the selected day. Work opportunities use
+related French census job counts, so a future comparison would not be fully
+independent of census inputs.
