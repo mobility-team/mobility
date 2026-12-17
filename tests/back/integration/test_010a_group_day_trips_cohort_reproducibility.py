@@ -2014,7 +2014,7 @@ def test_activity_parameters_resolved_once_per_run_step(test_data, monkeypatch):
     assert observed == [1, 1, 2]
 def test_whole_plan_reuse_is_reproducible_after_behavior_change(test_data, monkeypatch):
     """Reuse remains scenario-local and reproducible when destination replanning starts."""
-    import mobility.trips.group_day_trips.core.multi_scenario_run as coordinator_module
+    import mobility.trips.group_day_trips.core.pooled_run as coordinator_module
     from mobility.trips.group_day_trips.plans.whole_plan_cache import WholePlanMemoryBudget
 
     setup = make_setup(test_data, n_steps=2)
@@ -2026,7 +2026,7 @@ def test_whole_plan_reuse_is_reproducible_after_behavior_change(test_data, monke
     states = []
     reuse_calls = []
     current_step = [None]
-    advance = MultiScenarioRunAsset._advance_cohort_step
+    advance = PooledRunAsset._advance_pooled_run_step
     reuse = plan_updater_module.run_reuse
 
     def record_reuse(*args, **kwargs):
@@ -2042,13 +2042,13 @@ def test_whole_plan_reuse_is_reproducible_after_behavior_change(test_data, monke
         return assets, next_states, search
 
     monkeypatch.setattr(plan_updater_module, "run_reuse", record_reuse)
-    monkeypatch.setattr(MultiScenarioRunAsset, "_advance_cohort_step", record_state)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_state)
     for enabled in (False, True, True):
         monkeypatch.setattr(coordinator_module, "WholePlanMemoryBudget",
                             lambda: WholePlanMemoryBudget(max_bytes=3 * 1024**3 if enabled else 0))
         model = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
         with asset_resolution_context():
-            _test_run(model, "weekday").coordinated_run_asset.get(step_consumer=lambda step: None)
+            _test_run(model, "weekday").pooled_run.get(step_consumer=lambda step: None)
     assert 2 in reuse_calls, "Reuse must run after the behavior-change phase starts."
     assert len(states) == 6
     # Current ordering is stable on this small case; other datasets may draw
