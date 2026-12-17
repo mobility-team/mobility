@@ -83,7 +83,7 @@ from .runtime.parameter_values import (
 )
 from .runtime.population_segments import PopulationSegment
 from .runtime.project_cache import ProjectCache
-from .runtime.scenarios import Scenario, Scenarios
+from .runtime.scenarios import Scenario
 
 from .transport.graphs.modified.modifiers import (
     BorderCrossingSpeedModifier,

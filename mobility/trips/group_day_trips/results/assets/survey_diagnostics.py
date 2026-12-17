@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-import os
-import pathlib
-
 import polars as pl
 
-from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.trips.group_day_trips.evaluation.calibration_plan_steps import (
     distance_bin_expr,
+    left_closed_bins,
     time_bin_expr,
 )
 
-from .person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS
+from .person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS, add_demand_group_columns
 
 JOINT_DIMENSIONS = ["country", "activity", "mode", "distance_bin", "time_bin"]
 
@@ -32,41 +32,39 @@ def _with_string_dimensions(table: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame 
     return table.with_columns(expressions)
 
 
-class SurveyReferenceComparison(FileAsset):
-    """Persist the joint model-vs-survey comparison table."""
+class SurveyReferenceComparison(InMemoryAsset):
+    """Build the joint model-vs-survey comparison table in memory."""
 
     def __init__(
         self,
         *,
-        plan_steps: FileAsset,
-        reference_plan_steps: FileAsset,
-        transport_zones: FileAsset,
+        plan_steps: Asset,
+        reference_plan_steps: Asset,
+        transport_zones: Asset,
+        demand_groups: Asset | None = None,
+        fill_missing: bool = True,
+        time_bin_breaks: tuple[float, ...] | None = None,
     ) -> None:
         self.plan_steps = plan_steps
         self.reference_plan_steps = reference_plan_steps
         self.transport_zones = transport_zones
+        self.demand_groups = demand_groups
+        self.fill_missing = fill_missing
+        self.time_bin_breaks = time_bin_breaks
 
-        project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
-        cache_path = (
-            project_folder
-            / "group_day_trips"
-            / "results"
-            / "survey_reference_comparison.parquet"
-        )
         inputs = {
-            "version": 4,
+            "version": 5,
             "plan_steps": plan_steps,
             "reference_plan_steps": reference_plan_steps,
             "transport_zones": transport_zones,
+                "demand_groups": demand_groups,
+                "fill_missing": fill_missing,
+                "time_bin_breaks": time_bin_breaks,
         }
-        super().__init__(inputs, cache_path)
-
-    def get_cached_asset(self) -> pl.LazyFrame:
-        """Return the cached joint comparison as a lazy parquet scan."""
-        return _with_string_dimensions(pl.scan_parquet(self.cache_path))
+        super().__init__(inputs)
 
     def create_and_get_asset(self) -> pl.LazyFrame:
-        """Build and cache the joint comparison table."""
+        """Build the joint comparison table for the requested run scope."""
         plan_steps = self._model_plan_steps()
         reference_plan_steps = self._reference_plan_steps()
 
@@ -80,7 +78,8 @@ class SurveyReferenceComparison(FileAsset):
             group_columns=JOINT_DIMENSIONS,
             value_column="reference_value",
         )
-        scope = plan_steps.select(SCOPE_COLUMNS).unique()
+        scope = (self.demand_groups.get().select(SCOPE_COLUMNS).unique()
+                 if self.demand_groups is not None else plan_steps.select(SCOPE_COLUMNS).unique())
         reference_by_scope = scope.join(reference_values, how="cross")
 
         comparison = (
@@ -98,8 +97,6 @@ class SurveyReferenceComparison(FileAsset):
                 mode=pl.col("mode").cast(pl.String),
                 distance_bin=pl.col("distance_bin").cast(pl.String),
                 time_bin=pl.col("time_bin").cast(pl.String),
-                model_value=pl.col("model_value").fill_null(0.0),
-                reference_value=pl.col("reference_value").fill_null(0.0),
             )
             .select(
                 [
@@ -113,13 +110,26 @@ class SurveyReferenceComparison(FileAsset):
             )
         )
 
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        comparison.collect(engine="streaming").write_parquet(self.cache_path)
-        return self.get_cached_asset()
+        if self.fill_missing:
+            comparison = comparison.with_columns(
+                pl.col("model_value").fill_null(0.0), pl.col("reference_value").fill_null(0.0),
+            )
+
+        return _with_string_dimensions(comparison)
+
+    def get(self):
+        resolver = get_current_asset_resolver()
+        if resolver is not None and getattr(resolver, "result_coordinator", None) is not None:
+            return self.create_and_get_asset()
+        return super().get()
 
     def _model_plan_steps(self) -> pl.LazyFrame:
         """Return model plan steps with country and calibration bins."""
         plan_steps = self.plan_steps.get()
+        if self.demand_groups is not None:
+            plan_steps = add_demand_group_columns(
+                plan_steps, self.demand_groups.get(), ["home_zone_id"]
+            )
         required_columns = {
             "activity_seq_id",
             "home_zone_id",
@@ -151,7 +161,7 @@ class SurveyReferenceComparison(FileAsset):
                 time=pl.col("time").cast(pl.Float64),
                 n_persons=pl.col("n_persons").cast(pl.Float64),
                 distance_bin=distance_bin_expr("distance"),
-                time_bin=time_bin_expr("time"),
+                time_bin=self._time_bin(),
             )
         )
 
@@ -191,9 +201,14 @@ class SurveyReferenceComparison(FileAsset):
                 time=pl.col("time").cast(pl.Float64),
                 n_persons=pl.col("n_persons").cast(pl.Float64),
                 distance_bin=distance_bin_expr("distance"),
-                time_bin=time_bin_expr("time"),
+                time_bin=self._time_bin(),
             )
         )
+
+    def _time_bin(self) -> pl.Expr:
+        if self.time_bin_breaks is None:
+            return time_bin_expr("time")
+        return left_closed_bins(pl.col("time") * 60.0, list(self.time_bin_breaks)).cast(pl.String)
 
     def _transport_zone_countries(self) -> pl.LazyFrame:
         """Return inner transport zones and their country."""
@@ -242,39 +257,27 @@ class SurveyReferenceComparison(FileAsset):
         )
 
 
-class SurveyReferenceMarginal(FileAsset):
-    """Persist one marginal view of the survey reference comparison."""
+class SurveyReferenceMarginal(InMemoryAsset):
+    """Build one marginal view of the survey reference comparison."""
 
     def __init__(
         self,
         *,
-        comparison: FileAsset,
+        comparison: Asset,
         marginal_columns: list[str],
     ) -> None:
         self.comparison = comparison
         self.marginal_columns = list(marginal_columns)
 
-        project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
-        marginal_part = "overall" if not self.marginal_columns else "-".join(self.marginal_columns)
-        cache_path = (
-            project_folder
-            / "group_day_trips"
-            / "results"
-            / f"survey_reference_{marginal_part}.parquet"
-        )
         inputs = {
-            "version": 4,
+            "version": 5,
             "comparison": comparison,
             "marginal_columns": tuple(self.marginal_columns),
         }
-        super().__init__(inputs, cache_path)
-
-    def get_cached_asset(self) -> pl.DataFrame:
-        """Return the cached marginal comparison."""
-        return _with_string_dimensions(pl.read_parquet(self.cache_path))
+        super().__init__(inputs)
 
     def create_and_get_asset(self) -> pl.DataFrame:
-        """Build and cache the marginal comparison."""
+        """Build the marginal comparison for the requested metric."""
         comparison = self.comparison.get()
         group_columns = ["country"] + list(self.marginal_columns)
         for column in self.marginal_columns:
@@ -317,6 +320,10 @@ class SurveyReferenceMarginal(FileAsset):
             .collect(engine="streaming")
         )
 
-        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-        marginal.write_parquet(self.cache_path)
         return marginal
+
+    def get(self):
+        resolver = get_current_asset_resolver()
+        if resolver is not None and getattr(resolver, "result_coordinator", None) is not None:
+            return self.create_and_get_asset()
+        return super().get()

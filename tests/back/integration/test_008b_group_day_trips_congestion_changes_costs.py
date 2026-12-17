@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips import outputs
 import pytest
 import polars as pl
 
@@ -7,7 +9,6 @@ from mobility.trips.group_day_trips import (
     GroupDayTripsDestinationSequenceParameters,
     GroupDayTripsModeSequenceParameters,
     GroupDayTripsParameters,
-    GroupDayTripsPeriodParameters,
     GroupDayTripsRunParameters,
     PopulationGroupDayTrips,
 )
@@ -59,6 +60,7 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
     )
 
     baseline = PopulationGroupDayTrips(
+        outputs={"plan_steps": outputs.plan_steps(), "costs": outputs.costs()},
         population=pop,
         modes=[
             baseline_car_mode,
@@ -70,10 +72,9 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
         surveys=[emp],
         parameters=GroupDayTripsParameters(
             run=GroupDayTripsRunParameters(
-                n_iterations=1,
-                n_iter_per_cost_update=0,
+                n_steps=1,
+                n_steps_per_cost_update=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             destination_sequences=GroupDayTripsDestinationSequenceParameters(
                 dest_prob_cutoff=0.9,
                 cost_uncertainty_sd=1.0,
@@ -116,6 +117,7 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
     )
 
     congested = PopulationGroupDayTrips(
+        outputs={"plan_steps": outputs.plan_steps(), "costs": outputs.costs()},
         population=pop,
         modes=[
             congested_car_mode,
@@ -127,11 +129,10 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
         surveys=[emp],
         parameters=GroupDayTripsParameters(
             run=GroupDayTripsRunParameters(
-                n_iterations=2,
-                n_iter_per_cost_update=1,
+                n_steps=2,
+                n_steps_per_cost_update=1,
                 seed=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             destination_sequences=GroupDayTripsDestinationSequenceParameters(
                 dest_prob_cutoff=0.9,
                 cost_uncertainty_sd=1.0,
@@ -143,22 +144,26 @@ def test_008b_group_day_trips_congestion_changes_costs(test_data, gtfs_sources_f
         ),
     )
 
-    baseline_result = baseline.run("weekday").get()
-    congested_run = congested.run("weekday")
-    congested_result = congested_run.get()
+    baseline_outputs = baseline.get()
+    try:
+        baseline_plan_steps = baseline_outputs["plan_steps"].collect()
+        baseline_costs = baseline_outputs["costs"].collect()
+    finally:
+        for table in baseline_outputs.values():
+            table.close()
 
-    baseline_plan_steps = baseline_result["plan_steps"].collect()
-    congested_plan_steps = congested_result["plan_steps"].collect()
-    baseline_costs = baseline_result["costs"].collect()
-    congested_costs = congested_result["costs"].collect()
-    road_flow_asset = congested_run.iteration_transport_cost_assets[1].congestion_flows.get()
+    congested_outputs = congested.get()
+    try:
+        congested_plan_steps = congested_outputs["plan_steps"].collect()
+        congested_costs = congested_outputs["costs"].collect()
+    finally:
+        for table in congested_outputs.values():
+            table.close()
 
     assert baseline_plan_steps.height > 0
     assert congested_plan_steps.height > 0
     assert baseline_costs.height > 0
     assert congested_costs.height > 0
-    assert road_flow_asset is not None
-    assert road_flow_asset.cache_path.exists()
 
     joined_costs = baseline_costs.join(
         congested_costs.select(["from", "to", "mode", "cost"]).rename({"cost": "cost_congested"}),

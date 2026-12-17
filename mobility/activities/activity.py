@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from mobility.runtime.scenarios import Scenario
+
 import pandas as pd
 import polars as pl
 
@@ -8,8 +10,8 @@ from typing import Annotated, List, Dict
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.parameter_values import (
     ParameterValue,
-    SensitivityCase,
     SensitivityValue,
+    bind_sensitivity_names,
     resolve_parameter_values,
 )
 from pydantic import BaseModel, ConfigDict, Field
@@ -72,6 +74,7 @@ class Activity(InMemoryAsset):
             owner_name=f"Activity({name})",
         )
 
+        parameters = bind_sensitivity_names(parameters, f"activity.{name}")
         self.name = name
         self.has_opportunities = has_opportunities
         self.is_anchor = is_anchor
@@ -90,8 +93,7 @@ class Activity(InMemoryAsset):
     def get_parameters_for_iteration(
         self,
         iteration: int,
-        scenario: str | None = None,
-        sensitivity_case: SensitivityCase | None = None,
+        scenario: Scenario | str | None = None,
     ) -> "ActivityParameters":
         """Returns the activity parameters in effect at one simulation iteration.
 
@@ -107,7 +109,6 @@ class Activity(InMemoryAsset):
             self.inputs["parameters"],
             scenario=scenario,
             iteration=iteration,
-            sensitivity_case=sensitivity_case,
         )
 
     def enforce_opportunities_schema(self, opportunities):
@@ -270,15 +271,14 @@ class ActivityParameters(BaseModel):
         ),
     ]
 
-    arrival_time_rigidity: Annotated[
+    activity_time_rigidity: Annotated[
         UnitIntervalFloat | ParameterValue | SensitivityValue | None,
         Field(
             default=None,
-            title="Arrival time rigidity",
+            title="Activity time rigidity",
             description=(
-                "Share of a travel-time change absorbed on the departure side "
-                "for trips ending at this activity. `0` keeps departure fixed, "
-                "`1` keeps arrival fixed, intermediate values split the shift."
+                "How strongly the activity's start and end are protected from "
+                "travel-time changes, from flexible (0) to rigid (1)."
             ),
         ),
     ]
@@ -287,8 +287,7 @@ class ActivityParameters(BaseModel):
 def resolve_activity_parameters(
     activities: list[Activity],
     iteration: int,
-    scenario: str | None = None,
-    sensitivity_case: SensitivityCase | None = None,
+    scenario: Scenario | str | None = None,
 ) -> dict[str, ActivityParameters]:
     """Resolve all activity parameter models for one simulation iteration."""
 
@@ -296,30 +295,29 @@ def resolve_activity_parameters(
         activity.name: activity.get_parameters_for_iteration(
             iteration,
             scenario=scenario,
-            sensitivity_case=sensitivity_case,
         )
         for activity in activities
     }
 
 
-def resolve_activity_arrival_time_rigidity(
+def resolve_activity_time_rigidity(
     activities: list[Activity],
     iteration: int,
-    scenario: str | None = None,
-    sensitivity_case: SensitivityCase | None = None,
+    scenario: Scenario | str | None = None,
 ) -> dict[str, float]:
-    """Resolve per-activity arrival-time rigidity with anchor-based defaults."""
+    """Resolve activity time rigidity with anchor-based defaults."""
 
+    return activity_time_rigidity(activities, resolve_activity_parameters(activities, iteration, scenario))
+
+
+def activity_time_rigidity(
+    activities: list[Activity], resolved_parameters: dict[str, ActivityParameters],
+) -> dict[str, float]:
+    """Apply anchor defaults to already-resolved activity parameters."""
     rigidity_by_activity: dict[str, float] = {}
     for activity in activities:
-        parameters = activity.get_parameters_for_iteration(
-            iteration,
-            scenario=scenario,
-            sensitivity_case=sensitivity_case,
-        )
-        rigidity = parameters.arrival_time_rigidity
+        rigidity = resolved_parameters[activity.name].activity_time_rigidity
         if rigidity is None:
             rigidity = 1.0 if activity.is_anchor else 0.0
         rigidity_by_activity[activity.name] = float(rigidity)
-
     return rigidity_by_activity

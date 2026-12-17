@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips import outputs
 import pytest
 
 import mobility
@@ -6,7 +8,6 @@ from mobility.trips.group_day_trips import (
     GroupDayTripsDestinationSequenceParameters,
     GroupDayTripsModeSequenceParameters,
     GroupDayTripsParameters,
-    GroupDayTripsPeriodParameters,
     GroupDayTripsRunParameters,
     PopulationGroupDayTrips,
 )
@@ -59,16 +60,16 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
     )
 
     group_day_trips = PopulationGroupDayTrips(
+        outputs={"plan_steps": outputs.plan_steps()},
         population=pop,
         modes=[car_mode, walk_mode, bicycle_mode, public_transport_mode],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
         surveys=[emp],
         parameters=GroupDayTripsParameters(
             run=GroupDayTripsRunParameters(
-                n_iterations=1,
-                n_iter_per_cost_update=0,
+                n_steps=1,
+                n_steps_per_cost_update=0,
             ),
-            periods=GroupDayTripsPeriodParameters(simulate_weekend=False),
             destination_sequences=GroupDayTripsDestinationSequenceParameters(
                 dest_prob_cutoff=0.9,
                 cost_uncertainty_sd=1.0,
@@ -80,6 +81,8 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
         ),
     )
 
-    plan_steps = group_day_trips.run("weekday").get()["plan_steps"].collect()
-
-    assert plan_steps.height > 0
+    plan_steps = group_day_trips.get()["plan_steps"]
+    try:
+        assert plan_steps.collect().height > 0
+    finally:
+        plan_steps.close()

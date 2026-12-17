@@ -151,6 +151,22 @@ def iter_asset_dependencies(
             return
         visited_assets.add(asset_id)
 
+        # Execution-scoped files are scratch handoffs, not reusable cache
+        # outputs. Their absence must not invalidate a durable result. Keep
+        # walking through them so changes to their durable inputs still
+        # invalidate downstream assets.
+        if (
+            file_assets_only
+            and getattr(value, "is_execution_scoped_cost_asset", False)
+        ):
+            for nested in value.inputs.values():
+                yield from iter_asset_dependencies(
+                    nested,
+                    file_assets_only=file_assets_only,
+                    visited_assets=visited_assets,
+                )
+            return
+
         if not file_assets_only or is_file_asset(value):
             yield value
             return
@@ -246,6 +262,9 @@ def asset_run_context(asset: Asset) -> str:
     else:
         day_type = "unknown"
 
+    sensitivity = getattr(asset, "sensitivity_case_id", None)
+    if sensitivity and sensitivity != "base":
+        scenario = f"{scenario} [{sensitivity}]"
     return f"{scenario}|{day_type}|{replication}"
 
 

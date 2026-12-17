@@ -299,23 +299,21 @@ See the public-transport section of [transport modes](modes.md).
 
 ## Scenarios
 
-### `mobility.Scenario(...)` and `mobility.Scenarios(...)`
+### `mobility.Scenario(...)`
 
 Use these to name the situations you compare.
 
 Common pattern:
 
 ```python
-scenarios = mobility.Scenarios(
-    [
+scenarios = [
         mobility.Scenario(name="default", title="Reference"),
         mobility.Scenario(
             name="project",
             title="Project",
             reference="default",
         ),
-    ]
-)
+]
 ```
 
 Main `Scenario` fields:
@@ -323,14 +321,15 @@ Main `Scenario` fields:
 - `name`: short stable identifier used in folders and tables,
 - `title`: readable title for plots and reports,
 - `description`: short explanation of the modelling assumption,
-- `reference`: metadata pointing to the reference scenario.
+- `reference`: metadata pointing to an enabled reference scenario,
+- `enabled`: set to `False` to keep a scenario declared without running it.
 
 ### `mobility.ParameterValue`
 
 Use this when one parameter changes by scenario or by iteration:
 
 ```python
-mobility.ParameterValue.by_scenario_and_iteration(
+mobility.ParameterValue.by_scenario_and_step(
     default=0.0,
     project={1: 0.0, 5: 0.20},
 )
@@ -373,6 +372,8 @@ This is the main workflow object for daily mobility modelling.
 Common pattern:
 
 ```python
+from mobility.group_day_trips import outputs
+
 population_trips = mobility.PopulationGroupDayTrips(
     population=population,
     modes=[walk, bicycle, car],
@@ -380,7 +381,9 @@ population_trips = mobility.PopulationGroupDayTrips(
     surveys=[survey],
     scenarios=scenarios,
     parameters=parameters,
+    outputs={"trips": outputs.trip_count(by_variable="mode")},
 )
+results = population_trips.get()
 ```
 
 Main arguments:
@@ -389,12 +392,14 @@ Main arguments:
 - `modes`: list of available transport modes,
 - `activities`: list of activities and opportunity assumptions,
 - `surveys`: list of mobility surveys used for behaviour patterns,
-- `scenarios`: declared scenarios, optional for a first default run,
-- `parameters`: run and model parameters.
+- `scenarios`: scenario declarations to run together, optional for a default run,
+- `parameters`: run and model parameters,
+- `outputs`: named output declarations resolved together by `get()`.
 
 When you add a new country, keep the population, survey, local admin unit, opportunity, and GTFS inputs aligned on the same `country` code. The shared workflow only combines those prepared tables.
 
-Use `population_trips.run(...)` to execute one concrete run. Use `population_trips.results(...)` to read indicators across scenarios or replications.
+Use `population_trips.explain()` to inspect the expanded scenarios and requested work,
+then `population_trips.get()` to compute the configured outputs together.
 
 ## Group-Day-Trip Parameters
 
@@ -414,12 +419,22 @@ Main parameter objects:
 - `mobility.BehaviorChangePhase`
 - `mobility.BehaviorChangeScope`
 
+Intermediate iteration state stays in memory by default. To save compact
+restart checkpoints after each iteration, set
+`outputs=mobility.GroupDayTripsOutputParameters(checkpoint_each_step=True)`.
+These checkpoints are separate from requested result tables.
+They include each completed step's costs and search diagnostics, and the final
+inner-flow estimate. A coordinated restart restores these saved results and
+states without repeating completed searches. Checkpoints from older formats
+are not reused; they remain on disk until explicitly removed. Saving costs and
+the final flow estimate uses additional disk space and calculation time.
+
 Common run arguments:
 
-- `n_iterations`: number of model iterations,
+- `n_steps`: number of model iterations,
 - `n_replications`: number of replications,
 - `seeds`: random seeds used by replications,
-- `n_iter_per_cost_update`: how often transport costs are refreshed.
+- `n_steps_per_cost_update`: how often transport costs are refreshed.
 
 Common mode-sequence arguments:
 
@@ -431,26 +446,27 @@ See [run parameters](run_parameters.md).
 
 ## Results
 
-Run one scenario:
+Select indicators in the model's `outputs` dictionary:
 
 ```python
-weekday_run = population_trips.run("weekday")
+requested_outputs = {
+    "trips": outputs.trip_count(by_variable="mode"),
+    "plan_steps": outputs.plan_steps(),
+    "plot": outputs.trip_count(by_variable="mode", output="plot"),
+}
 ```
 
-Read indicators:
+Pass the dictionary as `outputs=requested_outputs` when creating the model.
+
+Read the requested outputs:
 
 ```python
-results = population_trips.results(
-    "weekday",
-    scenarios=["default", "project"],
-)
+results = population_trips.get()
+trips = results["trips"]
 ```
 
-Main result entry points:
-
-- `results.metrics`
-- `results.diagnostics`
-- `results.tables`
+Declarations are available from `mobility.group_day_trips.outputs`. Raw
+tables and metrics are requested in the same dictionary.
 
 Common metrics:
 
@@ -473,8 +489,8 @@ Common dimensions:
 
 Common result options:
 
-- `iterations="last"` for final indicators,
-- `iterations="all"` for iteration diagnostics,
+- `steps="last"` for final indicators,
+- `steps="all"` for iteration diagnostics,
 - `output="table"` for explicit values,
 - `output="plot"` for a visual check,
 - `reference=("scenario", "default")` for scenario gaps,

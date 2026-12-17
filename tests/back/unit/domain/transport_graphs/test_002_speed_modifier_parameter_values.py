@@ -3,8 +3,9 @@ import pathlib
 import pytest
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.parameter_values import ParameterValue
-from mobility.runtime.scenarios import collect_parameter_value_changes
+from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
+from mobility.transport.costs.path.path_travel_costs import _bind_mode_modifier_sensitivities
+from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes
 from mobility.transport.costs.parameters.generalized_cost_parameters import (
     GeneralizedCostParameters,
 )
@@ -15,12 +16,65 @@ from mobility.transport.graphs.modified.modifiers import speed_modifier
 from mobility.transport.modes.bicycle import BicycleMode
 from mobility.transport.modes.car import CarMode
 from mobility.transport.modes.core.osm_capacity_parameters import OSMCapacityParameters
+from mobility.trips.group_day_trips.core.run import _road_geometry_hashes
 
 
-def test_speed_modifier_parameters_resolve_by_scenario_and_iteration():
+def test_unnamed_modifier_sensitivity_gets_a_stable_mode_path():
+    modifier = speed_modifier.LimitedSpeedZonesModifier(
+        "speed-zones.gpkg", max_speed=SensitivityValue.relative(30.0, [-0.2]),
+    )
+    bound = _bind_mode_modifier_sensitivities("car", [modifier])[0]
+    sensitivity = bound.parameters.max_speed
+    assert modifier.parameters.max_speed.name is None
+    assert sensitivity.name == "car.modifiers.limited_speed_zones.max_speed"
+    assert bound.for_iteration(1, scenario=Scenario(name="default")._for_case(sensitivity.cases()[0], 0)).max_speed == pytest.approx(24.0)
+
+
+def test_duplicate_modifier_types_require_explicit_sensitivity_names():
+    modifiers = [
+        speed_modifier.LimitedSpeedZonesModifier(
+            path, max_speed=SensitivityValue.relative(30.0, [-0.2]),
+        )
+        for path in ("a.gpkg", "b.gpkg")
+    ]
+    with pytest.raises(ValueError, match="explicit sensitivity names"):
+        _bind_mode_modifier_sensitivities("car", modifiers)
+
+
+def test_road_geometry_changes_invalidate_modifier_and_run_identity(tmp_path):
+    geometry = tmp_path / "roads.shp"
+    attributes = tmp_path / "roads.dbf"
+    geometry.write_bytes(b"geometry")
+    attributes.write_bytes(b"first attributes")
+    modifier = speed_modifier.NewRoadModifier(geometry)
+    mode = InMemoryAsset({"modifier": modifier})
+    first = _road_geometry_hashes([mode], "default", 2)
+    assert modifier.for_iteration(1) is modifier
+
+    attributes.write_bytes(b"changed attributes")
+    changed = modifier.for_iteration(1)
+    assert changed.inputs_hash != modifier.inputs_hash
+    assert _road_geometry_hashes([mode], "default", 2) != first
+    assert changed.for_iteration(1) is changed
+
+
+def test_road_geometry_identity_selects_only_relevant_scenario(tmp_path):
+    geometry = tmp_path / "project.geojson"
+    geometry.write_text("first", encoding="utf-8")
+    missing = tmp_path / "other.geojson"
+    modifier = speed_modifier.NewRoadModifier(ParameterValue.by_scenario(
+        default=str(geometry), project=str(geometry), other=str(missing),
+    ))
+    mode = InMemoryAsset({"modifier": modifier})
+    actual = _road_geometry_hashes([mode], "project", 1)
+    assert list(actual) == [str(geometry)]
+    assert str(missing) not in actual
+
+
+def test_speed_modifier_parameters_resolve_by_scenario_and_step():
     """Resolve every user-facing modifier value before it reaches the R script."""
     def project_value(default, changed):
-        return ParameterValue.by_scenario_and_iteration(
+        return ParameterValue.by_scenario_and_step(
             default=default,
             road_project={1: default, 3: changed},
         )
@@ -109,6 +163,7 @@ def test_speed_modifier_changes_are_listed_in_the_scenario_manifest():
 def test_path_travel_costs_rebuild_the_graph_chain_for_resolved_modifiers(
     monkeypatch,
     congestion,
+    tmp_path,
 ):
     """Bind every downstream graph to the modifier selected for an iteration."""
 
@@ -151,7 +206,7 @@ def test_path_travel_costs_rebuild_the_graph_chain_for_resolved_modifiers(
         FakePathGraph,
     )
 
-    max_speed = ParameterValue.by_scenario_and_iteration(
+    max_speed = ParameterValue.by_scenario_and_step(
         default=30.0,
         road_project={1: 30.0, 3: 20.0},
     )
@@ -208,6 +263,18 @@ def test_path_travel_costs_rebuild_the_graph_chain_for_resolved_modifiers(
         resolved_mode.inputs["generalized_cost"].inputs["travel_costs"]
         is resolved_travel_costs
     )
+
+    # A file can change without any parameter value changing. The selected
+    # graph and its downstream costs must still get fresh identities.
+    geometry = tmp_path / "roads.geojson"
+    geometry.write_text("first", encoding="utf-8")
+    mode.inputs["travel_costs"].inputs["speed_modifiers"] = [
+        speed_modifier.NewRoadModifier(geometry)
+    ]
+    before = mode.for_iteration(1).inputs["travel_costs"].modified_path_graph.inputs_hash
+    geometry.write_text("second", encoding="utf-8")
+    after = mode.for_iteration(1).inputs["travel_costs"].modified_path_graph.inputs_hash
+    assert before != after
 
 
 def test_speed_modifier_parameter_models_keep_scalar_defaults():

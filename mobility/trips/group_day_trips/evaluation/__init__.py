@@ -1,6 +1,5 @@
 from .car_traffic_evaluation import CarTrafficEvaluation
 from .calibration_plan_steps import (
-    ObservedCalibrationPlanSteps,
     PopulationWeightedCalibrationPlanSteps,
 )
 from .iteration_metrics import IterationMetricsBuilder, IterationMetricsHistory
@@ -13,7 +12,6 @@ from .population_weighted_plan_steps import PopulationWeightedPlanSteps
 from .routing_evaluation import RoutingEvaluation
 from .travel_costs_evaluation import TravelCostsEvaluation
 from .trip_pattern_distribution import (
-    ObservedTripPatternDistribution,
     PopulationWeightedTripPatternDistribution,
 )
 
@@ -25,8 +23,6 @@ __all__ = [
     "ModelLoss",
     "ModelTripCountLoss",
     "ObservedPlanSteps",
-    "ObservedTripPatternDistribution",
-    "ObservedCalibrationPlanSteps",
     "PopulationWeightedPlanSteps",
     "PopulationWeightedCalibrationPlanSteps",
     "PopulationWeightedTripPatternDistribution",
