@@ -31,7 +31,7 @@ class SurveyTripReference(InMemoryAsset):
             for parameters in [survey.inputs["parameters"]]
         ]
         super().__init__({
-            "version": 1, "reference_steps": reference_steps, "surveys": self.surveys,
+            "version": 2, "reference_steps": reference_steps, "surveys": self.surveys,
             "day_type": day_type, "dimension": dimension, "inner_zones": inner_zones,
         })
 
@@ -65,20 +65,14 @@ class SurveyTripReference(InMemoryAsset):
         population = float(coverage["n_persons"].sum() or 0)
         uncovered = float(coverage.filter(pl.col("support") == "uncovered")["n_persons"].sum() or 0)
 
-        # Some surveys store travel diaries only for mobile respondents. Use
-        # their separate immobility estimates when explicit stay-home days
-        # did not already take part in the respondent-day weighting.
-        group_keys = ["country", "home_zone_id", "city_category", "csp", "n_cars"]
+        # Current survey preparation retains mobile diaries only. Its separate
+        # immobility estimate adjusts the mobile weights to the population.
         steps = steps.with_columns(pl.col("country", "csp").cast(pl.String))
         steps = (
-            steps.with_columns(
-                includes_stay_home=(pl.col("activity_seq_id") == 0).any().over(group_keys),
-            )
-            .filter(pl.col("activity_seq_id") != 0)
+            steps.filter(pl.col("activity_seq_id") != 0)
             .join(self._immobility(), on=["country", "csp"], how="left")
             .with_columns(
-                mobile_fraction=pl.when(pl.col("includes_stay_home")).then(1.0)
-                .when(pl.col("p_immobility").is_between(0.0, 1.0))
+                mobile_fraction=pl.when(pl.col("p_immobility").is_between(0.0, 1.0))
                 .then(1.0 - pl.col("p_immobility")),
             )
         )
@@ -95,7 +89,6 @@ class SurveyTripReference(InMemoryAsset):
                 travel_distance=(pl.col("distance") * pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
                 travel_time=(pl.col("time") * pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
                 missing_immobility=pl.col("mobile_fraction").is_null().any(),
-                uses_immobility=(~pl.col("includes_stay_home")).any(),
             )
             .collect()
         )
@@ -104,7 +97,7 @@ class SurveyTripReference(InMemoryAsset):
             status = "population_uncovered"
         elif totals["missing_immobility"].any():
             status = "immobility_unavailable"
-        return totals.select(group + QUANTITIES), population, status, bool(totals["uses_immobility"].any())
+        return totals.select(group + QUANTITIES), population, status, status == "available" and not totals.is_empty()
 
 
 def survey_comparison_table(values, reference, quantity, metric_column, normalize_by):
