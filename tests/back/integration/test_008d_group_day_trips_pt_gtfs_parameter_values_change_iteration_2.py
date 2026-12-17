@@ -1,7 +1,5 @@
-from batch_test_support import resolve_for_test
 
-from batch_test_support import output_templates
-_test_output_declaration = output_templates.parameters
+from mobility.group_day_trips.outputs import parameters as _test_output_declaration
 import os
 import pathlib
 
@@ -23,7 +21,7 @@ from mobility.surveys.france import EMPMobilitySurvey
 
 
 def _select_subway_endpoints(transport_zones: mobility.TransportZones) -> tuple[dict, dict]:
-    transport_zones_df = resolve_for_test(transport_zones)[["transport_zone_id", "local_admin_unit_id", "geometry"]].copy()
+    transport_zones_df = transport_zones.get()[["transport_zone_id", "local_admin_unit_id", "geometry"]].copy()
     center_local_admin_unit_id = str(transport_zones.inputs["parameters"].local_admin_unit_id)
 
     center_zones = transport_zones_df.loc[
@@ -141,7 +139,6 @@ gtfs_source="files",
     return [car_mode, walk_mode, bicycle_mode, public_transport_mode]
 
 
-@pytest.mark.usefixtures("internal_asset_execution")
 def test_cohort_restart_with_public_transport_and_congestion(test_data, monkeypatch, tmp_path):
     """Resuming a shared cohort keeps its allocations and random state with both networks."""
     from polars.testing import assert_frame_equal
@@ -157,7 +154,7 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, monkeypa
     feed = _build_gtfs_zip(zones, output_name="restart-test-line.zip", segment_travel_time=300.0)
     population = mobility.Population(zones, sample_size=test_data["population_sample_size"])
     setup = PopulationGroupDayTrips(
-
+        outputs={"parameters": _test_output_declaration()},
         population=population,
         modes=_build_modes(zones, [feed], congestion=True),
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=population)],
@@ -177,7 +174,7 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, monkeypa
         population=setup.population, modes=setup.modes, activities=setup.activities,
         surveys=setup.surveys, parameters=setup.parameters,
         scenarios=list(setup.scenario_definitions.values()),
-
+        outputs={"parameters": _test_output_declaration()},
     )
     resumed = restarted._run_for_scenario("weekday")
     assert resumed.pooled_run._prepare_checkpoint_resume() == 1
@@ -206,7 +203,6 @@ def _read_cppr_graph_edges(graph_path: str | pathlib.Path, output_path: pathlib.
     ],
     scope="session",
 )
-@pytest.mark.usefixtures("internal_asset_execution")
 def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parameter_values(
     test_data,
     tmp_path,
@@ -253,7 +249,7 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     )
 
     static = PopulationGroupDayTrips(
-
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=_build_modes(
             transport_zones,
@@ -275,7 +271,7 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     )
 
     dynamic = PopulationGroupDayTrips(
-
+        outputs={"parameters": _test_output_declaration()},
         population=pop,
         modes=_build_modes(
             transport_zones,
@@ -312,8 +308,8 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
         if mode.inputs["parameters"].name == pt_mode_name
     ).for_iteration(2)
 
-    static_intermodal_graph = resolve_for_test(static_pt_mode.inputs["travel_costs"].inputs["intermodal_graph"])
-    dynamic_intermodal_graph = resolve_for_test(dynamic_pt_mode.inputs["travel_costs"].inputs["intermodal_graph"])
+    static_intermodal_graph = static_pt_mode.inputs["travel_costs"].inputs["intermodal_graph"].get()
+    dynamic_intermodal_graph = dynamic_pt_mode.inputs["travel_costs"].inputs["intermodal_graph"].get()
 
     static_edges = _read_cppr_graph_edges(static_intermodal_graph, tmp_path / "static-edges.parquet")
     dynamic_edges = _read_cppr_graph_edges(dynamic_intermodal_graph, tmp_path / "dynamic-edges.parquet")
