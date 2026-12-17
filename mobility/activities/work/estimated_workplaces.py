@@ -1,15 +1,19 @@
 """Estimate workplace flows from daily plans and commune employment totals."""
 
+import re
+
 import pandas as pd
 import polars as pl
 
 from mobility.activities.work.countries.france import FrenchWorkOpportunities
 from mobility.activities.work.usual_workplaces import ARRONDISSEMENTS, FrenchUsualWorkplaces
+from mobility.activities.work.swiss_workplaces import SwissWorkplaceReference, estimate_swiss_workplaces
+from mobility.activities.work.workplace_plans import SCOPE, longest_work_stops
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.trips.group_day_trips.results.assets.person_metrics import add_demand_group_columns
 
 
-SCOPE = ["scenario", "sensitivity_case", "day_type", "replication"]
+
 
 
 def _commune(code):
@@ -24,14 +28,10 @@ def estimate_workplaces(plan_steps, demand_groups, zones, employment, reference,
     """Allocate employed residents using one longest work stop per plan."""
     zone_codes = zones.set_index("transport_zone_id")["local_admin_unit_id"].map(_commune)
     zone_codes.index = zone_codes.index.astype(str)
-    work = plan_steps[plan_steps["activity"].astype(str) == "work"].copy()
+    work = longest_work_stops(plan_steps)
     work["home"] = work["home_zone_id"].astype(str).map(zone_codes)
     work["workplace"] = work["to"].astype(str).map(zone_codes)
     work = work[work["home"].isin(homes)]
-    keys = SCOPE + ["demand_group_id", "demand_subgroup_id", "activity_seq_id", "time_seq_id", "dest_seq_id", "mode_seq_id"]
-    work["duration_per_pers"] = work["duration"] / work["n_persons"]
-    work = work.sort_values(keys + ["duration_per_pers", "seq_step_index"], ascending=[True] * len(keys) + [False, True], kind="stable")
-    work = work.drop_duplicates(keys)
     work["n_persons"] = pd.to_numeric(work["n_persons"])
     scope = demand_groups[SCOPE].drop_duplicates()
     coverage = scope.merge(pd.DataFrame({"home": list(homes)}), how="cross")
@@ -81,15 +81,21 @@ class FrenchEstimatedWorkplaces(InMemoryAsset):
 
     def __init__(self, model, home_communes):
         model._validate_model_scope()
-        reference = FrenchUsualWorkplaces(home_communes)
+        homes = tuple(sorted(set(home_communes)))
+        french = tuple(code for code in homes if isinstance(code, str) and code.startswith("fr-"))
+        swiss = tuple(code for code in homes if isinstance(code, str) and re.fullmatch(r"ch-[0-9]{1,4}", code) and code != "ch-7777")
+        if not homes or len(french) + len(swiss) != len(homes):
+            raise ValueError("Select complete French or Swiss commune IDs.")
+        reference = FrenchUsualWorkplaces(french) if french else None
+        swiss_reference = SwissWorkplaceReference(swiss) if swiss else None
         zones = model.population.transport_zones
         if zones.inputs.get("cutout_geometries") is not None:
             raise ValueError("Workplace estimates require complete communes; transport zones have a cutout.")
         plans = model._planner._table_builder.plan_steps(steps="last")
         demand = model._planner._table_builder.demand_groups(steps="last")
         super().__init__({"plans": plans, "demand": demand, "zones": zones,
-                          "employment": FrenchWorkOpportunities(), "reference": reference,
-                          "homes": reference.home_communes})
+                          "employment": FrenchWorkOpportunities() if french else None, "reference": reference,
+                          "swiss_reference": swiss_reference, "homes": homes, "french": french, "swiss": swiss})
 
     def create_and_get_asset(self):
         zones = self.zones._get().drop(columns="geometry", errors="ignore")
@@ -109,6 +115,21 @@ class FrenchEstimatedWorkplaces(InMemoryAsset):
         plans = add_demand_group_columns(plans, demand, ["home_zone_id"])
         columns = SCOPE + ["demand_group_id", "demand_subgroup_id", "activity_seq_id", "time_seq_id", "dest_seq_id", "mode_seq_id", "home_zone_id", "activity", "to", "n_persons", "duration", "seq_step_index"]
         plans = plans.filter(pl.col("activity") == "work").select(columns)
-        _, employment = self.employment._get()
-        return estimate_workplaces(plans.collect().to_pandas(), demand.collect().to_pandas(),
-                                   zones, employment, self.reference._get(), self.homes)
+        plan_frame = plans.collect().to_pandas()
+        demand_frame = demand.collect().to_pandas()
+        outputs = []
+        if self.french:
+            _, employment = self.employment._get()
+            outputs.append(estimate_workplaces(plan_frame, demand_frame, zones, employment,
+                                               self.reference._get(), self.french))
+        if self.swiss:
+            outputs.append(estimate_swiss_workplaces(plan_frame, demand_frame, zones,
+                                                     self.swiss_reference._get(), self.swiss))
+        if len(outputs) == 1:
+            return outputs[0]
+        return {
+            "pairs": pd.concat([item["pairs"] for item in outputs], ignore_index=True),
+            "per_replication": pd.concat([item["per_replication"] for item in outputs], ignore_index=True),
+            "coverage": pd.concat([item["coverage"] for item in outputs], ignore_index=True),
+            "reference": {"fr": outputs[0]["reference"], "ch": outputs[1]["reference"]},
+        }

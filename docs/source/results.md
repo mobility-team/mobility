@@ -462,3 +462,42 @@ The model uses related census job counts as work opportunities. The reference
 therefore does not provide a fully independent comparison. Existing work flows
 remain available for country and mode inputs, and daily OD flows describe
 trips rather than usual workplaces.
+## Usual workplaces in Switzerland
+
+Use the same comparison for complete Swiss municipalities, or select French and
+Swiss home communes together:
+
+```python
+workplaces = mobility.batch(
+    comparison=mobility.outputs.usual_workplace_comparison(
+        day_trips, home_communes=["fr-87085", "ch-1"]
+    ),
+).compute()["comparison"]
+print(workplaces["pairs"])
+print(workplaces["coverage"])
+```
+
+Swiss reference counts are from the BFS register-based 2020 home-to-workplace
+workbook, using municipalities as at 18 October 2020. Its definition of an
+employed person is based on AVS contributions. The model's Swiss workplace
+shares use known Swiss work destinations in daily work plans. The comparison
+scales these shares to the published BFS domestic total; it does not use the
+Swiss work-opportunity active-population estimate or the legacy flow's `car`
+label. Foreign model work is excluded from that domestic denominator and its
+share is reported separately.
+
+BFS suppresses counts below five (`X`) and groups small flows into other
+municipalities within a canton (commune code 7777), then other cantons (77).
+For each home, the comparison keeps published numeric destinations and maps
+other known Swiss destinations to the published numeric canton pool, then the
+other-cantons pool where needed. A suppressed row remains unavailable; it is
+not a measured zero. For example, with 100 published domestic workers and
+model shares of 60% in the home municipality and 40% in a published pool,
+the estimated counts are 60 and 40 people.
+
+Check `coverage` for the foreign share, unknown destinations, and Swiss
+destinations that could not be matched to a published category. Gaps are
+unavailable when destinations cannot be classified. When a suppressed pool
+prevents recovery of the published total, numeric reference counts and model
+domestic shares remain visible, but scaled people and gaps are unavailable.
+The model shares describe a selected day, not persistent workplace assignments.

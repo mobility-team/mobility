@@ -5,6 +5,7 @@ import pathlib
 import numpy as np
 import pandas as pd
 
+from mobility.activities.work.swiss_workbook import load_swiss_workplace_workbook
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.io.download_file import download_file
 
@@ -153,13 +154,8 @@ class SwissWorkFlows(FileAsset):
         ].copy()
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        url = "https://www.data.gouv.fr/fr/datasets/r/9376a647-69d5-4f3d-b2ac-e9421425608d"
-
         data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs"
-        file_path = data_folder / "je-f-11.04.04.05.xlsx"
-        download_file(url, file_path)
-
-        flows = pd.read_excel(file_path, skiprows=4, nrows=95406)
+        flows = load_swiss_workplace_workbook(data_folder)
         flows = flows.iloc[:, [2, 6, 10]]
         flows.columns = ["local_admin_unit_id_from", "local_admin_unit_id_to", "ref_flow_volume"]
         flows["local_admin_unit_id_from"] = "ch-" + flows["local_admin_unit_id_from"].astype(int).astype(str)

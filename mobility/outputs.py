@@ -179,7 +179,7 @@ class TransportCostsOutput(Output):
 
 
 class UsualWorkplaceComparisonOutput(Output):
-    """Estimate French workplaces after binding the selected model inputs."""
+    """Estimate workplaces after binding the selected model inputs."""
 
     def bind(self):
         self._validate_model()
@@ -191,7 +191,7 @@ class UsualWorkplaceComparisonOutput(Output):
 
 
 def usual_workplace_comparison(model, *, home_communes):
-    """Compare French workplace estimates with MOBPRO for complete communes."""
+    """Compare workplace estimates with French or Swiss reference counts."""
     return UsualWorkplaceComparisonOutput(
         "usual_workplace_comparison", model, {"home_communes": tuple(home_communes)}
     )
