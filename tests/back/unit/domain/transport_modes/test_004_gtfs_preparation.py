@@ -77,6 +77,18 @@ def test_exclude_service_before_parsing_invalid_calendar(tmp_path, feed_files, z
     assert tables["trips"].trip_id.tolist() == ["1-t"]
 
 
+def test_validation_error_describes_affected_service(tmp_path, feed_files, zones, route_types):
+    feed_files["routes"] = "route_id,agency_id,route_short_name,route_type\nr,a,17,3\n"
+    feed_files["calendar"] = feed_files["calendar"].replace("20260915", "52020430")
+    feed_files["trips"] += "r,s,u\n"
+    path = write_feed(tmp_path / "feed.zip", feed_files)
+    with pytest.raises(ValueError) as error:
+        GTFSTimetable([path], zones, route_types).prepare()
+    assert "2 trips affected" in str(error.value)
+    assert "17" in str(error.value)
+    assert "Test" in str(error.value)
+    assert "gtfs_exclusions" in str(error.value)
+
 def test_exclude_duplicate_trip_id_and_reject_unknown_id(tmp_path, feed_files, zones, route_types):
     feed_files["trips"] += "r,s,t\nr,s,u\n"
     feed_files["stop_times"] += "u,09:00:00,09:00:00,a,1\nu,09:10:00,09:10:00,b,2\n"

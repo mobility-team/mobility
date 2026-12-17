@@ -80,6 +80,30 @@ class GTFSFeed:
         """Identify records that can be explicitly removed, without guessing a repair."""
         ids = sorted(set(str(value) for value in ids if str(value)))
         if ids:
+            # Read original tables because validation can happen before filtering.
+            try:
+                self.extract(("trips", "routes", "agency"))
+                trips = self.read_table("trips", columns=("trip_id", "route_id", "service_id"))
+                key = {"trips": "trip_id", "routes": "route_id", "services": "service_id"}[category]
+                affected = trips.loc[trips[key].isin(ids)]
+                count = affected.trip_id.nunique()
+                route_ids = set(affected.route_id)
+                routes = self.read_table("routes", columns=("route_id", "route_short_name", "agency_id"))
+                routes = routes.loc[routes.route_id.isin(route_ids)]
+                names = sorted({row.get("route_short_name", "") or row.route_id for _, row in routes.iterrows()}
+                               | (route_ids - set(routes.route_id)))
+                agency = self.read_table("agency", columns=("agency_id", "agency_name"))
+                agency_ids = set(routes.get("agency_id", [])) - {""}
+                if agency_ids and "agency_id" in agency:
+                    agency = agency.loc[agency.agency_id.isin(agency_ids)]
+                networks = sorted({row.get("agency_name", "") or row.get("agency_id", "")
+                                   for _, row in agency.iterrows()} - {""})
+                if not networks:
+                    networks = sorted(agency_ids) or [self.source_id]
+                message += f"; {count} trips affected on routes {names} of network {networks}"
+            except (KeyError, ValueError, OSError, pl.exceptions.PolarsError):
+                # Preserve the original validation error if another table is malformed.
+                pass
             example = {self.source_id: {category: ids[:10]}}
             message += (f"; affected {category}: {ids[:10]}"
                         f". To remove these records and their dependent trips, add {example!r} to gtfs_exclusions."
