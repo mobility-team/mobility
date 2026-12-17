@@ -2202,16 +2202,23 @@ def test_external_reference_person_count_uses_reference_population(tmp_path, mon
         name="outer_scope_reference_plan_steps",
         frame=pl.DataFrame(
             {
-                "activity_seq_id": [1, 1],
-                "home_zone_id": ["z1", "z2"],
-                "country": ["fr", "fr"],
-                "activity": ["work", "shop"],
-                "mode": ["car", "walk"],
-                "travel_time": [1.0, 1.0],
-                "distance": [8.0, 4.0],
-                "n_persons": [2.0, 8.0],
+                "activity_seq_id": [1, 1, 1],
+                "individual_id": [1, 2, 3],
+                "day_id": [10, 20, 30],
+                "home_zone_id": ["z1", "z1", "z2"],
+                "country": ["fr", "fr", "fr"],
+                "activity": ["work", "work", "shop"],
+                "mode": ["car", "car", "walk"],
+                "travel_time": [1.0, 1.0, 1.0],
+                "distance": [8.0, 8.0, 4.0],
+                "n_persons": [2.0, 2.0, 8.0],
             }
         ),
+    )
+
+    reference_plan_steps.population_coverage = pl.DataFrame(
+        {"home_zone_id": ["z1", "z2"], "support": ["uncovered", "uncovered"],
+         "n_persons": [1.0, 100.0]}
     )
 
     def run(
@@ -2264,11 +2271,12 @@ def test_external_reference_person_count_uses_reference_population(tmp_path, mon
         n_replications=1,
     )
 
-    trip_count = resolve_for_test(results.metrics.trip_count(
-        normalize_by="person_count",
-        normalize_scope="study_area",
-        reference="external",
-    ))
+    with pytest.warns(UserWarning, match="does not cover 1 people in inner zones"):
+        trip_count = resolve_for_test(results.metrics.trip_count(
+            normalize_by="person_count",
+            normalize_scope="study_area",
+            reference="external",
+        ))
 
     assert trip_count["trip_count_per_person"].to_list() == pytest.approx([1.0])
     assert trip_count["trip_count_per_person_reference"].to_list() == pytest.approx([1.0])
@@ -5527,6 +5535,79 @@ def test_external_batch_computes_grouped_metrics_together(tmp_path, monkeypatch)
     result = batch.compute()
     assert result["raw"].collect().columns == ["mode"]
     result["raw"].close()
+
+@pytest.mark.parametrize("uncovered, stay_home", [(False, False), (True, False), (False, True)])
+def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, uncovered, stay_home):
+    """Keep the model value when the survey cannot cover the full population."""
+    import mobility
+
+    for method in ("_prepare_modes", "_prepare_activities", "_prepare_surveys", "_validate_surveys"):
+        monkeypatch.setattr(PopulationGroupDayTrips, method, lambda *args: args[-1])
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path / "project"))
+    factory = _run_factory(tmp_path / "runs")
+    survey_modes = ["car", "public_transport"]
+
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        reference = run._reference_plan_steps
+        reference.frame = reference.frame.with_columns(
+            csp=pl.Series(["worker", "retired"]),
+            city_category=pl.lit("city"),
+            n_cars=pl.Series(["1", "0"]),
+            mode=pl.Series(survey_modes),
+        )
+        reference.population_coverage = pl.DataFrame({
+            "home_zone_id": ["z1", "z2"],
+            "support": ["exact", "uncovered" if uncovered else "fallback_country"],
+            "n_persons": [2.0, 1.0],
+        })
+        reference.full_population_reference = lambda: reference
+        if stay_home:
+            for step, frame in run._iteration_plan_steps.items():
+                run._iteration_plan_steps[step] = frame.with_columns(pl.lit(0).alias("activity_seq_id"))
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    modes = [
+        SimpleNamespace(inputs={"parameters": SimpleNamespace(name=name)})
+        for name in ("car", "walk")
+    ]
+    model = PopulationGroupDayTrips(population=object(), modes=modes, activities=[], surveys=[])
+    monkeypatch.setattr(model._coordinator, "bind_inputs", lambda: ())
+    with pytest.raises(ValueError, match="without the old reference"):
+        mobility.outputs.trip_count(model, compare_with="survey", reference="external")
+    batch = mobility.batch(
+        count=mobility.outputs.trip_count(model, compare_with="survey", normalize_by="person_count"),
+        shares=mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode",
+                                          normalize_by="metric_total"),
+        distance=mobility.outputs.travel_distance(model, compare_with="survey"),
+        time=mobility.outputs.travel_time(model, compare_with="survey"),
+    )
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
+    assert batch.explain()["outputs"]["count"]["reference_sources"][0]["name"] == "test-survey"
+    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
+    result = batch.compute()
+    rate = result["count"].row(0, named=True)
+    assert rate["trip_count_per_person"] == pytest.approx(0.0 if stay_home else 1.0)
+    assert rate["reference_status"] == ("population_uncovered" if uncovered else "available")
+    shares = result["shares"].filter(pl.col("mode") == "public_transport").row(0, named=True)
+    assert not shares["model_mode_configured"]
+    assert "relative_gap" not in shares
+    if uncovered:
+        assert rate["trip_count_per_person_reference"] is None
+        assert rate["gap"] is None
+        assert shares["gap_pp"] is None
+    else:
+        assert rate["trip_count_per_person_reference"] == pytest.approx(2.5 / 3)
+        assert rate["reference_uses_immobility_estimate"]
+        assert rate["relative_gap"] == pytest.approx(-1.0 if stay_home else 0.2)
+        assert result["distance"]["travel_distance_reference"].item() == pytest.approx(16.4)
+        assert result["time"]["travel_time_reference"].item() == pytest.approx(2.5)
+        if stay_home:
+            assert shares["gap_pp"] is None
+        else:
+            assert shares["gap_pp"] == pytest.approx(-36.0)
+
 
 def test_batch_preview_explains_unknown_simulation_requirements(tmp_path, monkeypatch):
     import mobility

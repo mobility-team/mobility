@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import warnings
+
 import polars as pl
 
 from mobility.runtime.assets.asset import Asset
@@ -67,6 +69,25 @@ class SurveyReferenceComparison(InMemoryAsset):
         """Build the joint comparison table for the requested run scope."""
         plan_steps = self._model_plan_steps()
         reference_plan_steps = self._reference_plan_steps()
+        coverage = getattr(self.reference_plan_steps, "population_coverage", None)
+        if coverage is not None:
+            inner_zones = self._transport_zone_countries().select(
+                pl.col("transport_zone_id").cast(pl.String).alias("home_zone_id")
+            ).collect()
+            uncovered = (
+                coverage.filter(pl.col("support") == "uncovered")
+                .with_columns(pl.col("home_zone_id").cast(pl.String))
+                .join(inner_zones, on="home_zone_id", how="inner")
+                ["n_persons"].sum()
+            )
+            if uncovered:
+                warnings.warn(
+                    f"The survey reference does not cover {uncovered:g} people in inner zones. "
+                    "Model and reference comparisons may represent different populations. "
+                    "Use mobility.batch(coverage=mobility.outputs.survey_reference_population_coverage(model)).compute() for details.",
+                    UserWarning,
+                    stacklevel=2,
+                )
 
         model_values = self._indicator_values(
             plan_steps,
