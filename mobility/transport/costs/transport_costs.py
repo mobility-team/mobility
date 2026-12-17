@@ -73,6 +73,8 @@ class TransportCosts(InMemoryAsset):
             )
             for mode in self.modes
         ]
+        if all(a is b for a, b in zip(resolved_modes, self.modes)):
+            return self
         return TransportCosts(
             resolved_modes,
             congestion=self.inputs["congestion"],

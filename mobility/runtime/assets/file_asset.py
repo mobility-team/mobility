@@ -2,6 +2,8 @@ import pathlib
 
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.cache_policy import CachePolicy
+from mobility.runtime.assets.graph import effective_inputs_hash
+from mobility.runtime.assets.context import asset_binding_context, current_bindings
 from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
 from mobility.runtime.assets.resolver import (
     asset_resolution_context,
@@ -49,8 +51,8 @@ class FileAsset(Asset):
         if isinstance(cache_path, dict):
             
             self.cache_path = {k: cp.parent / (self.inputs_hash + "-" + cp.name) for k, cp in cache_path.items()}
-            self.hash_path = self.cache_path[list(self.cache_path.keys())[0]].with_suffix(".inputs-hash")
-            for path in self.cache_path.values():
+            self.hash_path = self._cache_path[list(self._cache_path.keys())[0]].with_suffix(".inputs-hash")
+            for path in self._cache_path.values():
                 if not is_planning():
                     path.parent.mkdir(parents=True, exist_ok=True)
             
@@ -70,6 +72,41 @@ class FileAsset(Asset):
     @abstractmethod
     def get_cached_asset(self):
         pass
+
+    def _execution_path(self, path):
+        """Keep different dependency versions in different cache files."""
+        if current_bindings.get() is None:
+            return path
+        version = effective_inputs_hash(self)
+        if version == self.inputs_hash:
+            return path
+        prefix = self.inputs_hash + "-"
+
+        def select(item):
+            if item.name.startswith(version + "-"):
+                return item
+            name = item.name[len(prefix):] if item.name.startswith(prefix) else item.name
+            return item.with_name(version + "-" + name)
+
+        if isinstance(path, dict):
+            return {key: select(value) for key, value in path.items()}
+        return select(path)
+
+    @property
+    def cache_path(self):
+        return self._execution_path(self._cache_path)
+
+    @cache_path.setter
+    def cache_path(self, value):
+        self._cache_path = value
+
+    @property
+    def hash_path(self):
+        return self._execution_path(self._hash_path)
+
+    @hash_path.setter
+    def hash_path(self, value):
+        self._hash_path = value
 
     @abstractmethod
     def create_and_get_asset(self):
@@ -92,7 +129,8 @@ class FileAsset(Asset):
         Returns:
             bool: True if the asset is outdated or missing, False otherwise.
         """
-        return self.inputs_changed() or self.assets_missing()
+        with asset_binding_context():
+            return self.inputs_changed() or self.assets_missing()
     
     def inputs_changed(self):
         """
@@ -101,7 +139,7 @@ class FileAsset(Asset):
         Returns:
             bool: True if the cached hash does not match the current input hash.
         """
-        return self.get_cached_hash() != self.inputs_hash
+        return self.get_cached_hash() != effective_inputs_hash(self)
         
     def assets_missing(self):
         """
@@ -110,11 +148,12 @@ class FileAsset(Asset):
         Returns:
             bool: True if any expected cache file is missing, False otherwise.
         """
-        if isinstance(self.cache_path, dict):
-            file_exists = all(cp.exists() for cp in self.cache_path.values())
-        else:
-            file_exists = self.cache_path.exists()
-        return not file_exists
+        with asset_binding_context():
+            if isinstance(self.cache_path, dict):
+                file_exists = all(cp.exists() for cp in self.cache_path.values())
+            else:
+                file_exists = self.cache_path.exists()
+            return not file_exists
             
     def update_ancestors_if_needed(self):
         """
@@ -145,9 +184,10 @@ class FileAsset(Asset):
         Returns:
             The cached hash string if it exists, otherwise None.
         """
-        if self.hash_path.exists():
-            with open(self.hash_path, "r") as f:
-                return f.read()
+        with asset_binding_context():
+            if self.hash_path.exists():
+                with open(self.hash_path, "r") as f:
+                    return f.read()
         return None
     
     def update_hash(self, new_hash: str) -> None:
@@ -160,15 +200,16 @@ class FileAsset(Asset):
         self.inputs_hash = new_hash
         self.hash_path.parent.mkdir(parents=True, exist_ok=True)
         with open(self.hash_path, "w") as f:
-            f.write(new_hash)
+            f.write(effective_inputs_hash(self))
             
 
     def remove(self):
-        for path in self._cache_paths_to_remove():
-            path = pathlib.Path(path)
-            if path.exists():
-                path.unlink()
-        forget_file_asset_use(self)
+        with asset_binding_context():
+            for path in self._cache_paths_to_remove():
+                path = pathlib.Path(path)
+                if path.exists():
+                    path.unlink()
+            forget_file_asset_use(self)
 
     def _cache_paths_to_remove(self):
         if isinstance(self.cache_path, dict):

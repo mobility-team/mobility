@@ -837,6 +837,7 @@ def test_configured_outputs_run_as_one_joint_batch(tmp_path, monkeypatch):
 
 
 def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path, monkeypatch):
+    from mobility.transport.modes.core.transport_mode import TransportMode
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
@@ -846,7 +847,8 @@ def test_configured_outputs_detect_unnamed_sensitivity_in_joint_cohort(tmp_path,
             cost_constant=SensitivityValue.relative(3.0, [-0.2, 0.2]),
         ), "car",
     )
-    mode = InMemoryAsset({"generalized_cost": cost})
+    mode = TransportMode(name="car", travel_costs=cost.inputs["travel_costs"],
+                         generalized_cost=cost, ghg_intensity=0.0)
     factory = _run_factory(tmp_path)
     lane_calls = []
 
@@ -4053,7 +4055,6 @@ def test_direct_run_table_requests_use_explicit_contexts(tmp_path):
     run.parameters = fake.parameters
     run.pooled_run = None
     run._ensure_pooled_run = lambda: None
-    run._validate_external_inputs = lambda: None
     run._table_asset = fake._table_asset
 
     values = run._resolve_run_tables({"plan_steps": None, "demand_groups": None})

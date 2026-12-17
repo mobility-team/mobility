@@ -212,7 +212,7 @@ def test_coordinated_result_tables_keep_separate_scenario_cache_entries(monkeypa
             scenario=scenario,
             sensitivity_case=case,
             replication=0,
-            run_context=SimpleNamespace(inputs_hash="shared-context"),
+            run_context=InMemoryAsset({"name": "shared-context"}),
             pooled_run_key=index,
             pooled_run=coordinator,
             iteration_transport_cost_assets=[costs],
@@ -245,9 +245,11 @@ def test_checkpoint_resume_requires_the_complete_scenario_cohort(
             scenario=scenario,
             sensitivity_case_id="default",
             replication=1,
-            run_context=SimpleNamespace(inputs_hash=scenario),
+            run_context=InMemoryAsset({"name": scenario}),
             iterations=SimpleNamespace(
                 run_inputs_hash=scenario,
+                checkpoint_hash_for_step=lambda step, scenario=scenario: scenario,
+                checkpoint_directories={},
                 base_folder=tmp_path,
                 read_diagnostic=lambda step: {"step": step},
                 iteration=lambda step, key=run_key: SimpleNamespace(
@@ -257,13 +259,14 @@ def test_checkpoint_resume_requires_the_complete_scenario_cohort(
                     load_state=lambda: None,
                 ),
             ),
-            iteration_state_assets=[SimpleNamespace(iteration=1, resume_checkpoint_loader=None)],
+            iteration_state_assets=[SimpleNamespace(iteration=1, resume_checkpoint_loader=None, transition_events_asset=None)],
         )
         for run_key, scenario in enumerate(["default", "project"])
     }
     coordinator = PooledRunAsset(runs)
     # A cohort marker is written only after both scenario states are saved.
     if manifest_ready:
+        coordinator._begin_checkpoint_stage(1)
         coordinator._write_checkpoint_manifest(1, mnl_flows={key: pl.DataFrame() for key in runs})
     coordinator._prepare_checkpoint_resume()
 

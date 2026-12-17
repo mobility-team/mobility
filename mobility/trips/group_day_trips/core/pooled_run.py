@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 
-import json
 from contextlib import nullcontext
 import logging
 import math
@@ -98,6 +97,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         self._scoring_context_cache = {}
         self._section_structure_cache = {}
         self._is_running = False
+        self._checkpoint_stage = None
         super().__init__(
             {
                 # Congestion costs and state identities follow the whole search.
@@ -108,7 +108,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                         "scenario": run.scenario,
                         "sensitivity_case": run.sensitivity_case_id,
                         "replication": run.replication,
-                        "run_context_hash": run.run_context.inputs_hash,
+                        "run_context": run.run_context,
                     }
                     for run_key, run in self.runs.items()
                 ],
@@ -116,22 +116,14 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                 "maximum_outer_iterations": self.parameters.run.n_steps,
             }
         )
-        self._pooled_run_checkpoint_hash = hash_inputs(
-            {
-                "outer_iteration_policy": "fixed_count",
-                "candidate_history_policy": "physical_plan_age_per_replication_v3",
-                "behavior_evaluation_policy": "score_current_pool_v2",
-                "inner_attachment_policy": "scoring_contexts_v1",
-                "checkpoint_manifest_version": 4,
-                "runs": tuple(
-                    (
-                        run_key,
-                        run.iterations.run_inputs_hash,
-                    )
-                    for run_key, run in self.runs.items()
-                ),
-            }
-        )
+        self._checkpoint_hashes = {}
+        if self.parameters.outputs.checkpoint_each_step:
+            for step in range(1, self.parameters.run.n_steps + 1):
+                self._checkpoint_hashes[step] = hash_inputs({
+                    "version": 2,
+                    "runs": tuple((run_key, run.iterations.checkpoint_hash_for_step(step))
+                                  for run_key, run in self.runs.items()),
+                })
 
 
     def _resolve(self, resolver, *args: Any, **kwargs: Any) -> PooledRunResult:
@@ -145,6 +137,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         try:
             return resolve(*args, **kwargs)
         finally:
+            self._abort_checkpoint_stage()
             self._scoring_context_cache.clear()
             self._section_structure_cache.clear()
             for run in self.runs.values():
@@ -366,7 +359,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         for iteration in range(1, last_step + 1):
             with simulation_step("simulation step", phase="outer", step=iteration):
                 if iteration <= resume_iteration:
-                    manifest = json.loads(self._checkpoint_manifest_path(iteration).read_text(encoding="utf-8"))
+                    manifest = self._resume_manifests[iteration - 1]
                     diagnostics.extend(manifest["diagnostics"])
                     # The latest checkpoint supplies the state for continued
                     # simulation. Earlier ones are only needed by consumers
@@ -432,9 +425,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
                             resolver.simulation_step_result = previous_step_result
                     continue
                 if self.parameters.outputs.checkpoint_each_step:
-                    # Later states depend on this step. Invalidate their
-                    # markers before any files can be rewritten.
-                    self._invalidate_checkpoint_manifests_from(iteration)
+                    self._begin_checkpoint_stage(iteration)
                 state_assets, next_states, inner_result = self._advance_pooled_run_step(
                     iteration, current_states,
                     keep_inner_flows=iteration == configured_last_step and (needs_mnl_flows or self.parameters.outputs.checkpoint_each_step),
@@ -1856,8 +1847,7 @@ class PooledRunAsset(PooledRunCheckpoints, InMemoryAsset):
         return IterationTransportCostsAsset(
             is_weekday=run.is_weekday,
             iteration=iteration,
-            transport_costs=run.transport_costs,
-            scenario=run.scenario_context,
+            transport_costs=run.iteration_cost_schedule[iteration - 1],
             previous_state=previous_state,
             n_steps_per_cost_update=run.parameters.run.n_steps_per_cost_update,
         )

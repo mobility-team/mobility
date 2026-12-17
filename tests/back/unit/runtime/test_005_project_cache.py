@@ -94,6 +94,25 @@ def test_old_script_version_assets_become_deletable(tmp_path, monkeypatch):
     assert new_asset.cache_path.name not in paths_to_delete
 
 
+def test_declared_source_is_protected_even_if_previously_registered(tmp_path, monkeypatch):
+    from mobility.runtime.assets.external_file import ExternalFile
+
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    cache = ProjectCache()
+    script = tmp_path / "model.py"
+    script.write_text("version = 1\n", encoding="utf-8")
+    cache._register_cache_source(str(script), ref_type="script")
+    asset = _TextFileAsset(name="source", cache_folder=tmp_path / "cache")
+    resolve_for_test(asset)
+    ExternalFile(asset.cache_path)
+    script.write_text("version = 2\n", encoding="utf-8")
+    cache._register_cache_source(str(script), ref_type="script")
+    resolve_for_test(_TextFileAsset(name="current", cache_folder=tmp_path / "cache"))
+    cache.remove_unused_files()
+    cache.remove_untracked_files()
+    assert asset.cache_path.read_text(encoding="utf-8") == "source"
+
+
 def test_modified_script_blocks_real_cleanup(tmp_path, monkeypatch):
     """A changed active script must be rerun before deleting cache files."""
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))

@@ -586,16 +586,12 @@ class IterationTransportCostsAsset(InMemoryAsset):
         is_weekday: bool,
         iteration: int,
         transport_costs: Any,
-        scenario: Scenario | str,
         previous_state: Asset | None,
         n_steps_per_cost_update: int,
     ) -> None:
         self.is_weekday = is_weekday
         self.iteration = iteration
-        self.transport_costs = transport_costs.for_iteration(
-            iteration,
-            scenario=scenario,
-        )
+        self.transport_costs = transport_costs
         self.congestion_flows = CongestionFlowsAsset(
             is_weekday=is_weekday,
             iteration=iteration,

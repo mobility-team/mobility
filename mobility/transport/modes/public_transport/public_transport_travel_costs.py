@@ -38,9 +38,9 @@ class DeferredPublicTransportTravelCosts(TravelCostsBase, InMemoryAsset):
         })
 
     def bind_for_execution(self):
-        if is_planning():
+        if is_planning() and self.inputs["parameters"].gtfs_source != "files":
             raise PreviewRequiresExecution("Public transport inputs must be resolved to plan routing.")
-        if get_current_asset_resolver() is None:
+        if get_current_asset_resolver() is None and not is_planning():
             raise RuntimeError("Public transport inputs can only be bound during batch execution.")
         return PublicTransportTravelCosts(**self.inputs)
 

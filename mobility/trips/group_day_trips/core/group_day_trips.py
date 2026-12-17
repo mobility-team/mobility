@@ -5,12 +5,14 @@ import warnings
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
 from mobility.countries import normalize_country_codes
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.graph import effective_inputs_hash
+from mobility.runtime.assets.context import current_bindings
 from mobility.runtime.scenarios import Scenario, collect_parameter_value_changes, prepare_scenarios
 from mobility.transport.costs.transport_costs import TransportCosts
 from ..results.results import GroupDayTripsResultPlanner
 from .parameters import GroupDayTripsParameters
 from .coordinator import GroupDayTripsCoordinator
-from .run import Run, _road_geometry_hashes, _timetable_file_hashes
+from .run import Run
 from .pooled_run import PooledRunAsset
 from mobility.activities import Activity, HomeActivity, OtherActivity
 from mobility.surveys import SurveyPlanAssets
@@ -28,31 +30,71 @@ class DayType(StrEnum):
 
 def _shared_search_inputs_hash(scenario_inputs, activities, modes):
     """Identify all shared-search inputs that can change a member's state."""
-    return hash_inputs({
+    inputs = {
         "members": scenario_inputs,
         "activities": [activity.inputs for activity in activities],
         "modes": [mode.inputs for mode in modes],
-    })
+    }
+    versions = tuple((identity, tuple(effective_inputs_hash(cost) for cost in costs))
+                     for identity, costs in scenario_inputs)
+    if any(version != cost.inputs_hash
+           for (_, costs), (_, hashes) in zip(scenario_inputs, versions)
+           for cost, version in zip(costs, hashes)):
+        inputs["cost_versions"] = versions
+    return hash_inputs(inputs)
 
 
 def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     """Build all expanded scenario members sharing one seed."""
     expanded_scenarios_identity = tuple(scenario.computational_identity() for scenario in scenarios)
-    modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
-             for mode in setup.modes]
-    scenario_inputs = tuple(
-        (
-            scenario,
-            _timetable_file_hashes(modes, scenario, parameters.run.n_steps),
-            _road_geometry_hashes(modes, scenario, parameters.run.n_steps),
+    costs = setup._coordinator._bound_costs
+    if costs is None:
+        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                 for mode in setup.modes]
+        costs = setup._transport_costs if all(a is b for a, b in zip(modes, setup.modes)) else TransportCosts(modes)
+    else:
+        modes = costs.modes
+    bindings = current_bindings.get()
+    schedules = bindings.get(("group_day_trips_cost_schedules", id(setup))) if bindings is not None else None
+    if schedules is None:
+        schedules = setup._coordinator.select_cost_schedules(costs)
+        if bindings is not None:
+            bindings[("group_day_trips_cost_schedules", id(setup))] = schedules
+
+    scenario_inputs = [(scenario, schedules[scenario.scenario_id])
+                       for scenario in scenarios]
+    shared_key = ("group_day_trips_shared_search_hash", id(setup))
+    shared_search_inputs_hash = bindings.get(shared_key) if bindings is not None else None
+    if shared_search_inputs_hash is None:
+        shared_search_inputs_hash = _shared_search_inputs_hash(
+            tuple((scenario.computational_identity(), costs)
+                  for scenario, costs in scenario_inputs),
+            setup.activities, modes,
         )
-        for scenario in scenarios
-    )
-    shared_search_inputs_hash = _shared_search_inputs_hash(
-        tuple((scenario.computational_identity(), timetable, road)
-              for scenario, timetable, road in scenario_inputs),
-        setup.activities, modes,
-    )
+        if bindings is not None:
+            bindings[shared_key] = shared_search_inputs_hash
+    checkpoint_search_hashes = None
+    if parameters.outputs.checkpoint_each_step:
+        key = ("group_day_trips_checkpoint_hashes", id(setup))
+        checkpoint_search_hashes = bindings.get(key) if bindings is not None else None
+        if checkpoint_search_hashes is None:
+            prefix = hash_inputs({
+                "version": 2,
+                "members": expanded_scenarios_identity,
+                "activities": [activity.inputs for activity in setup.activities],
+            })
+            checkpoint_search_hashes = {}
+            for step in range(1, parameters.run.n_steps + 1):
+                selected = [schedules[scenario.scenario_id][step - 1] for scenario in scenarios]
+                prefix = hash_inputs({
+                    "previous": prefix,
+                    "costs": tuple((effective_inputs_hash(cost),
+                                    tuple(effective_inputs_hash(mode) for mode in cost.modes))
+                                   for cost in selected),
+                })
+                checkpoint_search_hashes[step] = prefix
+            if bindings is not None:
+                bindings[key] = checkpoint_search_hashes
     logging.info(
         "Pooled run | day_type=%s | scenarios=%s | replication=%s | seed=%s | steps=%s",
         day_type.value, [(item.name, item.sensitivity_case_id) for item in scenarios],
@@ -60,9 +102,8 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
     )
     selected_surveys = setup._prepare_surveys(setup.population, setup.surveys)
     survey_assets = SurveyPlanAssets(surveys=selected_surveys, activities=setup.activities, modes=modes)
-    costs = setup._transport_costs if all(a is b for a, b in zip(modes, setup.modes)) else TransportCosts(modes)
     runs = {}
-    for scenario, timetable_hashes, road_hashes in scenario_inputs:
+    for scenario, _ in scenario_inputs:
         run = Run(
             population=setup.population, transport_costs=costs, activities=setup.activities,
             modes=modes, surveys=selected_surveys, survey_plan_assets=survey_assets,
@@ -70,7 +111,8 @@ def _build_pooled_run(setup, parameters, day_type, scenarios, replication):
             enabled=True, scenario=scenario,
             replication=replication, expanded_scenarios_identity=expanded_scenarios_identity,
             shared_search_inputs_hash=shared_search_inputs_hash,
-            timetable_hashes=timetable_hashes, road_geometry_hashes=road_hashes,
+            checkpoint_search_hashes=checkpoint_search_hashes,
+            iteration_cost_schedule=schedules[scenario.scenario_id],
         )
         runs[scenario.scenario_id] = run
     pooled_run = PooledRunAsset(runs)

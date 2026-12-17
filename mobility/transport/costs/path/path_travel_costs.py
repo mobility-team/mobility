@@ -58,7 +58,7 @@ def _bind_mode_modifier_sensitivities(mode_name, modifiers):
             modifier.inputs["parameters"], f"{mode_name}.modifiers.{modifier.modifier_type}",
         )
         inputs = {key: value for key, value in modifier.inputs.items()
-                  if key not in {"parameters", "geometry_file_hashes"}}
+                  if key not in {"parameters", "geometry_source"}}
         result.append(type(modifier)(**inputs, parameters=parameters))
     return result
 

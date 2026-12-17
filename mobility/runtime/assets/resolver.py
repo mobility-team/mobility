@@ -18,6 +18,8 @@ from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planni
 from mobility.runtime.assets.graph import (
     asset_graph_key,
     build_asset_graph,
+    effective_inputs_hash,
+    live_dependencies,
     is_file_asset,
 )
 from mobility.runtime.assets.owned_path import OwnedPath
@@ -54,8 +56,8 @@ class AssetResolver:
         self.prepared_asset_keys = set()
         # A later requested output must still see that an ancestor changed.
         self.rebuilt_asset_keys = set()
-        self.validated_run_ids = set()
-        self.external_file_fingerprints = {}
+        self.validated_dependencies = {}
+        self._validation_nodes = {}
 
         # Dependency graphs already built during this context. These graphs are
         # pure structure, so they can be reused safely while the same execution
@@ -99,6 +101,7 @@ class AssetResolver:
         )
         if rebuilt_value is not _REQUESTED_ASSET_WAS_NOT_REBUILT:
             return rebuilt_value
+        self.validate_dependencies(requested_asset, checked=self.validated_dependencies)
         return requested_asset.get_cached_asset(*args, **kwargs)
 
     def get_temporary_file_asset(
@@ -620,36 +623,29 @@ class AssetResolver:
             str(dependency_graph.number_of_edges()),
         )
 
-        asset_keys_to_rebuild = set()
-        for dependency_asset in dependency_graph.nodes:
-            dependency_asset_key = asset_graph_key(dependency_asset)
-
-            # This asset was already checked or rebuilt during the current
-            # execution. Do not ask the filesystem about it again.
-            if dependency_asset_key in self.prepared_asset_keys:
-                if dependency_asset_key in self.rebuilt_asset_keys:
-                    asset_keys_to_rebuild.update(
-                        asset_graph_key(item)
-                        for item in nx.descendants(dependency_graph, dependency_asset)
-                        if asset_graph_key(item) not in self.prepared_asset_keys
-                    )
-                continue
-
-            if (getattr(dependency_asset, "cache_policy", None) is CachePolicy.TRANSIENT
-                    or dependency_asset.is_update_needed()):
-                # If one upstream file is stale or missing, every file asset
-                # that depends on it must be rebuilt in this request graph.
-                asset_keys_to_rebuild.add(dependency_asset_key)
-                for downstream_asset in nx.descendants(
-                    dependency_graph,
-                    dependency_asset,
-                ):
-                    asset_keys_to_rebuild.add(asset_graph_key(downstream_asset))
-
         try:
             assets_in_dependency_order = list(nx.topological_sort(dependency_graph))
         except nx.NetworkXUnfeasible:
             raise RuntimeError("Dependency cycle detected among FileAssets")
+
+        asset_keys_to_rebuild = set()
+        changed_now = {}
+        changed_before = {}
+        for dependency_asset in assets_in_dependency_order:
+            key = asset_graph_key(dependency_asset)
+            prepared = key in self.prepared_asset_keys
+            predecessors = dependency_graph.predecessors(dependency_asset)
+            parent_now = parent_before = False
+            for predecessor in predecessors:
+                parent_now |= changed_now[predecessor]
+                parent_before |= changed_before[predecessor]
+            stale = (not prepared and
+                     (getattr(dependency_asset, "cache_policy", None) is CachePolicy.TRANSIENT
+                      or dependency_asset.is_update_needed()))
+            changed_now[dependency_asset] = stale or parent_now
+            changed_before[dependency_asset] = (parent_before or key in self.rebuilt_asset_keys)
+            if changed_now[dependency_asset] or (not prepared and changed_before[dependency_asset]):
+                asset_keys_to_rebuild.add(key)
 
         for dependency_asset in assets_in_dependency_order:
             dependency_asset_key = asset_graph_key(dependency_asset)
@@ -698,6 +694,8 @@ class AssetResolver:
             asset.inputs_hash,
         )
         policy = getattr(asset, "cache_policy", CachePolicy.PERSISTENT)
+        # Capture dependency versions before the builder opens them.
+        effective_inputs_hash(asset)
         if policy is not CachePolicy.PERSISTENT:
             # File format and cache lifetime are independent: give the same
             # builder execution-owned paths without changing its durable identity.
@@ -747,6 +745,7 @@ class AssetResolver:
         if getattr(asset, "cache_policy", None) is CachePolicy.PERSISTENT:
             pathlib.Path(asset.hash_path).unlink(missing_ok=True)
         value = asset.create_and_get_asset(*args, **kwargs)
+        self.validate_dependencies(asset)
         asset.update_hash(asset.inputs_hash)
         logging.debug(
             "Asset %s (%s) is ready.",
@@ -754,6 +753,18 @@ class AssetResolver:
             asset.inputs_hash,
         )
         return value
+
+    def validate_dependencies(self, asset: Asset, *, checked=None) -> None:
+        """Validate the live inputs in an asset graph before reuse or publication."""
+        key = asset_graph_key(asset)
+        if key not in self._validation_nodes:
+            self._validation_nodes[key] = live_dependencies((asset,))
+        for node in self._validation_nodes[key]:
+            node_key = asset_graph_key(node)
+            if checked is None or node_key not in checked:
+                node.validate_for_reuse()
+                if checked is not None:
+                    checked[node_key] = True
 
 
 def get_current_asset_resolver() -> AssetResolver | None:

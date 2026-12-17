@@ -5,12 +5,19 @@ import pathlib
 import sqlite3
 import sys
 import time
+import threading
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
 from mobility.runtime.assets.cache_policy import CachePolicy
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 
 logger = logging.getLogger(__name__)
@@ -25,6 +32,31 @@ _active_project_ref_folder: ContextVar[str | None] = ContextVar(
 )
 _registries_by_project_folder: dict[str, "ProjectCacheRegistry"] = {}
 _UNTRACKED_SCAN_BATCH_SIZE = 1000
+_cleanup_lock = threading.RLock()
+
+
+@contextmanager
+def _project_cleanup_lock(project_folder):
+    """Serialize protection and cleanup, including across processes."""
+    folder = pathlib.Path(project_folder) / ".mobility"
+    folder.mkdir(parents=True, exist_ok=True)
+    with _cleanup_lock, (folder / "cleanup.lock").open("a+b") as stream:
+        if stream.tell() == 0:
+            stream.write(b"\0")
+            stream.flush()
+        stream.seek(0)
+        if os.name == "nt":
+            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            stream.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
 @dataclass(frozen=True)
@@ -434,6 +466,13 @@ class ProjectCacheRegistry:
         include_untracked_files: bool,
     ) -> ProjectCacheReport:
         """Return a cleanup report and optionally delete unreferenced files."""
+        with _project_cleanup_lock(self.project_folder):
+            return self._clean_project_data(
+                dry_run=dry_run, include_untracked_files=include_untracked_files,
+            )
+
+    def _clean_project_data(self, *, dry_run: bool, include_untracked_files: bool) -> ProjectCacheReport:
+        """Perform cleanup while source protection cannot change."""
         started_at = time.perf_counter()
         logger.debug(
             "Project cache cleanup started: project_folder=%s dry_run=%s "
@@ -449,6 +488,7 @@ class ProjectCacheRegistry:
             self.scan_untracked_files()
         blockers = [] if include_untracked_files else self._cleanup_blockers()
         protected_paths = self.list_protected_paths()
+        source_groups = self.list_protected_source_groups()
         keep_paths = self._latest_active_ref_paths()
         source_paths = self._cache_source_paths()
         asset_rows = [] if include_untracked_files else self._asset_rows()
@@ -488,7 +528,8 @@ class ProjectCacheRegistry:
                 path_key = _stored_path_key(path)
                 if path_key in keep_path_keys:
                     continue
-                if _is_protected_key(path_key, protected_path_keys):
+                if (_is_protected_key(path_key, protected_path_keys)
+                        or _is_protected_source_member(path_key, source_groups)):
                     protected_files_count += 1
                     continue
                 if not _is_inside_key(path_key, project_folder_key):
@@ -503,7 +544,8 @@ class ProjectCacheRegistry:
                 path_key = _stored_path_key(path)
                 if path_key in keep_path_keys:
                     continue
-                if _is_protected_key(path_key, protected_path_keys):
+                if (_is_protected_key(path_key, protected_path_keys)
+                        or _is_protected_source_member(path_key, source_groups)):
                     protected_files_count += 1
                     continue
                 files_to_delete.append(path)
@@ -618,28 +660,45 @@ class ProjectCacheRegistry:
             raise ValueError(
                 "Protected paths must be inside MOBILITY_PROJECT_DATA_FOLDER."
             )
-        with self._connect() as con:
+        with _project_cleanup_lock(self.project_folder), self._connect() as con:
             con.execute(
-                """
-                INSERT OR IGNORE INTO protected_paths (path, created_at)
-                VALUES (?, ?)
-                """,
+                "INSERT OR IGNORE INTO protected_paths (path, created_at) VALUES (?, ?)",
+                (str(resolved), _now()),
+            )
+
+    def add_protected_source_group(self, path: str | pathlib.Path) -> None:
+        """Protect a source file and its current or future sidecars."""
+        resolved = self._resolve_project_path(path)
+        if not _is_inside(resolved, self.project_folder):
+            raise ValueError("Protected paths must be inside MOBILITY_PROJECT_DATA_FOLDER.")
+        with _project_cleanup_lock(self.project_folder), self._connect() as con:
+            con.execute(
+                "INSERT OR IGNORE INTO protected_source_groups (path, created_at) VALUES (?, ?)",
                 (str(resolved), _now()),
             )
 
     def remove_protected_path(self, path: str | pathlib.Path) -> None:
         """Remove one protected project-data path."""
         resolved = self._resolve_project_path(path)
-        with self._connect() as con:
+        with _project_cleanup_lock(self.project_folder), self._connect() as con:
             con.execute("DELETE FROM protected_paths WHERE path=?", (str(resolved),))
+            con.execute("DELETE FROM protected_source_groups WHERE path=?", (str(resolved),))
 
     def list_protected_paths(self) -> list[pathlib.Path]:
         """Return protected project-data paths."""
         with self._connect() as con:
             return [
                 pathlib.Path(row["path"])
-                for row in con.execute("SELECT path FROM protected_paths ORDER BY path")
+                for row in con.execute(
+                    "SELECT path FROM protected_paths UNION SELECT path FROM protected_source_groups ORDER BY path"
+                )
             ]
+
+    def list_protected_source_groups(self) -> list[pathlib.Path]:
+        with self._connect() as con:
+            return [pathlib.Path(row["path"]) for row in con.execute(
+                "SELECT path FROM protected_source_groups ORDER BY path"
+            )]
 
     def scan_untracked_files(self) -> None:
         """Index untracked project files without making them deletable by default."""
@@ -773,6 +832,11 @@ class ProjectCacheRegistry:
                 );
 
                 CREATE TABLE IF NOT EXISTS protected_paths (
+                    path TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS protected_source_groups (
                     path TEXT PRIMARY KEY,
                     created_at TEXT NOT NULL
                 );
@@ -1057,6 +1121,22 @@ def _is_protected_key(path_key: str, protected_path_keys: list[str]) -> bool:
         _is_inside_key(path_key, protected_key)
         for protected_key in protected_path_keys
     )
+
+
+def _is_protected_source_member(path_key: str, sources: list[pathlib.Path]) -> bool:
+    """Protect same-stem shapefile parts and SQLite sidecars, not the folder."""
+    candidate = pathlib.Path(path_key)
+    for source in sources:
+        if candidate.parent != source.parent:
+            continue
+        if source.suffix.lower() == ".shp":
+            suffixes = {".shp", ".shx", ".dbf", ".prj", ".cpg", ".qix", ".sbn", ".sbx"}
+            if candidate.stem.lower() == source.stem.lower() and candidate.suffix.lower() in suffixes:
+                return True
+        elif source.suffix.lower() == ".gpkg":
+            if candidate.name.lower() in {source.name.lower() + "-wal", source.name.lower() + "-shm"}:
+                return True
+    return False
 
 
 def _display_path(path: pathlib.Path, project_folder: pathlib.Path) -> str:

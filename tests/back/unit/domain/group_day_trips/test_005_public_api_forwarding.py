@@ -50,9 +50,10 @@ class _FakeRun:
         )
         # The coordinator identifies each run and checks its restart state.
         context_hash = f"{scenario}-{self.replication}-{is_weekday}"
-        self.run_context = SimpleNamespace(inputs_hash=context_hash)
+        self.run_context = InMemoryAsset({"context": context_hash})
         self.iterations = SimpleNamespace(
             run_inputs_hash=context_hash,
+            checkpoint_hash_for_step=lambda step: context_hash,
         )
         self.iteration_state_assets = []
         base = Path("cache") / ("weekday" if is_weekday else "weekend")
@@ -85,13 +86,19 @@ class _AssetBox(BaseModel):
     child: object
 
 
+def _fake_transport_costs(modes):
+    cost = InMemoryAsset({"name": "cost"})
+    cost.modes = []
+    return SimpleNamespace(modes=modes, for_iteration=lambda *_args, **_kwargs: cost)
+
+
 def _patch_group_day_trips_wrapper(monkeypatch):
     """Replace heavy grouped day-trip dependencies with small test doubles."""
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda self, modes: modes)
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
     monkeypatch.setattr(group_day_trips_module, "MobilitySurvey", _FakeSurvey)
     monkeypatch.setattr(group_day_trips_module, "Run", _FakeRun)
-    monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
+    monkeypatch.setattr(group_day_trips_module, "TransportCosts", _fake_transport_costs)
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
 
@@ -180,7 +187,7 @@ def test_group_day_trips_wrapper_uses_explicit_nested_parameters(monkeypatch):
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
     monkeypatch.setattr(group_day_trips_module, "MobilitySurvey", _FakeSurvey)
     monkeypatch.setattr(group_day_trips_module, "Run", _FakeRun)
-    monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
+    monkeypatch.setattr(group_day_trips_module, "TransportCosts", _fake_transport_costs)
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
@@ -258,7 +265,7 @@ def test_group_day_trips_wrapper_raises_when_population_country_has_no_matching_
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
     monkeypatch.setattr(group_day_trips_module, "MobilitySurvey", _FakeSurvey)
     monkeypatch.setattr(group_day_trips_module, "Run", _FakeRun)
-    monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
+    monkeypatch.setattr(group_day_trips_module, "TransportCosts", _fake_transport_costs)
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
@@ -274,7 +281,7 @@ def test_group_day_trips_wrapper_warns_when_some_surveys_will_not_be_used(monkey
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
     monkeypatch.setattr(group_day_trips_module, "MobilitySurvey", _FakeSurvey)
     monkeypatch.setattr(group_day_trips_module, "Run", _FakeRun)
-    monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
+    monkeypatch.setattr(group_day_trips_module, "TransportCosts", _fake_transport_costs)
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     with warnings.catch_warnings(record=True) as caught:
@@ -298,14 +305,14 @@ def test_group_day_trips_wrapper_forwards_opt_in_iteration_checkpoints(monkeypat
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
     monkeypatch.setattr(group_day_trips_module, "MobilitySurvey", _FakeSurvey)
     monkeypatch.setattr(group_day_trips_module, "Run", _FakeRun)
-    monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
+    monkeypatch.setattr(group_day_trips_module, "TransportCosts", _fake_transport_costs)
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
 
         population=_make_population("fr"),
         modes=[object()],
-        activities=[object()],
+        activities=[InMemoryAsset({})],
         surveys=[_FakeSurvey("fr")],
         parameters=GroupDayTripsParameters(
             outputs=GroupDayTripsOutputParameters(checkpoint_each_step=True),
@@ -315,6 +322,34 @@ def test_group_day_trips_wrapper_forwards_opt_in_iteration_checkpoints(monkeypat
     weekday_run = wrapper._run_for_scenario("weekday")
 
     assert weekday_run.parameters.outputs.checkpoint_each_step is True
+
+
+@pytest.mark.parametrize("checkpoints,expected_hashes", [(False, 0), (True, 3)])
+def test_checkpoint_prefixes_are_shared_across_replications(monkeypatch, checkpoints, expected_hashes):
+    from mobility.runtime.assets.context import asset_binding_context
+
+    _patch_group_day_trips_wrapper(monkeypatch)
+    model = PopulationGroupDayTrips(
+        population=_make_population("fr"), modes=[object()], activities=[InMemoryAsset({})],
+        surveys=[_FakeSurvey("fr")],
+        parameters=GroupDayTripsParameters(
+            run=GroupDayTripsRunParameters(n_steps=3, n_replications=2),
+            outputs=GroupDayTripsOutputParameters(checkpoint_each_step=checkpoints),
+        ),
+    )
+    calls = []
+    original = group_day_trips_module.hash_inputs
+
+    def count(inputs):
+        if "previous" in inputs:
+            calls.append(inputs)
+        return original(inputs)
+
+    monkeypatch.setattr(group_day_trips_module, "hash_inputs", count)
+    with asset_binding_context():
+        model._run_for_scenario("weekday", replication=0)
+        model._run_for_scenario("weekday", replication=1)
+    assert len(calls) == expected_hashes
 
 
 def test_parameters_seed_for_replication_uses_default_run_index_seeds():
@@ -472,7 +507,7 @@ def test_group_day_trips_run_can_select_scenario_and_replication(monkeypatch):
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
     monkeypatch.setattr(group_day_trips_module, "MobilitySurvey", _FakeSurvey)
     monkeypatch.setattr(group_day_trips_module, "Run", _FakeRun)
-    monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
+    monkeypatch.setattr(group_day_trips_module, "TransportCosts", _fake_transport_costs)
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(
@@ -584,7 +619,7 @@ def test_group_day_trips_remove_clears_all_known_scenario_replications(monkeypat
     monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda self, activities: activities)
     monkeypatch.setattr(group_day_trips_module, "MobilitySurvey", _FakeSurvey)
     monkeypatch.setattr(group_day_trips_module, "Run", _FakeRun)
-    monkeypatch.setattr(group_day_trips_module, "TransportCosts", lambda modes: SimpleNamespace(modes=modes))
+    monkeypatch.setattr(group_day_trips_module, "TransportCosts", _fake_transport_costs)
     monkeypatch.setattr(group_day_trips_module, "SurveyPlanAssets", _FakeSurveyPlanAssets)
 
     wrapper = PopulationGroupDayTrips(

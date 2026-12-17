@@ -16,6 +16,8 @@ from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.cache_policy import CachePolicy
 from mobility.runtime.assets.input_hashing import hash_inputs, normalize_for_hash
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
+from mobility.runtime.assets.verified_file import VerifiedFile
 from mobility.transport.modes.public_transport.gtfs.gtfs_data import GTFSData
 from mobility.transport.modes.public_transport.gtfs.gtfs_area_filter import (
     FrenchGTFSAreaFilter,
@@ -632,6 +634,19 @@ class GTFSSourceSelection(FileAsset):
 
     def get_cached_asset(self):
         return pd.read_parquet(self.cache_path)
+
+    def validate_for_reuse(self):
+        """Verify the frozen snapshot used to select these feeds."""
+        path = self.sources.cache_path
+        if not path.is_file():
+            if is_planning():
+                raise PreviewRequiresExecution(f"The GTFS snapshot must be restored: {path}")
+            self.sources._get()
+        verification = VerifiedFile.managed_snapshot(path, self.sources_sha256)
+        try:
+            verification.ensure_verified(lambda: GTFSData.file_sha256(path), lambda _: None)
+        except ValueError as exc:
+            raise RuntimeError(f"Managed input changed or is invalid: {path}") from exc
 
     def create_and_get_asset(self):
         selected = self.sources.get_gtfs_resources_for_area(self.transport_zones._get())

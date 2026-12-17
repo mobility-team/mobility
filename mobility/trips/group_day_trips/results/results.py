@@ -152,7 +152,7 @@ class GroupDayTripsResultPlanner:
                     contexts.append((context, owner))
                     seen_contexts.add(id(context.run))
         if validate_external:
-            SimulationRunner.validate_external_inputs(context.run for context, _ in contexts)
+            SimulationRunner.validate_dependencies(context.run for context, _ in contexts)
         lanes = {}
         lane_coordinators = {}
         for context, owner in contexts:

@@ -4,10 +4,14 @@ from contextvars import ContextVar
 from pydantic import BaseModel
 
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.assets.context import current_bindings
 from mobility.runtime.assets.input_hashing import hash_inputs
+from mobility.runtime.assets.graph import effective_inputs_hash
+from mobility.runtime.assets.planning import PreviewRequiresExecution
 from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
 from mobility.runtime.parameter_values import DEFAULT_SCENARIO
 from mobility.runtime.scenarios import Scenario
+from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.trips.group_day_trips.results.results import ResultRun
 
 
@@ -20,6 +24,8 @@ class GroupDayTripsCoordinator:
         self.day_type_factory = day_type_factory
         self.pools = {}
         self._run_contexts = None
+        self._bound_input_identity = None
+        self._bound_costs = None
         self._fixed_parameters_hash = hash_inputs({"parameters": model.parameters})
         self._fixed_scenarios = tuple(model.scenarios)
         self._fixed_scenario_definitions = hash_inputs({"scenarios": model.scenario_definitions})
@@ -119,6 +125,65 @@ class GroupDayTripsCoordinator:
                 sorted(self.model.expanded_scenarios, key=lambda item: item.scenario_id), replication,
             )
         return self.pools[replication]
+
+    def select_cost_schedules(self, costs):
+        """Select and share the costs used at each scenario step."""
+        variants = {}
+        schedules = {}
+        for scenario in self.model.expanded_scenarios:
+            schedule = []
+            for step in range(1, self.model.parameters.run.n_steps + 2):
+                selected = costs.for_iteration(step, scenario=scenario)
+                key = (effective_inputs_hash(selected),
+                       tuple(effective_inputs_hash(mode) for mode in selected.modes))
+                schedule.append(variants.setdefault(key, selected))
+            schedules[scenario.scenario_id] = tuple(schedule)
+        return schedules
+
+    def bind_inputs(self):
+        """Refresh pools when their selected cost asset identities change."""
+        self.validate()
+        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
+                 for mode in self.model.modes]
+        costs = (self.model._transport_costs
+                 if all(a is b for a, b in zip(modes, self.model.modes)) else TransportCosts(modes))
+        schedules = self.select_cost_schedules(costs)
+        def cost_identity(cost):
+            return (type(cost), effective_inputs_hash(cost),
+                    tuple(effective_inputs_hash(mode) for mode in cost.modes))
+
+        inputs = tuple({cost_identity(cost): cost
+                        for schedule in schedules.values() for cost in schedule}.values())
+        identity = tuple((scenario.scenario_id,
+                          tuple(cost_identity(cost) for cost in schedules[scenario.scenario_id]))
+                         for scenario in self.model.expanded_scenarios)
+        bindings = current_bindings.get()
+        if bindings is not None:
+            bindings[("group_day_trips_cost_schedules", id(self.model))] = schedules
+        if identity != self._bound_input_identity and (
+            self._bound_input_identity is not None or self.pools
+        ):
+            self.pools.clear()
+            self._run_contexts = None
+        self._bound_input_identity = identity
+        self._bound_costs = costs
+        return inputs
+
+    def available_inputs(self):
+        """Return inputs that can be described without resolving the others."""
+        self.validate()
+        inputs = {}
+        for scenario in self.model.expanded_scenarios:
+            for iteration in range(1, self.model.parameters.run.n_steps + 2):
+                for mode in self.model.modes:
+                    if not hasattr(mode, "for_iteration"):
+                        continue
+                    try:
+                        asset = mode.for_iteration(iteration, scenario=scenario)
+                    except PreviewRequiresExecution:
+                        continue
+                    inputs.setdefault((type(asset), asset.inputs_hash), asset)
+        return tuple(inputs.values())
 
     @property
     def run_contexts(self):
