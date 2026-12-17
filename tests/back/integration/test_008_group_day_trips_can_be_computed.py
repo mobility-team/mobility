@@ -22,7 +22,7 @@ from mobility.surveys.france import EMPMobilitySurvey
     ],
     scope="session",
 )
-def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
+def test_008_group_day_trips_can_be_computed(test_data, limoges_gtfs_parameters):
     transport_zones = mobility.TransportZones(
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
         radius=test_data["transport_zones_radius"],
@@ -43,19 +43,7 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
         transport_zones,
         mode_registry=mode_registry,
         routing_parameters=mobility.PublicTransportRoutingParameters(
-            gtfs_reference_date="2026-01-01",
-            gtfs_sources_folder=gtfs_sources_folder,
-            # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
-            # Prefer the regional feed, then the other overlapping feeds.
-            gtfs_feed_priority=[
-                "transport_data_gouv:82321",
-                "transport_data_gouv:82340",
-                "transport_data_gouv:82348",
-                "transport_data_gouv:83194",
-                "transport_data_gouv:83582",
-                "transport_data_gouv:83675",
-            ],
+            **limoges_gtfs_parameters,
         ),
     )
 

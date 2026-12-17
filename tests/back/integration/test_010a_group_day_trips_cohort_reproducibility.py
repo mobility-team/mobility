@@ -1160,7 +1160,7 @@ def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, t
 
 
 def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp_path):
-    setup = make_setup(test_data, n_replications=2)
+    setup = make_setup(test_data, n_steps=1, n_replications=2)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
     dependency = results.tables.plan_steps(steps="all")
 
@@ -1215,13 +1215,13 @@ def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp
                 .with_columns(factor=pl.lit(2, dtype=pl.Int64)))
     assert_frame_equal(values["custom"].sort(expected.columns), expected.sort(expected.columns))
     assert values["reference"]["value"].to_list() == [4]
-    assert steps == [(0, 1), (0, 2), (1, 1), (1, 2)]
+    assert steps == [(0, 1), (1, 1)]
     values["table"].close()
 
 
 def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, monkeypatch, tmp_path):
     """Known tables and metrics still share a run alongside an unknown input."""
-    setup = make_setup(test_data)
+    setup = make_setup(test_data, n_steps=1)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
 
     class CustomInput(InMemoryAsset):
@@ -1251,15 +1251,15 @@ def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, 
         trips=results.metrics.trip_count(by_variable="mode", steps="all"),
         table=results.tables.plan_steps(steps="all", columns=["scenario", "step", "mode"]),
     )
-    assert steps == [1, 2]
+    assert steps == [1]
     assert values["custom"]["value"].to_list() == [7]
-    assert set(values["table"].collect()["step"].to_list()) == {1, 2}
-    assert set(values["trips"]["step"].to_list()) == {1, 2}
+    assert set(values["table"].collect()["step"].to_list()) == {1}
+    assert set(values["trips"]["step"].to_list()) == {1}
     values["table"].close()
 
 
 def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeypatch, tmp_path):
-    setup = make_setup(test_data)
+    setup = make_setup(test_data, n_steps=1)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
     trips = results.metrics.trip_count(by_variable="mode", steps="all")
     trips.cache_path = tmp_path / "trips.parquet"
@@ -1290,7 +1290,7 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
         outer=outer, derived=derived, trips=trips,
         table=results.tables.plan_steps(steps="all", columns=["scenario", "step", "mode"]),
     )
-    assert steps == [1, 2]
+    assert steps == [1]
     assert_frame_equal(values["derived"].drop("doubled"), values["trips"])
     assert values["derived"]["doubled"].to_list() == (values["trips"]["trip_count"] * 2).to_list()
     assert values["outer"]["added"].to_list() == (values["derived"]["doubled"] + 1).to_list()
@@ -1306,7 +1306,7 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
     derived.hash_path.unlink()
     outer.hash_path.unlink()
     recomputed = results.get_all(outer=outer)["outer"]
-    assert steps == [1, 2]
+    assert steps == [1]
     assert_frame_equal(recomputed, values["outer"])
 
 

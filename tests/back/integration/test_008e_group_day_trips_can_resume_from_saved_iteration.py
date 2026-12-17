@@ -15,7 +15,7 @@ from mobility.trips.group_day_trips import (
 )
 
 
-def _build_group_day_trips(test_data, gtfs_sources_folder):
+def _build_group_day_trips(test_data, limoges_gtfs_parameters):
     transport_zones = mobility.TransportZones(
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
         radius=test_data["transport_zones_radius"],
@@ -35,19 +35,7 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
         transport_zones,
         mode_registry=mode_registry,
         routing_parameters=mobility.PublicTransportRoutingParameters(
-            gtfs_reference_date="2026-01-01",
-            gtfs_sources_folder=gtfs_sources_folder,
-            # These resources have no archive before the test's reference date.
-            excluded_gtfs_sources=["transport_data_gouv:83830", "transport_data_gouv:84253", "transport_data_gouv:84341"],
-            # Prefer the regional feed, then the other overlapping feeds.
-            gtfs_feed_priority=[
-                "transport_data_gouv:82321",
-                "transport_data_gouv:82340",
-                "transport_data_gouv:82348",
-                "transport_data_gouv:83194",
-                "transport_data_gouv:83582",
-                "transport_data_gouv:83675",
-            ],
+            **limoges_gtfs_parameters,
         ),
     )
 
@@ -85,8 +73,8 @@ def _build_group_day_trips(test_data, gtfs_sources_folder):
     ],
     scope="session",
 )
-def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data, gtfs_sources_folder):
-    pop_trips = _build_group_day_trips(test_data, gtfs_sources_folder)
+def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data, limoges_gtfs_parameters):
+    pop_trips = _build_group_day_trips(test_data, limoges_gtfs_parameters)
     run = pop_trips._run_for_scenario("weekday")
     run.remove()
 
@@ -105,7 +93,7 @@ def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data,
 
     # Checkpointing is opt-in. The next identical run resumes from these saved
     # states while rebuilding its transient result tables in memory.
-    rerun = _build_group_day_trips(test_data, gtfs_sources_folder)._run_for_scenario("weekday")
+    rerun = _build_group_day_trips(test_data, limoges_gtfs_parameters)._run_for_scenario("weekday")
     assert rerun.final_iteration_state.inputs_hash == run.final_iteration_state.inputs_hash
 
     rerun._execute()
