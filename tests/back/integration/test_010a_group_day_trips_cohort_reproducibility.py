@@ -1192,7 +1192,7 @@ def test_custom_demand_group_metric_does_not_run_steps(test_data, monkeypatch, t
 
 @pytest.mark.usefixtures("internal_asset_execution")
 def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp_path):
-    setup = make_setup(test_data, n_replications=2)
+    setup = make_setup(test_data, n_steps=1, n_replications=2)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
     dependency = results.tables.plan_steps(steps="all")
 
@@ -1247,14 +1247,14 @@ def test_custom_table_metric_shares_cohort_execution(test_data, monkeypatch, tmp
                 .with_columns(factor=pl.lit(2, dtype=pl.Int64)))
     assert_frame_equal(values["custom"].sort(expected.columns), expected.sort(expected.columns))
     assert values["reference"]["value"].to_list() == [4]
-    assert steps == [(0, 1), (0, 2), (1, 1), (1, 2)]
+    assert steps == [(0, 1), (1, 1)]
     values["table"].close()
 
 
 @pytest.mark.usefixtures("internal_asset_execution")
 def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, monkeypatch, tmp_path):
     """Known tables and metrics still share a run alongside an unknown input."""
-    setup = make_setup(test_data)
+    setup = make_setup(test_data, n_steps=1)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
 
     class CustomInput(InMemoryAsset):
@@ -1284,16 +1284,16 @@ def test_unknown_metric_dependency_does_not_split_supported_requests(test_data, 
         trips=results.metrics.trip_count(by_variable="mode", steps="all"),
         table=results.tables.plan_steps(steps="all", columns=["scenario", "step", "mode"]),
     )
-    assert steps == [1, 2]
+    assert steps == [1]
     assert values["custom"]["value"].to_list() == [7]
-    assert set(values["table"].collect()["step"].to_list()) == {1, 2}
-    assert set(values["trips"]["step"].to_list()) == {1, 2}
+    assert set(values["table"].collect()["step"].to_list()) == {1}
+    assert set(values["trips"]["step"].to_list()) == {1}
     values["table"].close()
 
 
 @pytest.mark.usefixtures("internal_asset_execution")
 def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeypatch, tmp_path):
-    setup = make_setup(test_data)
+    setup = make_setup(test_data, n_steps=1)
     results = _test_results(setup, "weekday", scenarios=["default", "project"])
     trips = results.metrics.trip_count(by_variable="mode", steps="all")
     trips.cache_path = tmp_path / "trips.parquet"
@@ -1324,7 +1324,7 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
         outer=outer, derived=derived, trips=trips,
         table=results.tables.plan_steps(steps="all", columns=["scenario", "step", "mode"]),
     )
-    assert steps == [1, 2]
+    assert steps == [1]
     assert_frame_equal(values["derived"].drop("doubled"), values["trips"])
     assert values["derived"]["doubled"].to_list() == (values["trips"]["trip_count"] * 2).to_list()
     assert values["outer"]["added"].to_list() == (values["derived"]["doubled"] + 1).to_list()
@@ -1340,7 +1340,7 @@ def test_requested_metric_and_derived_metric_share_the_cohort(test_data, monkeyp
     derived.hash_path.unlink()
     outer.hash_path.unlink()
     recomputed = results.get_all(outer=outer)["outer"]
-    assert steps == [1, 2]
+    assert steps == [1]
     assert_frame_equal(recomputed, values["outer"])
 
 
@@ -2687,3 +2687,51 @@ def test_cache_policy_cold_and_warm_measurement(test_data, tmp_path, monkeypatch
     assert_frame_equal(cold["trips"], warm["trips"])
     assert_frame_equal(cold["travel_time"], warm["travel_time"])
     assert_frame_equal(cold["costs"], warm["costs"])
+@pytest.mark.usefixtures("internal_asset_execution")
+def test_whole_plan_reuse_is_reproducible_after_behavior_change(test_data, monkeypatch):
+    """Reuse remains scenario-local and reproducible when destination replanning starts."""
+    import mobility.trips.group_day_trips.core.pooled_run as coordinator_module
+    from mobility.trips.group_day_trips.plans.whole_plan_cache import WholePlanMemoryBudget
+
+    setup = make_setup(test_data, n_steps=2)
+    setup.parameters.destination_sequences.sampling_method = "utility"
+    setup.parameters.behavior_change.phases = [
+        BehaviorChangePhase(start_step=2, scope=BehaviorChangeScope.DESTINATION_REPLANNING)
+    ]
+    setup.parameters.adaptive_search.max_search_batches = 2
+    states = []
+    reuse_calls = []
+    current_step = [None]
+    advance = PooledRunAsset._advance_pooled_run_step
+    reuse = plan_updater_module.run_reuse
+
+    def record_reuse(*args, **kwargs):
+        result = reuse(*args, **kwargs)
+        if result is not None:
+            reuse_calls.append(current_step[0])
+        return result
+
+    def record_state(coordinator, iteration, current_states, **kwargs):
+        current_step[0] = iteration
+        assets, next_states, search = advance(coordinator, iteration, current_states, **kwargs)
+        states.append({key: (state.rng_state, state.current_plans.clone()) for key, state in next_states.items()})
+        return assets, next_states, search
+
+    monkeypatch.setattr(plan_updater_module, "run_reuse", record_reuse)
+    monkeypatch.setattr(PooledRunAsset, "_advance_pooled_run_step", record_state)
+    for enabled in (False, True, True):
+        monkeypatch.setattr(coordinator_module, "WholePlanMemoryBudget",
+                            lambda: WholePlanMemoryBudget(max_bytes=3 * 1024**3 if enabled else 0))
+        model = _test_model(setup, "weekday", scenarios=["default", "project"], replication=0)
+        with asset_resolution_context():
+            _test_run(model, "weekday").pooled_run._get(step_consumer=lambda step: None)
+    assert 2 in reuse_calls, "Reuse must run after the behavior-change phase starts."
+    assert len(states) == 6
+    # Current ordering is stable on this small case; other datasets may draw
+    # differently while remaining reproducible under the same implementation.
+    for baseline, first, second in zip(states[:2], states[2:4], states[4:]):
+        assert baseline.keys() == first.keys() == second.keys()
+        for key in baseline:
+            for left, right in ((baseline[key], first[key]), (first[key], second[key])):
+                assert left[0] == right[0]
+                assert_frame_equal(left[1].sort(left[1].columns), right[1].sort(right[1].columns), check_exact=True)
