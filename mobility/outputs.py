@@ -169,7 +169,16 @@ class SurveyReferencePopulationCoverageOutput(Output):
         return None, None, ((None, reference),)
 
     def resolve(self, assets):
-        return assets[0][1].population_coverage
+        coverage = assets[0][1].population_coverage
+        return (
+            coverage.group_by("home_zone_id")
+            .agg(
+                pl.col("n_persons").filter(pl.col("support") == "exact").sum().alias("exact_match_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback").sum().alias("fallback_population"),
+                pl.col("n_persons").filter(pl.col("support") == "uncovered").sum().alias("uncovered_population"),
+            )
+            .sort("home_zone_id")
+        )
 
 
 class TransportCostsOutput(Output):
@@ -214,7 +223,18 @@ class AssetOutput(Output):
 
 
 def survey_reference_population_coverage(model):
-    """Report exact, fallback and uncovered survey population by home zone."""
+    """Return survey coverage as population counts for each home zone.
+
+    Use this output before simulation or in the same batch as travel indicators::
+
+        coverage = mobility.batch(
+            coverage=mobility.outputs.survey_reference_population_coverage(model),
+        ).compute()["coverage"]
+
+    Filter home_zone_id to the same zones as the comparison. For example, a
+    zone may have exact_match_population=100, fallback_population=50 and
+    uncovered_population=0. Missing categories are reported as zero.
+    """
     return SurveyReferencePopulationCoverageOutput("survey_reference_population_coverage", model, {})
 
 

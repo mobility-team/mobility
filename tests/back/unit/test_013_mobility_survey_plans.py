@@ -358,7 +358,12 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
     )
     batch = mobility.batch(coverage=mobility.outputs.survey_reference_population_coverage(model))
     assert batch.explain()["simulation"] == "No simulation is required for these outputs."
-    assert batch.compute()["coverage"].equals(weighted_reference.population_coverage)
+    assert batch.compute()["coverage"].to_dict(as_series=False) == {
+        "home_zone_id": [101, 102, 103],
+        "exact_match_population": [100.0, 0.0, 0.0],
+        "fallback_population": [0.0, 0.0, 50.0],
+        "uncovered_population": [0.0, 40.0, 0.0],
+    }
     assert weighted_reference.population_coverage.sort("support")["n_persons"].to_list() == [100.0, 50.0, 40.0]
     fallback = population_weighted_steps.filter(pl.col("city_category") == "rural")
     assert fallback.group_by("day_id").agg(pl.col("n_persons").first()).sort("day_id")["n_persons"].to_list() == pytest.approx([30.0, 20.0])
