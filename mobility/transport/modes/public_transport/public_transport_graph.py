@@ -11,6 +11,8 @@ from importlib import resources
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mobility.runtime.assets.file_asset import FileAsset
+from mobility.runtime.assets.planning import PreviewRequiresExecution, is_planning
+from mobility.runtime.assets.resolver import get_current_asset_resolver
 from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
 from mobility.runtime.r_integration.r_script_runner import RScriptRunner
 from mobility.spatial.transport_zones import TransportZones
@@ -50,6 +52,21 @@ class PublicTransportGraph(FileAsset):
                 "PublicTransportGraph requires PublicTransportRoutingParameters "
                 "with an explicit `gtfs_reference_date` and `gtfs_sources_folder`."
             )
+
+        self._deferred_sources = (
+            parameters.gtfs_source != "files" and get_current_asset_resolver() is None
+        )
+        if self._deferred_sources:
+            self._deferred_parameters = parameters
+            settings = PublicTransportRoutingSettings(**{
+                name: getattr(parameters, name)
+                for name in PublicTransportRoutingSettings.model_fields
+            })
+            cache_path = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"]) / (
+                "public_transport_graph/simplified/public-transport-graph"
+            )
+            super().__init__({"transport_zones": transport_zones, "parameters": settings}, cache_path)
+            return
         
         gtfs_sources = None
         if parameters.gtfs_source != "files":
@@ -71,6 +88,8 @@ class PublicTransportGraph(FileAsset):
             gtfs_files=parameters.gtfs_files,
             expected_agencies=parameters.expected_agencies,
             gtfs_feed_priority=parameters.gtfs_feed_priority,
+            gtfs_exclusions=parameters.gtfs_exclusions,
+            gtfs_max_calendar_distance_years=parameters.gtfs_max_calendar_distance_years,
             service_start_date=parameters.gtfs_service_start_date,
             service_end_date=parameters.gtfs_service_end_date,
         )
@@ -91,6 +110,21 @@ class PublicTransportGraph(FileAsset):
         cache_path = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"]) / file_name
 
         super().__init__(inputs, cache_path)
+
+    def bind_for_execution(self):
+        if not self._deferred_sources:
+            return self
+        if is_planning():
+            raise PreviewRequiresExecution("GTFS sources must be resolved to identify the public transport graph.")
+        if get_current_asset_resolver() is None:
+            raise RuntimeError("The public transport graph can only be bound during batch execution.")
+        return PublicTransportGraph(self.inputs["transport_zones"], self._deferred_parameters)
+
+    def _resolve(self, resolver, *args, **kwargs):
+        bound = self.bind_for_execution()
+        if bound is not self:
+            return bound._get(*args, **kwargs)
+        return super()._resolve(resolver, *args, **kwargs)
 
     def get_cached_asset(self) -> pd.DataFrame:
         logging.debug("Graph already prepared. Reusing the file : " + str(self.cache_path))
@@ -127,7 +161,7 @@ class PublicTransportGraph(FileAsset):
         """
 
         logging.info("Computing public transport travel costs...")
-        timetable_paths = gtfs_router.get()
+        timetable_paths = gtfs_router._get()
         
         script = RScriptRunner(resources.files('mobility.transport.modes.public_transport').joinpath('prepare_public_transport_graph.R'))
         
@@ -144,9 +178,6 @@ class PublicTransportGraph(FileAsset):
     
 
     
-    def audit_gtfs(self):
-        return self.gtfs_router.audit_gtfs()
-
     def get_countries(self, transport_zones: TransportZones) -> list[str]:
         """Return country codes from the actual transport zones."""
         countries = transport_zones.countries
@@ -219,6 +250,14 @@ class PublicTransportRoutingParameters(PublicTransportRoutingSettings):
         list[str],
         Field(default_factory=list, description="Ordered overlapping feed IDs, highest priority first."),
     ]
+    gtfs_exclusions: dict[str, dict[str, list[str]]] = Field(
+        default_factory=dict,
+        description="Original trip, service and route IDs to remove from each GTFS source.",
+    )
+    gtfs_max_calendar_distance_years: int | None = Field(
+        default=1, ge=0,
+        description="Maximum calendar date distance in years from the study window; None disables the limit.",
+    )
     excluded_gtfs_sources: Annotated[
         list[str],
         Field(default_factory=list, description="Feeds deliberately omitted, as provider:resource_id."),
@@ -280,6 +319,14 @@ class PublicTransportRoutingParameters(PublicTransportRoutingSettings):
 
     @model_validator(mode="after")
     def validate_sources(self) -> "PublicTransportRoutingParameters":
+        for source, scopes in self.gtfs_exclusions.items():
+            if not source or not scopes or set(scopes) - {"trips", "services", "routes"}:
+                raise ValueError("gtfs_exclusions requires a source and trips, services or routes lists.")
+            for ids in scopes.values():
+                if not ids or any(not item for item in ids):
+                    raise ValueError("gtfs_exclusions lists must contain nonempty IDs.")
+            if source in self.excluded_gtfs_sources:
+                raise ValueError(f"GTFS source {source!r} is also excluded entirely.")
         if len(self.gtfs_feed_priority) != len(set(self.gtfs_feed_priority)):
             raise ValueError("gtfs_feed_priority must not contain duplicate feed IDs.")
         if self.gtfs_files == []:
