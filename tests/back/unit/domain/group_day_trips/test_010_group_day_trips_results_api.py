@@ -5615,8 +5615,11 @@ def test_french_workplace_output_runs_after_final_plan_table(tmp_path, monkeypat
     zones.frame["local_admin_unit_id"] = "fr-87085"
     zones.frame["weight"] = [0.5, 0.5]
     model = PopulationGroupDayTrips(population=SimpleNamespace(transport_zones=zones), modes=[], activities=[], surveys=[])
-    output = mobility.outputs.usual_workplace_comparison(model, home_communes=["fr-87085"])
-    other = mobility.outputs.usual_workplace_comparison(model, home_communes=["fr-87085"])
+    with monkeypatch.context() as planning:
+        planning.setattr(zones, "_get", lambda: pytest.fail("preview must not resolve zones"))
+        mobility.batch(workplaces=mobility.outputs.usual_workplace_comparison(model)).explain()
+    output = mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=["fr-87085"])
+    other = mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=["fr-87085"])
     results = mobility.batch(workplaces=output, same_workplaces=other, plans=mobility.outputs.plan_steps(model)).compute()
     assert "demand_group_id" not in results["plans"].collect().columns
     results["plans"].close()

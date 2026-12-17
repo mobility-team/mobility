@@ -62,8 +62,8 @@ class FrenchUsualWorkplaces(FileAsset):
     Results contain ``pairs``, ``coverage`` and ``unresolved`` DataFrames.
     """
 
-    def __init__(self, home_communes):
-        communes = tuple(sorted(set(home_communes)))
+    def __init__(self, home_local_admin_unit_ids):
+        communes = tuple(sorted(set(home_local_admin_unit_ids)))
         if not communes or any(not isinstance(code, str) or not re.fullmatch(r"fr-(?:\d{5}|2[AB]\d{3})", code) or code[3:] in ARRONDISSEMENTS for code in communes):
             raise ValueError("Select complete French communes using 2019 IDs, for example fr-87085; arrondissement IDs are not complete communes.")
         folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"

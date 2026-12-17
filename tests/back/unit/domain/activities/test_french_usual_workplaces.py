@@ -3,7 +3,6 @@ import pytest
 
 from mobility.activities.work.usual_workplaces import FrenchUsualWorkplaces, prepare_workplace_reference
 
-
 def test_reference_keeps_residents_and_reconciles_destination_codes():
     records = pd.DataFrame({
         "COMMUNE": ["87085", "87085", "87085", "87085", "87085", "75056", "99998"],
@@ -23,13 +22,6 @@ def test_reference_keeps_residents_and_reconciles_destination_codes():
     assert coverage.loc["fr-87085", "unresolved_people"] == 5
     assert result["unresolved"].iloc[0]["source_foreign_code"] == "99123"
 
-
-def test_arrondissement_cannot_be_requested_as_complete_commune(monkeypatch, tmp_path):
-    monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
-    with pytest.raises(ValueError, match="complete"):
-        FrenchUsualWorkplaces(["fr-75101"])
-
-
 def test_reference_batch_without_simulation(monkeypatch, tmp_path):
     import zipfile
     import mobility
@@ -37,6 +29,8 @@ def test_reference_batch_without_simulation(monkeypatch, tmp_path):
     from mobility.activities.work.countries.france import FrenchWorkFlows
 
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
+    with pytest.raises(ValueError, match="complete"):
+        FrenchUsualWorkplaces(["fr-75101"])
     downloaded = []
 
     def fake_download(url, path):
@@ -66,7 +60,6 @@ def test_reference_batch_without_simulation(monkeypatch, tmp_path):
     }
     assert downloaded == ["rp2019-mobpro-csv.zip", "insee_bfs_mapping.xlsx"]
 
-
 def test_estimated_workplaces_count_each_weighted_allocation_once():
     from mobility.activities.work.estimated_workplaces import estimate_workplaces
 
@@ -85,65 +78,6 @@ def test_estimated_workplaces_count_each_weighted_allocation_once():
     assert pairs.loc["fr-87085", "model_people"] == 420
     assert pairs.loc["fr-87001", "model_people"] == 180
     assert pairs.loc["fr-87085", "gap"] == 20
-
-
-def test_estimate_public_batch_reports_unresolved_and_missing(monkeypatch, tmp_path):
-    import polars as pl
-    import mobility
-    from types import SimpleNamespace
-    from mobility.activities.work import estimated_workplaces
-    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-
-    monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
-    scope = {"scenario": "base", "sensitivity_case": "base", "day_type": "weekday", "replication": 1}
-    common = {**scope, "demand_subgroup_id": 0, "activity_seq_id": 1, "time_seq_id": 1, "dest_seq_id": 1, "mode_seq_id": 1, "home_zone_id": "home", "activity": "work"}
-    plans = pd.DataFrame([
-        {**common, "demand_group_id": 1, "to": "home", "n_persons": 7.0, "duration": 56.0, "seq_step_index": 1},
-        {**common, "demand_group_id": 2, "to": "unknown", "n_persons": 3.0, "duration": 24.0, "seq_step_index": 1},
-    ])
-    class Fixture(InMemoryAsset):
-        def __init__(self, value, name):
-            self.data = value
-            super().__init__({"name": name})
-        def create_and_get_asset(self):
-            return self.data
-    zones = Fixture(pd.DataFrame({"transport_zone_id": ["home"], "local_admin_unit_id": ["fr-87085"], "weight": [1.0]}), "zones")
-    zones.inputs["cutout_geometries"] = None
-    plan_asset = Fixture(pl.from_pandas(plans).lazy(), "plans")
-    demand_asset = Fixture(pl.from_pandas(pd.DataFrame([scope])).lazy(), "demand")
-    builder = SimpleNamespace(plan_steps=lambda **kwargs: plan_asset, demand_groups=lambda **kwargs: demand_asset)
-    model = SimpleNamespace(_validate_model_scope=lambda: None, population=SimpleNamespace(transport_zones=zones), _planner=SimpleNamespace(_table_builder=builder))
-    reference_data = {"pairs": pd.DataFrame({"home": ["fr-87085"], "workplace": ["fr-87085"], "reference_people": [400.]}), "coverage": pd.DataFrame({"home": ["fr-87085"], "reference_people": [600.], "unresolved_people": [0.]})}
-    class Reference(Fixture):
-        def __init__(self, homes):
-            self.home_communes = tuple(homes)
-            super().__init__(reference_data, "reference")
-    monkeypatch.setattr(estimated_workplaces, "FrenchUsualWorkplaces", Reference)
-    monkeypatch.setattr(estimated_workplaces, "FrenchWorkOpportunities", lambda: Fixture((None, pd.DataFrame({"active_pop": [600.]}, index=["fr-87085"])), "employment"))
-    estimate = mobility.outputs.usual_workplace_comparison(model, home_communes=["fr-87085", "fr-87001"])
-    result = mobility.batch(estimate=estimate).compute()["estimate"]
-    coverage = result["coverage"].set_index("home")
-    assert coverage.loc["fr-87085", "unresolved_people"] == 180
-    assert coverage.loc["fr-87001", "status"] == "missing_home_zones"
-    assert result["pairs"].iloc[0]["model_people"] == 420
-    zones.data.loc[0, "weight"] = 0.5
-    with pytest.raises(ValueError, match="part of a commune"):
-        mobility.batch(estimate=estimate).compute()
-
-
-def test_estimate_marks_no_work_distribution_unavailable():
-    from mobility.activities.work.estimated_workplaces import estimate_workplaces
-
-    scope = {"scenario": "base", "sensitivity_case": "base", "day_type": "weekday", "replication": 1}
-    plans = pd.DataFrame([{**scope, "demand_group_id": 1, "demand_subgroup_id": 0, "activity_seq_id": 1, "time_seq_id": 1, "dest_seq_id": 1, "mode_seq_id": 1, "home_zone_id": "home", "activity": "home", "to": "home", "n_persons": 5., "duration": 120., "seq_step_index": 0}])
-    zones = pd.DataFrame({"transport_zone_id": ["home"], "local_admin_unit_id": ["fr-87085"]})
-    employment = pd.DataFrame({"active_pop": [600.]}, index=["fr-87085"])
-    reference = {"pairs": pd.DataFrame({"home": ["fr-87085"], "workplace": ["fr-87085"], "reference_people": [400.]}), "coverage": pd.DataFrame({"home": ["fr-87085"], "reference_people": [600.], "unresolved_people": [0.]})}
-    result = estimate_workplaces(plans, pd.DataFrame([scope]), zones, employment, reference, ["fr-87085"])
-    assert result["coverage"].iloc[0]["status"] == "no_work_distribution"
-    assert pd.isna(result["pairs"].iloc[0]["model_people"])
-
-
 
 def test_replications_are_scaled_before_averaging_and_ties_are_stable():
     from mobility.activities.work.estimated_workplaces import estimate_workplaces
@@ -165,7 +99,6 @@ def test_replications_are_scaled_before_averaging_and_ties_are_stable():
     assert pairs.loc["fr-87085", "n_replications"] == 2
     assert pairs.loc["fr-87085", "model_share"] == 0.5
 
-
 def test_unresolved_destinations_do_not_become_zero_pairs():
     from mobility.activities.work.estimated_workplaces import estimate_workplaces
 
@@ -179,3 +112,23 @@ def test_unresolved_destinations_do_not_become_zero_pairs():
     assert result["coverage"].iloc[0]["unresolved_people"] == 600
     assert pd.isna(result["pairs"].iloc[0]["model_people"])
     assert result["pairs"].iloc[0]["n_replications"] == 0
+    plans.loc[0, "activity"] = "home"
+    result = estimate_workplaces(plans, pd.DataFrame([scope]), zones, employment, reference, ["fr-87085"])
+    assert result["coverage"].iloc[0]["status"] == "no_work_distribution"
+    assert pd.isna(result["pairs"].iloc[0]["model_people"])
+
+def test_default_selects_only_complete_inner_local_admin_units():
+    from mobility.activities.work.estimated_workplaces import complete_inner_local_admin_units
+
+    records = [
+        ("fr-87085", True, 0.6), ("fr-87085", True, 0.4),
+        ("ch-1", True, 1.0), ("ch-2", False, 1.0),
+        ("fr-87001", True, 0.4), ("fr-87001", False, 0.6),
+        ("fr-87002", True, 0.5),
+    ]
+    records.extend((f"fr-{code}", True, 1.0) for code in range(75101, 75121))
+    records.extend((f"fr-{code}", code != 69389, 1.0) for code in range(69381, 69390))
+    zones = pd.DataFrame(records, columns=["local_admin_unit_id", "is_inner_zone", "weight"])
+    assert complete_inner_local_admin_units(zones) == ("ch-1", "fr-75056", "fr-87085")
+    zones.loc[zones["local_admin_unit_id"] == "fr-75101", "is_inner_zone"] = False
+    assert "fr-75056" not in complete_inner_local_admin_units(zones)

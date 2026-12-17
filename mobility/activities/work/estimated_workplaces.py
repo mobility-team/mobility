@@ -76,15 +76,38 @@ def estimate_workplaces(plan_steps, demand_groups, zones, employment, reference,
     return {"pairs": means, "per_replication": pairs, "coverage": coverage, "reference": reference}
 
 
-class FrenchEstimatedWorkplaces(InMemoryAsset):
+def complete_inner_local_admin_units(zones):
+    """Select full residential units whose modeled zones are all inner zones."""
+    required = {"local_admin_unit_id", "is_inner_zone", "weight"}
+    if not required.issubset(zones.columns):
+        raise ValueError("Default workplace selection needs zone IDs, inner-zone flags and weights.")
+    units = zones.groupby("local_admin_unit_id", dropna=True).agg(
+        all_inner=("is_inner_zone", lambda values: values.fillna(False).all()),
+        weight=("weight", lambda values: values.sum(min_count=len(values))),
+    )
+    complete = set(units.index[units["all_inner"] & units["weight"].between(0.999999, 1.000001)])
+    selected = set()
+    for unit in complete:
+        home = _commune(unit)
+        if home is None or not home.startswith(("fr-", "ch-")):
+            continue
+        arrondissements = {"fr-" + code for code, parent in ARRONDISSEMENTS.items() if "fr-" + parent == home}
+        if not arrondissements or home in complete or arrondissements.issubset(complete):
+            selected.add(home)
+    if not selected:
+        raise ValueError("No complete French or Swiss local admin units are represented in the inner zones.")
+    return tuple(sorted(selected))
+
+
+class EstimatedWorkplaces(InMemoryAsset):
     """Estimate a workplace distribution from a model and complete communes."""
 
-    def __init__(self, model, home_communes):
+    def __init__(self, model, home_local_admin_unit_ids):
         model._validate_model_scope()
-        homes = tuple(sorted(set(home_communes)))
-        french = tuple(code for code in homes if isinstance(code, str) and code.startswith("fr-"))
-        swiss = tuple(code for code in homes if isinstance(code, str) and re.fullmatch(r"ch-[0-9]{1,4}", code) and code != "ch-7777")
-        if not homes or len(french) + len(swiss) != len(homes):
+        homes = None if home_local_admin_unit_ids is None else tuple(sorted(set(home_local_admin_unit_ids)))
+        french = tuple(code for code in (homes or ()) if isinstance(code, str) and code.startswith("fr-"))
+        swiss = tuple(code for code in (homes or ()) if isinstance(code, str) and re.fullmatch(r"ch-[0-9]{1,4}", code) and code != "ch-7777")
+        if homes is not None and (not homes or len(french) + len(swiss) != len(homes)):
             raise ValueError("Select complete French or Swiss commune IDs.")
         reference = FrenchUsualWorkplaces(french) if french else None
         swiss_reference = SwissWorkplaceReference(swiss) if swiss else None
@@ -94,19 +117,22 @@ class FrenchEstimatedWorkplaces(InMemoryAsset):
         plans = model._planner._table_builder.plan_steps(steps="last")
         demand = model._planner._table_builder.demand_groups(steps="last")
         super().__init__({"plans": plans, "demand": demand, "zones": zones,
-                          "employment": FrenchWorkOpportunities() if french else None, "reference": reference,
+                          "employment": FrenchWorkOpportunities() if french or homes is None else None, "reference": reference,
                           "swiss_reference": swiss_reference, "homes": homes, "french": french, "swiss": swiss})
 
     def create_and_get_asset(self):
         zones = self.zones._get().drop(columns="geometry", errors="ignore")
-        for home in self.homes:
+        homes = self.homes if self.homes is not None else complete_inner_local_admin_units(zones)
+        french = tuple(code for code in homes if code.startswith("fr-"))
+        swiss = tuple(code for code in homes if code.startswith("ch-"))
+        for home in homes:
             expected = {"fr-" + code for code, parent in ARRONDISSEMENTS.items() if "fr-" + parent == home}
             present = set(zones["local_admin_unit_id"])
             if expected and home not in present and not expected.issubset(present):
                 raise ValueError(f"{home} requires all its arrondissements in the transport zones.")
         if "weight" in zones.columns:
             fractions = zones.groupby("local_admin_unit_id")["weight"].sum()
-            for home in self.homes:
+            for home in homes:
                 members = [code for code in fractions.index if _commune(code) == home]
                 if any(fractions[code] < 0.999999 for code in members):
                     raise ValueError(f"{home} has only part of a commune in the transport zones.")
@@ -118,13 +144,15 @@ class FrenchEstimatedWorkplaces(InMemoryAsset):
         plan_frame = plans.collect().to_pandas()
         demand_frame = demand.collect().to_pandas()
         outputs = []
-        if self.french:
+        if french:
             _, employment = self.employment._get()
+            reference = self.reference if self.reference is not None else FrenchUsualWorkplaces(french)
             outputs.append(estimate_workplaces(plan_frame, demand_frame, zones, employment,
-                                               self.reference._get(), self.french))
-        if self.swiss:
+                                               reference._get(), french))
+        if swiss:
+            reference = self.swiss_reference if self.swiss_reference is not None else SwissWorkplaceReference(swiss)
             outputs.append(estimate_swiss_workplaces(plan_frame, demand_frame, zones,
-                                                     self.swiss_reference._get(), self.swiss))
+                                                     reference._get(), swiss))
         if len(outputs) == 1:
             return outputs[0]
         return {

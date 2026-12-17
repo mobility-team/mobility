@@ -68,7 +68,7 @@ def test_mixed_public_batch_uses_both_reference_sources(monkeypatch, tmp_path):
             super().__init__({"name": name})
         def create_and_get_asset(self):
             return self.data
-    zones = Fixture(pd.DataFrame({"transport_zone_id": ["fr", "ch"], "local_admin_unit_id": ["fr-87085", "ch-1"], "weight": [1., 1.]}), "zones")
+    zones = Fixture(pd.DataFrame({"transport_zone_id": ["fr", "ch"], "local_admin_unit_id": ["fr-87085", "ch-1"], "weight": [1., 1.], "is_inner_zone": [True, True]}), "zones")
     builder = SimpleNamespace(plan_steps=lambda **kw: Fixture(pl.from_pandas(plans).lazy(), "plans"), demand_groups=lambda **kw: Fixture(pl.from_pandas(pd.DataFrame([scope])).lazy(), "demand"))
     model = SimpleNamespace(_validate_model_scope=lambda: None, population=SimpleNamespace(transport_zones=zones), _planner=SimpleNamespace(_table_builder=builder))
     fr = {"pairs": pd.DataFrame({"home": ["fr-87085"], "workplace": ["fr-87085"], "reference_people": [400.]}), "coverage": pd.DataFrame({"home": ["fr-87085"], "reference_people": [600.], "unresolved_people": [0.]})}
@@ -79,11 +79,18 @@ def test_mixed_public_batch_uses_both_reference_sources(monkeypatch, tmp_path):
     monkeypatch.setattr(estimated_workplaces, "FrenchWorkOpportunities", lambda: Fixture((None, pd.DataFrame({"active_pop": [600.]}, index=["fr-87085"])), "employment"))
     sw = swiss_reference(workbook([[1, "A", 1, "A", 1, "A", 1, "A", 0, 0, 100]]), ["ch-1"])
     monkeypatch.setattr(estimated_workplaces, "SwissWorkplaceReference", lambda homes: Fixture(sw, "swiss"))
-    output = mobility.outputs.usual_workplace_comparison(model, home_communes=["fr-87085", "ch-1"])
-    result = mobility.batch(comparison=output).compute()["comparison"]
+    output = mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=["fr-87085", "fr-12345", "ch-1"])
+    default = mobility.outputs.usual_workplace_comparison(model)
+    results = mobility.batch(comparison=output, default=default).compute()
+    result = results["comparison"]
+    assert set(results["default"]["coverage"]["home"]) == {"fr-87085", "ch-1"}
     pairs = result["pairs"].set_index("home")
     assert pairs.loc["fr-87085", "model_people"] == 600
     assert pairs.loc["ch-1", "model_people"] == 100
+    assert result["coverage"].set_index("home").loc["fr-12345", "status"] == "missing_home_zones"
+    zones.data.loc[0, "weight"] = 0.5
+    with pytest.raises(ValueError, match="part of a commune"):
+        mobility.batch(comparison=output).compute()
 
 
 def test_legacy_swiss_flows_keep_rescaling_and_car_label(monkeypatch, tmp_path):

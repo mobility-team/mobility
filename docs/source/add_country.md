@@ -147,7 +147,7 @@ work_flows = WorkFlows(
 
 `WorkFlows` prepares source flows by mode and can combine data across
 countries. For a table comparing estimated workplaces with French census
-counts, see [Usual workplaces in France](results.md#usual-workplaces-in-france).
+counts, see [Usual workplaces in France](results.md).
 
 ## Study data
 
