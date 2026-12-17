@@ -57,14 +57,14 @@ def test_custom_gtfs_is_router_dependency(tmp_path, monkeypatch):
     builder.add_stops({"A": [2.0, 48.0], "B": [2.1, 48.1]})
     builder.add_line([("A", "B", 60.0)], start_time=0, end_time=600, period=300)
     custom = builder.build_asset()
-    router = GTFSRouter("test-zones", None, additional_gtfs_files=[custom])
-    repeated = GTFSRouter("test-zones", None, additional_gtfs_files=[builder.build_asset()])
+    router = GTFSRouter("test-zones", None, gtfs_files=[custom])
+    repeated = GTFSRouter("test-zones", None, gtfs_files=[builder.build_asset()])
     assert router.inputs_hash == repeated.inputs_hash
     assert router.inputs["additional_gtfs_hashes"] == {}
     assert not custom.cache_path.exists()
 
     external = builder.write_zip(tmp_path / "external.zip")
-    mixed = GTFSRouter("test-zones", None, additional_gtfs_files=[custom, external])
+    mixed = GTFSRouter("test-zones", None, gtfs_files=[custom, external])
     assert list(mixed.inputs["additional_gtfs_hashes"]) == [str(external)]
 
     def prepare_router(zones, paths):

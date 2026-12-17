@@ -36,7 +36,7 @@ class GTFSRouter(FileAsset):
         self,
         transport_zones: TransportZones,
         gtfs_sources: GTFSSources | None,
-        additional_gtfs_files: (
+        gtfs_files: (
             ParameterValue | SensitivityValue
             | list[str | pathlib.Path | CustomGTFS]
             | str | pathlib.Path | CustomGTFS | None
@@ -45,6 +45,8 @@ class GTFSRouter(FileAsset):
         gtfs_feed_priority: list[str] | None = None,
         gtfs_exclusions: dict[str, dict[str, list[str]]] | None = None,
         gtfs_max_calendar_distance_years: int | None = 1,
+        service_start_date: str | None = None,
+        service_end_date: str | None = None,
     ) -> None:
         """Reuse saved timetables only when sources and additional files are unchanged."""
         additional_hashes = {}
@@ -70,10 +72,10 @@ class GTFSRouter(FileAsset):
             ]
         # Modes are first defined for all scenarios. Read file contents only after
         # for_iteration() has selected the additional timetables for one iteration.
-        if additional_gtfs_files is not None and not isinstance(
-            additional_gtfs_files, (ParameterValue, SensitivityValue)
+        if gtfs_files is not None and not isinstance(
+            gtfs_files, (ParameterValue, SensitivityValue)
         ):
-            for path in self.normalize_additional_gtfs_files(additional_gtfs_files):
+            for path in self.normalize_gtfs_files(gtfs_files):
                 # Generated feeds are already identified by their service inputs.
                 if isinstance(path, CustomGTFS):
                     continue
@@ -84,7 +86,7 @@ class GTFSRouter(FileAsset):
             "gtfs_sources": gtfs_sources,
             "gtfs_sources_sha256": sources_hash,
             "gtfs_data": gtfs_data,
-            "additional_gtfs_files": additional_gtfs_files,
+            "gtfs_files": gtfs_files,
             "expected_agencies": expected_agencies,
             "gtfs_feed_priority": gtfs_feed_priority or [],
             "gtfs_exclusions": {
@@ -92,6 +94,8 @@ class GTFSRouter(FileAsset):
                 for source, scopes in sorted((gtfs_exclusions or {}).items())
             },
             "gtfs_max_calendar_distance_years": gtfs_max_calendar_distance_years,
+            "service_start_date": service_start_date,
+            "service_end_date": service_end_date,
             "additional_gtfs_hashes": additional_hashes,
         }
 
@@ -116,12 +120,12 @@ class GTFSRouter(FileAsset):
         transport_zones = self.inputs["transport_zones"]
         gtfs_files = self.get_gtfs_files(transport_zones)
 
-        additional_gtfs_files = self.inputs["additional_gtfs_files"]
-        if additional_gtfs_files is not None:
+        supplied_files = self.inputs["gtfs_files"]
+        if supplied_files is not None:
             # Keep assets in inputs for dependency resolution; resolve paths only here.
             gtfs_files.extend(
                 str(source.get()) if isinstance(source, CustomGTFS) else source
-                for source in self.normalize_additional_gtfs_files(additional_gtfs_files)
+                for source in self.normalize_gtfs_files(supplied_files)
             )
 
         self.prepare_gtfs_router(transport_zones, gtfs_files)
@@ -140,8 +144,8 @@ class GTFSRouter(FileAsset):
             gtfs_files,
             transport_zones.get(),
             resources.files("mobility.runtime.resources").joinpath("gtfs/gtfs_route_types.csv"),
-            service_start_date=self.gtfs_sources.gtfs_service_start_date if self.gtfs_sources else None,
-            service_end_date=self.gtfs_sources.gtfs_service_end_date if self.gtfs_sources else None,
+            service_start_date=self.gtfs_sources.gtfs_service_start_date if self.gtfs_sources else self.inputs["service_start_date"],
+            service_end_date=self.gtfs_sources.gtfs_service_end_date if self.gtfs_sources else self.inputs["service_end_date"],
             source_ids=source_ids,
             feed_priority=self.inputs["gtfs_feed_priority"],
             exclusions=self.inputs["gtfs_exclusions"],
@@ -239,25 +243,25 @@ class GTFSRouter(FileAsset):
         logging.info("Saved GTFS stops and lines to %s", path)
 
     @staticmethod
-    def normalize_additional_gtfs_files(
-        additional_gtfs_files: list[str | pathlib.Path | CustomGTFS] | str | pathlib.Path | CustomGTFS,
+    def normalize_gtfs_files(
+        gtfs_files: list[str | pathlib.Path | CustomGTFS] | str | pathlib.Path | CustomGTFS,
     ) -> list[str | CustomGTFS]:
         """Return paths and assets after checking scenario values are resolved."""
-        if isinstance(additional_gtfs_files, (ParameterValue, SensitivityValue)):
+        if isinstance(gtfs_files, (ParameterValue, SensitivityValue)):
             raise ValueError(
-                "additional_gtfs_files still contains scenario or iteration values. "
+                "gtfs_files still contains scenario or iteration values. "
                 "Resolve the public transport mode with for_iteration(...) before "
                 "preparing the timetable."
             )
 
-        if isinstance(additional_gtfs_files, (str, pathlib.Path, CustomGTFS)):
-            additional_gtfs_files = [additional_gtfs_files]
+        if isinstance(gtfs_files, (str, pathlib.Path, CustomGTFS)):
+            gtfs_files = [gtfs_files]
 
         paths = []
-        for path in additional_gtfs_files:
+        for path in gtfs_files:
             if not isinstance(path, (str, pathlib.Path, CustomGTFS)):
                 raise ValueError(
-                    "additional_gtfs_files should contain only file paths or CustomGTFS assets. "
+                    "gtfs_files should contain only file paths or CustomGTFS assets. "
                     f"Got {type(path).__name__}: {path!r}."
                 )
             paths.append(path if isinstance(path, CustomGTFS) else str(path))

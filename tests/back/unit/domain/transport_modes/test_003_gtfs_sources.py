@@ -102,7 +102,7 @@ def test_003_gtfs_router_tracks_sources_as_input(tmp_path, monkeypatch):
 
 
 def test_003_gtfs_router_normalizes_additional_gtfs_paths(tmp_path):
-    paths = GTFSRouter.normalize_additional_gtfs_files(
+    paths = GTFSRouter.normalize_gtfs_files(
         [tmp_path / "local.zip", "other.zip"]
     )
 
@@ -113,7 +113,7 @@ def test_003_gtfs_router_rejects_unresolved_additional_gtfs_parameter():
     additional_files = ParameterValue.by_step({1: None, 5: ["event.zip"]})
 
     with pytest.raises(ValueError, match="for_iteration"):
-        GTFSRouter.normalize_additional_gtfs_files(additional_files)
+        GTFSRouter.normalize_gtfs_files(additional_files)
 
 
 def test_003_public_transport_graph_gets_countries_from_actual_zones():

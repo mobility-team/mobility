@@ -74,7 +74,7 @@ def _timetable_file_hashes(modes, scenario, n_steps):
     hashes = {}
     for mode in modes:
         routing = getattr(mode, "routing_parameters", None)
-        sources = getattr(routing, "additional_gtfs_files", None)
+        sources = getattr(routing, "gtfs_files", None)
         if sources is None:
             continue
         for iteration in range(1, n_steps + 2):
@@ -83,7 +83,7 @@ def _timetable_file_hashes(modes, scenario, n_steps):
             )
             if selected is None:
                 continue
-            for source in GTFSRouter.normalize_additional_gtfs_files(selected):
+            for source in GTFSRouter.normalize_gtfs_files(selected):
                 if not isinstance(source, CustomGTFS) and source not in hashes:
                     hashes[source] = GTFSData.file_sha256(source)
     return hashes
