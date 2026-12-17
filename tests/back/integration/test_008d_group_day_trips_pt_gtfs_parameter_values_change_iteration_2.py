@@ -131,9 +131,9 @@ def _build_modes(transport_zones: mobility.TransportZones, gtfs_files, *, conges
         first_intermodal_transfer=synthetic_gtfs_transfer,
         last_intermodal_transfer=synthetic_gtfs_transfer,
         routing_parameters=mobility.PublicTransportRoutingParameters(
-            gtfs_source="files",
-
+gtfs_source="files",
             gtfs_files=gtfs_files,
+            gtfs_max_calendar_distance_years=None,
             max_traveltime=10.0,
             max_perceived_time=10.0,
         ),
