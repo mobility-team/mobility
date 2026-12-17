@@ -455,3 +455,51 @@ present, and diagnostics behave consistently across steps. Survey comparisons
 are a first screen, not a replacement for validation against independent local
 observations. Parameter reports are returned as pandas DataFrames; raw model
 tables use the managed table interface described above.
+
+## Usual workplaces in France and Switzerland
+
+Compare where employed residents work using the final daily plans. By default,
+the comparison selects complete local admin units whose modeled zones are all
+inside the study area's inner zones. Halo-only and partial units are excluded.
+Use `home_local_admin_unit_ids` to select complete units explicitly:
+
+```python
+workplaces = mobility.batch(
+    comparison=mobility.outputs.usual_workplace_comparison(day_trips),
+).compute()["comparison"]
+# Optional selection: mobility.outputs.usual_workplace_comparison(day_trips, home_local_admin_unit_ids=["fr-87085", "ch-1"])
+print(workplaces["pairs"])
+print(workplaces["coverage"])
+```
+
+Each weighted plan contributes its longest work stop, with the earliest step
+breaking ties. The result assumes workers with a work stop represent all
+employed residents; it is not a persistent workplace assignment. Counts are
+scaled separately for each replication before averaging.
+
+For France, the estimate applies the work-plan distribution to INSEE's 2019
+employed-resident count and compares it with MOBPRO 2019. Paris, Lyon and
+Marseille require the whole city or all its arrondissements. A cutout or a
+visibly partial explicit selection is rejected. French job opportunities use
+related census data, so the comparison is not fully independent. You can also
+prepare the reference without a trip run:
+
+```python
+reference = mobility.batch(
+    workplaces=mobility.outputs.asset(mobility.FrenchUsualWorkplaces(["fr-87085"])),
+).compute()["workplaces"]
+```
+
+For Switzerland, model shares use known Swiss work destinations and are scaled
+to the published BFS 2020 domestic total when available. Small source counts
+are suppressed and pooled into other municipalities or other cantons; the
+comparison groups model destinations to the same published categories. A
+suppressed value is not zero. Numeric reference counts and model shares remain
+visible when a suppressed pool makes the total unavailable. Swiss foreign work,
+unmatched Swiss destinations and unknown zones are reported separately.
+
+Check `coverage` before interpreting `pairs`: gaps are unavailable when the
+necessary reference or model coverage is missing. For 600 French employed
+residents, model shares of 70% within the commune and 30% elsewhere produce
+estimates of 420 and 180 people. Existing work flows and daily OD flows remain
+available for their separate uses.

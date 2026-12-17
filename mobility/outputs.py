@@ -8,6 +8,7 @@ from typing import Any
 import pandas as pd
 import polars as pl
 
+from mobility.activities.work.estimated_workplaces import EstimatedWorkplaces
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.scenarios import Scenario
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
@@ -107,6 +108,8 @@ class TableOutput(Output):
         return self.model._planner, getattr(self.model._planner._table_builder, self.kind)(**options), ()
 
     def project(self, value):
+        if self.kind == "plan_steps" and self.options.get("steps") == "last" and self.options.get("columns") is None:
+            value = value.select(pl.exclude("demand_group_id", "demand_subgroup_id"))
         scenario = self.options["scenario"]
         if scenario is not None:
             value = value.filter(pl.col("scenario") == scenario)
@@ -248,6 +251,25 @@ class TransportCostsOutput(Output):
             ) for variant, asset in assets
         ], how="diagonal")
 
+
+
+class UsualWorkplaceComparisonOutput(Output):
+    """Estimate workplaces after binding the selected model inputs."""
+
+    def bind(self):
+        self._validate_model()
+        asset = EstimatedWorkplaces(self.model, self.options["home_local_admin_unit_ids"])
+        return None, None, ((None, asset),)
+
+    def resolve(self, assets):
+        return assets[0][1]._get()
+
+
+def usual_workplace_comparison(model, *, home_local_admin_unit_ids=None):
+    """Compare workplace estimates with French or Swiss reference counts."""
+    return UsualWorkplaceComparisonOutput(
+        "usual_workplace_comparison", model, {"home_local_admin_unit_ids": None if home_local_admin_unit_ids is None else tuple(home_local_admin_unit_ids)}
+    )
 
 class AssetOutput(Output):
     """An independently resolvable Mobility asset."""

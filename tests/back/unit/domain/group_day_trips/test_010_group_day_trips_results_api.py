@@ -5872,3 +5872,59 @@ def test_public_batch_resolves_side_by_side_comparison(tmp_path, monkeypatch):
     }).compute()["comparison"]
     assert set(result["scenario"]) == {"test"}
     assert "relative_gap" in result.columns
+
+
+def test_french_workplace_output_runs_after_final_plan_table(tmp_path, monkeypatch):
+    import mobility
+    from mobility.activities.work import estimated_workplaces
+
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        runs = {}
+        for item in scenarios:
+            run = factory(day_type.value, scenario=item.name, replication=replication)
+            run.frames["plan_steps"] = run.frames["plan_steps"].with_columns(
+                pl.lit(0).alias("demand_subgroup_id"), pl.lit(1).alias("time_seq_id"),
+                pl.lit(1).alias("dest_seq_id"), pl.lit(1).alias("mode_seq_id"),
+                pl.lit(1).alias("seq_step_index"), (pl.col("duration_per_pers") * pl.col("n_persons")).alias("duration"),
+                pl.lit("z1").alias("to"),
+            )
+            runs[item.scenario_id] = run
+        return SimpleNamespace(runs=runs)
+
+    class Fixture(InMemoryAsset):
+        def __init__(self, value, name):
+            self.data = value
+            super().__init__({"name": name})
+        def create_and_get_asset(self):
+            return self.data
+
+    reference = {"pairs": pd.DataFrame({"home": ["fr-87085"], "workplace": ["fr-87085"], "reference_people": [400.]}),
+                 "coverage": pd.DataFrame({"home": ["fr-87085"], "reference_people": [600.], "unresolved_people": [0.]})}
+    class Reference(Fixture):
+        def __init__(self, homes):
+            self.home_communes = tuple(homes)
+            super().__init__(reference, "workplace reference")
+    monkeypatch.setattr(estimated_workplaces, "FrenchUsualWorkplaces", Reference)
+    monkeypatch.setattr(estimated_workplaces, "FrenchWorkOpportunities", lambda: Fixture((None, pd.DataFrame({"active_pop": [600.]}, index=["fr-87085"])), "employment"))
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    zones = _FakeTransportZones(base_folder=tmp_path)
+    zones.frame["local_admin_unit_id"] = "fr-87085"
+    zones.frame["weight"] = [0.5, 0.5]
+    model = PopulationGroupDayTrips(population=SimpleNamespace(transport_zones=zones), modes=[], activities=[], surveys=[])
+    with monkeypatch.context() as planning:
+        planning.setattr(zones, "_get", lambda: pytest.fail("preview must not resolve zones"))
+        mobility.batch(workplaces=mobility.outputs.usual_workplace_comparison(model)).explain()
+    output = mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=["fr-87085"])
+    other = mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=["fr-87085"])
+    results = mobility.batch(workplaces=output, same_workplaces=other, plans=mobility.outputs.plan_steps(model)).compute()
+    assert "demand_group_id" not in results["plans"].collect().columns
+    results["plans"].close()
+    result = results["workplaces"]
+    assert results["same_workplaces"]["pairs"].iloc[0]["model_people"] == 600
+    assert result["pairs"].iloc[0]["model_people"] == 600

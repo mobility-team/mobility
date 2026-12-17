@@ -99,3 +99,5 @@ from .transport.graphs.modified.modifiers import (
 
 from . import outputs
 from .batch import batch
+
+from .activities.work.usual_workplaces import FrenchUsualWorkplaces

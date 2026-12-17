@@ -224,7 +224,13 @@ def build_execution_plan(roots, *, include_descriptions=True):
         raise ValueError("The requested outputs contain a dependency cycle.")
     standalone_by_model = {}
     for node, assets in standalone_assets.items():
-        standalone_by_model.setdefault(id(node.model), []).append((node, assets))
+        # Outputs consuming simulation tables must run after their planner.
+        follows_simulation = any(
+            isinstance(parent, (Metric, ScopedRunTable))
+            for _, asset in assets for parent in nx.ancestors(graph, aliases.get(asset, asset))
+        )
+        model_key = id(None) if follows_simulation else id(node.model)
+        standalone_by_model.setdefault(model_key, []).append((node, assets))
     groups = []
     for planner, requests in simulation_requests.items():
         model = getattr(planner, "model", None)

@@ -485,7 +485,6 @@ class Run:
                 state.demand_groups.select(DEMAND_UNIT_COLS + ["home_zone_id", "csp", "n_cars"]),
                 on=DEMAND_UNIT_COLS,
             )
-            .drop(DEMAND_UNIT_COLS)
             .join(
                 costs,
                 on=["from", "to", "mode"],
