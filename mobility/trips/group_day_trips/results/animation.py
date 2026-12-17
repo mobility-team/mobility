@@ -41,10 +41,13 @@ def _animation_bytes(results, values, *, zone_column, mode, value_type, duration
                 scope_label = getattr(scope, "value", str(scope)).replace("_", " ").capitalize()
             else:
                 scope_label = "Full replanning"
-            change_label = (f"Global delta: {global_gap:+.2%}" if value_type == "modal_share_delta"
+            change_label = (f"Global delta: {global_gap * 100:+.2f} pp" if value_type == "modal_share_delta"
                             else f"Global delta: {global_gap:+,.0f} trips")
-            legend = (f"{_mode_label(mode)} modal share difference" if value_type == "modal_share_delta"
+            legend = (f"{_mode_label(mode)} modal share difference (pp)" if value_type == "modal_share_delta"
                       else f"{_mode_label(mode)} trip count difference")
+            if value_type == "modal_share_delta":
+                frame = frame.with_columns((pl.col("gap") * 100).alias("gap"))
+                limits = tuple(value * 100 for value in limits) if limits is not None else None
             figure = maps.metric(
                 frame, value_column="gap", save_name="modal-share-delta",
                 inner_zones_only=inner_zones_only, labels=labels, width=width, height=height,
@@ -52,7 +55,7 @@ def _animation_bytes(results, values, *, zone_column, mode, value_type, duration
                 legend_label=legend,
                 classify=False, color_continuous_scale=[[0.0, "#44546A"], [0.5, "#FFFFFF"], [1.0, "#D71A1C"]],
                 color_continuous_midpoint=0.0, range_color=limits,
-                colorbar_tickformat=".0%" if value_type == "modal_share_delta" else None,
+                colorbar_tickformat=".0f" if value_type == "modal_share_delta" else None,
             )
             with Image.open(io.BytesIO(figure.to_image(format="png", width=width, height=height))) as image:
                 images.append(image.convert("P", palette=Image.ADAPTIVE))
@@ -71,7 +74,6 @@ def modal_share_delta_animation(
     value_type="modal_share_delta", inner_zones_only=False, color_range=None,
     labels=True, width=1200, height=850, max_labels=30, simplify_tolerance=50.0,
     destination=None, overwrite=False, scenarios=None, show_sensitivity=False,
-    replication_pairs=None,
 ):
     """Declare a batched comparison and render one GIF per scenario and mode."""
     if not isinstance(modes, (list, tuple)) or not modes or not all(isinstance(mode, str) and mode for mode in modes):
@@ -92,16 +94,11 @@ def modal_share_delta_animation(
     common = {
         "by_variable": "mode", "steps": selected_steps, "reference": reference,
         "scenarios": scenarios, "inner_zone_residents_only": False,
-        "replication_pairs": replication_pairs,
     }
     if value_type == "modal_share_delta":
         zone_options = {"normalize_by": "metric_total", "normalize_scope": "zone"}
     else:
         zone_options = {}
-    if isinstance(reference, tuple) and len(reference) == 2 and reference[0] == "scenario":
-        common["reference"] = ("model", builder.results, reference[1], None)
-    elif isinstance(reference, tuple) and len(reference) == 3 and reference[0] == "scenario":
-        common["reference"] = ("model", builder.results, reference[1], reference[2])
     zone_metric = builder.metric("trip_count", by_zone=by_zone, **zone_options, **common)
     global_common = dict(common)
     global_metric = builder.metric(
@@ -121,7 +118,7 @@ def modal_share_delta_animation(
         requested_index = global_values.select(zone_keys).unique().join(
             pl.DataFrame({"mode": list(modes)}), how="cross"
         )
-        pair_keys = ["scenario", "sensitivity_case", "day_type", "step", "replication", "reference_replication"]
+        pair_keys = ["scenario", "sensitivity_case", "day_type", "step", "replication"]
         if "public_transport" in modes:
             is_transit = pl.col("mode").str.contains("public_transport")
             by_zone = global_values.group_by(pair_keys + [zone_column]).agg(
@@ -148,37 +145,29 @@ def modal_share_delta_animation(
         by_mode = global_values.group_by(pair_keys + ["mode"]).agg(
             pl.col("trip_count").sum(), pl.col("reference_value").sum()
         )
+        # Totals must be calculated before adding the combined public-transport row.
+        by_mode = by_mode.with_columns(
+            current_total=pl.col("trip_count").sum().over(pair_keys),
+            reference_total=pl.col("reference_value").sum().over(pair_keys),
+        )
+        if "public_transport" in modes:
+            transit = by_mode.group_by(pair_keys).agg(
+                pl.when(pl.col("mode").str.contains("public_transport"))
+                .then(pl.col("trip_count")).otherwise(0.0).sum().alias("trip_count"),
+                pl.when(pl.col("mode").str.contains("public_transport"))
+                .then(pl.col("reference_value")).otherwise(0.0).sum().alias("reference_value"),
+                pl.col("current_total").first(), pl.col("reference_total").first(),
+            ).with_columns(pl.lit("public_transport").alias("mode"))
+            by_mode = pl.concat([by_mode.filter(pl.col("mode") != "public_transport"), transit],
+                                how="diagonal_relaxed")
         if value_type == "modal_share_delta":
-            by_mode = by_mode.with_columns(
-                current_total=pl.col("trip_count").sum().over(pair_keys),
-                reference_total=pl.col("reference_value").sum().over(pair_keys),
-            )
-            if "public_transport" in modes:
-                transit = by_mode.group_by(pair_keys).agg(
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("trip_count")).otherwise(0.0).sum().alias("trip_count"),
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("reference_value")).otherwise(0.0).sum().alias("reference_value"),
-                    pl.col("current_total").first(), pl.col("reference_total").first(),
-                ).with_columns(pl.lit("public_transport").alias("mode"))
-                by_mode = pl.concat([by_mode.filter(pl.col("mode") != "public_transport"), transit],
-                                    how="diagonal_relaxed")
-            by_mode = by_mode.with_columns(
-                (pl.when(pl.col("current_total") > 0)
-                 .then(pl.col("trip_count") / pl.col("current_total")).otherwise(0.0)
-                 - pl.when(pl.col("reference_total") > 0)
-                 .then(pl.col("reference_value") / pl.col("reference_total")).otherwise(0.0))
-                .alias("global_gap")
-            )
+            gap = (pl.when(pl.col("current_total") > 0)
+                   .then(pl.col("trip_count") / pl.col("current_total")).otherwise(0.0)
+                   - pl.when(pl.col("reference_total") > 0)
+                   .then(pl.col("reference_value") / pl.col("reference_total")).otherwise(0.0))
         else:
-            if "public_transport" in modes:
-                transit = by_mode.group_by(pair_keys).agg(
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("trip_count")).otherwise(0.0).sum().alias("trip_count"),
-                    pl.when(pl.col("mode").str.contains("public_transport")).then(pl.col("reference_value")).otherwise(0.0).sum().alias("reference_value"),
-                ).with_columns(pl.lit("public_transport").alias("mode"))
-                by_mode = pl.concat([by_mode.filter(pl.col("mode") != "public_transport"), transit],
-                                    how="diagonal_relaxed")
-            by_mode = by_mode.with_columns(
-                (pl.col("trip_count") - pl.col("reference_value")).alias("global_gap")
-            )
+            gap = pl.col("trip_count") - pl.col("reference_value")
+        by_mode = by_mode.with_columns(gap.alias("global_gap"))
         keys = ["scenario", "sensitivity_case", "day_type", "step", "mode"]
         global_gaps = by_mode.group_by(keys).agg(pl.col("global_gap").mean())
         return (requested_index.join(zone_values, on=zone_keys + ["mode"], how="left")

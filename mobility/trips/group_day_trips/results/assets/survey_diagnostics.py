@@ -53,7 +53,7 @@ class SurveyReferenceComparison(InMemoryAsset):
         self.time_bin_breaks = time_bin_breaks
 
         inputs = {
-            "version": 5,
+            "version": 6,
             "plan_steps": plan_steps,
             "reference_plan_steps": reference_plan_steps,
             "transport_zones": transport_zones,
@@ -270,7 +270,7 @@ class SurveyReferenceMarginal(InMemoryAsset):
         self.marginal_columns = list(marginal_columns)
 
         inputs = {
-            "version": 5,
+            "version": 6,
             "comparison": comparison,
             "marginal_columns": tuple(self.marginal_columns),
         }
@@ -297,8 +297,9 @@ class SurveyReferenceMarginal(InMemoryAsset):
             .with_columns(
                 gap=pl.col("model_value") - pl.col("reference_value"),
                 relative_gap=(
-                    (pl.col("model_value") - pl.col("reference_value"))
-                    / pl.col("reference_value").abs().clip(1e-12)
+                    pl.when(pl.col("reference_value") != 0)
+                    .then((pl.col("model_value") - pl.col("reference_value")) / pl.col("reference_value"))
+                    .otherwise(None)
                 ),
             )
         )

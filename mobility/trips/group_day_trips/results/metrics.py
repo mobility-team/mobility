@@ -193,6 +193,7 @@ class GroupDayTripsResultMetrics:
         query: dict,
         compute,
         compute_iteration=None,
+        require_completed_steps=False,
     ) -> Metric:
         """Declare one persisted result and its iteration-level calculation."""
         selected_iterations = self.results.selected_iterations(
@@ -210,6 +211,7 @@ class GroupDayTripsResultMetrics:
             compute=compute,
             selected_iterations=selected_iterations,
             compute_iteration=compute_iteration,
+            require_completed_steps=require_completed_steps,
         )
         return metric
 
@@ -240,25 +242,23 @@ class GroupDayTripsResultMetrics:
         min_share: float | None = None,
         max_line_width: float = 8.0,
         min_line_width: float = 0.1,
-        replication_pairs: list[tuple[int, int]] | None = None,
-        relative_delta: bool = False,
+        change: str = "absolute",
+        _require_completed_steps: bool = False,
     ) -> Metric | RenderedRequest:
         """Declare a metric table or plot for later execution."""
-        if type(relative_delta) is not bool:
-            raise TypeError("relative_delta must be a boolean.")
-        if relative_delta and reference_view != "gap":
-            raise ValueError("relative_delta requires reference_view='gap'.")
-        if relative_delta and name == "trip_count" and normalize_by == "metric_total":
-            raise ValueError("relative_delta is not available for modal share.")
-        if isinstance(reference, tuple) and len(reference) == 3 and reference[0] == "scenario":
-            reference = ("model", self.results, reference[1], reference[2])
-        if (isinstance(reference, tuple) and len(reference) == 2 and reference[0] == "scenario"):
-            reference = ("model", self.results, reference[1], None)
-        if isinstance(reference, tuple) and len(reference) == 4 and reference[0] == "model":
+        if isinstance(reference, tuple) and reference and reference[0] == "model":
+            raise ValueError("Model references have been removed; use a scenario reference within this model.")
+        if change not in {"absolute", "relative"}:
+            raise ValueError("change must be 'absolute' or 'relative'.")
+        if change == "relative" and reference_view != "gap":
+            raise ValueError("Relative change requires reference_view='gap'.")
+        if change == "relative" and name == "trip_count" and normalize_by == "metric_total":
+            raise ValueError("Modal shares use percentage-point differences.")
+        if isinstance(reference, tuple) and len(reference) in (2, 3) and reference[0] == "scenario":
             from .model_comparison import model_comparison
             return model_comparison(
-                self, name, reference=reference, replication_pairs=replication_pairs,
-                relative_delta=relative_delta, by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
+                self, name, reference=reference,
+                change=change, by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
                 normalize_scope=normalize_scope, reference_view=reference_view,
                 inner_zone_residents_only=inner_zone_residents_only, steps=steps,
                 home_zone_ids=home_zone_ids, csp=csp, modes=modes, output=output,
@@ -267,10 +267,8 @@ class GroupDayTripsResultMetrics:
                 n_largest=n_largest, min_value=min_value, min_share=min_share,
                 max_line_width=max_line_width, min_line_width=min_line_width,
             )
-        if replication_pairs is not None:
-            raise ValueError("replication_pairs requires a model reference.")
-        if relative_delta:
-            raise ValueError("relative_delta requires a scenario or model reference.")
+        if change == "relative":
+            raise ValueError("Relative change requires a scenario reference.")
         if name == "mean_utility":
             from .mean_utility import mean_utility
             return mean_utility(
@@ -282,6 +280,7 @@ class GroupDayTripsResultMetrics:
                 scenarios=scenarios, width=width, height=height, labels=labels,
                 n_largest=n_largest, min_value=min_value, min_share=min_share,
                 max_line_width=max_line_width, min_line_width=min_line_width,
+                require_completed_steps=_require_completed_steps,
             )
         validate_output(output)
         if per_replication and (reference is not None or output != "table"):
@@ -380,6 +379,7 @@ class GroupDayTripsResultMetrics:
                 query=metric_query,
                 compute=compute,
                 compute_iteration=compute_iteration,
+                require_completed_steps=_require_completed_steps,
             )
             metric.step_scoped = allocation_only or not self.results.uses_last_iteration(steps)
             # Keep one value per seed and group until all lanes have run. This
@@ -1547,8 +1547,9 @@ class GroupDayTripsResultMetrics:
             .with_columns(
                 gap=pl.col(metric_column) - pl.col(reference_column),
                 relative_gap=(
-                    (pl.col(metric_column) - pl.col(reference_column))
-                    / pl.col(reference_column).abs().clip(1e-12)
+                    pl.when(pl.col(reference_column) != 0)
+                    .then((pl.col(metric_column) - pl.col(reference_column)) / pl.col(reference_column))
+                    .otherwise(None)
                 ),
             )
         )

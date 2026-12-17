@@ -5,7 +5,6 @@ from typing import Any
 import plotly.graph_objects as go
 import polars as pl
 
-from mobility.runtime.assets.resolver import asset_resolution_context, get_current_asset_resolver
 from mobility.runtime.parameter_values import (
     SensitivityCase,
 )
@@ -15,6 +14,7 @@ from mobility.trips.group_day_trips.results.metrics import (
     MetricName,
 )
 from mobility.trips.group_day_trips.results.assets.person_metrics import SCOPE_COLUMNS
+from mobility.trips.group_day_trips.results.paired import paired_values
 
 
 class SensitivityResult:
@@ -145,51 +145,17 @@ class GroupDayTripsSensitivityAnalysis:
             )
 
         spec = METRIC_SPECS[name]
-        by_zone = kwargs.get("by_zone")
-        by_variable = kwargs.get("by_variable")
         normalize_by = kwargs.get("normalize_by")
-        normalize_scope = kwargs.get("normalize_scope")
-        inner_zone_residents_only = kwargs.get("inner_zone_residents_only", False)
-        iterations = kwargs.get("steps", "last")
-        metric_column = GroupDayTripsResultMetrics._metric_column(
-            spec.quantity,
-            normalize_by,
-        )
+        metric_column = GroupDayTripsResultMetrics._metric_column(spec.quantity, normalize_by)
         results = self.setup
         if day_type != results.day_type or list(self.scenarios) != list(results.scenarios):
             raise ValueError("Sensitivity analysis must use the configured day type and scenarios.")
         if list(self.cases) != list(results.sensitivity_cases):
             raise ValueError("Sensitivity analysis must use the configured sensitivity cases.")
-        values = results._metric_builder.metric(
-            name,
-            output="table",
-            **kwargs,
+        per_replication_values = results._metric_builder.metric(
+            name, output="table", per_replication=True, _require_completed_steps=True, **kwargs
         ).get()
-        zone_columns = GroupDayTripsResultMetrics._zone_columns(by_zone)
-        zone_column = zone_columns[0] if len(zone_columns) == 1 else None
-        variable_column = (
-            GroupDayTripsResultMetrics._variable_column(by_variable)
-            if by_variable is not None
-            else None
-        )
-        group_columns = zone_columns + ([variable_column] if variable_column is not None else [])
-        with asset_resolution_context(get_current_asset_resolver()):
-            per_replication_values = results._metric_builder._metric_by_replication(
-                quantity=spec.quantity,
-                quantity_column=spec.quantity_column,
-                metric_column=metric_column,
-                group_columns=group_columns,
-                zone_column=zone_column,
-                normalize_by=normalize_by,
-                normalize_scope=normalize_scope,
-                inner_zone_residents_only=inner_zone_residents_only,
-                iterations=iterations,
-            )
-        table = self._with_base_gap(
-            values,
-            per_replication_values=per_replication_values,
-            metric_column=metric_column,
-        )
+        table = self._with_base_gap(per_replication_values, metric_column=metric_column)
         result = SensitivityResult(table, metric_column=metric_column)
         if output == "tornado":
             return result.plot_tornado()
@@ -213,113 +179,50 @@ class GroupDayTripsSensitivityAnalysis:
             )
         return pl.DataFrame(rows)
 
-    def _with_base_gap(
-        self,
-        values: pl.DataFrame,
-        *,
-        per_replication_values: pl.DataFrame,
-        metric_column: str,
-    ) -> pl.DataFrame:
-        """Compare every sensitivity case to the base case within each scenario."""
-        std_column = f"{metric_column}_std"
+    def _with_base_gap(self, per_replication_values: pl.DataFrame, *, metric_column: str) -> pl.DataFrame:
+        """Compare each case with the base for every replication and group."""
         reference_column = f"{metric_column}_reference"
-        excluded_columns = {
-            "sensitivity_case",
-            metric_column,
-            std_column,
-            "n_replications",
-        }
-        join_columns = [
-            column
-            for column in values.columns
-            if column not in excluded_columns
-        ]
-        dimension_columns = [
-            column
-            for column in per_replication_values.columns
-            if column not in SCOPE_COLUMNS + [metric_column]
-        ]
-        pairing_columns = [
-            "scenario",
-            "day_type",
-            "step",
-            "replication",
-        ] + dimension_columns
-        paired_output_columns = [
-            "scenario",
-            "sensitivity_case",
-            "day_type",
-            "step",
-        ] + dimension_columns
-        base_rows = (
-            values
-            .filter(pl.col("sensitivity_case") == "base")
-            .select(join_columns + [pl.col(metric_column).alias(reference_column)])
+        dimensions = [column for column in per_replication_values.columns
+                      if column not in SCOPE_COLUMNS + [metric_column]]
+        scope = ["scenario", "day_type", "step"]
+        pair_keys = scope + ["replication", *dimensions]
+        output_keys = ["scenario", "sensitivity_case", "day_type", "step", *dimensions]
+        base = per_replication_values.filter(pl.col("sensitivity_case") == "base").select(
+            *pair_keys, pl.col(metric_column).alias(reference_column)
         )
-        sensitivity_rows = values.filter(pl.col("sensitivity_case") != "base")
-        output_columns = [
-            column
-            for column in sensitivity_rows.columns
-            if column not in {"n_replications"}
-        ]
-        if "n_replications" in sensitivity_rows.columns:
-            output_columns.append("n_replications")
-
-        base_replications = (
-            per_replication_values
-            .filter(pl.col("sensitivity_case") == "base")
-            .select(pairing_columns + [pl.col(metric_column).alias(reference_column)])
-        )
-        sensitivity_replications = per_replication_values.filter(
-            pl.col("sensitivity_case") != "base"
-        )
-        paired_gaps = (
-            sensitivity_replications
-            .join(base_replications, on=pairing_columns, how="inner")
-            .with_columns(
-                paired_gap=pl.col(metric_column) - pl.col(reference_column),
+        paired = []
+        for case in self.cases:
+            if case is None:
+                continue
+            actual = per_replication_values.filter(pl.col("sensitivity_case") == case.case_id).select(
+                *pair_keys, metric_column
             )
-            .group_by(paired_output_columns)
+            all_values = pl.concat([actual.select(pair_keys), base.select(pair_keys)]).unique()
+            domain = all_values.select(scope + ["replication"]).unique()
+            if dimensions:
+                groups = all_values.select(scope + dimensions).unique()
+                domain = domain.join(groups, on=scope, how="inner")
+            paired.append(
+                paired_values(domain, actual, base, keys=pair_keys,
+                              value=metric_column, reference_value=reference_column)
+                .with_columns(pl.lit(case.case_id).alias("sensitivity_case"))
+            )
+        return (
+            pl.concat(paired, how="diagonal_relaxed").group_by(output_keys)
             .agg(
-                pl.col("paired_gap").mean().alias("gap"),
-                pl.col("paired_gap").std().alias("gap_std"),
-                pl.col("replication").n_unique().cast(pl.UInt32).alias("n_paired_replications"),
+                pl.col(metric_column).mean(),
+                pl.col(metric_column).std().alias(f"{metric_column}_std"),
+                pl.col(reference_column).mean(),
+                pl.col("gap").mean(), pl.col("gap").std().alias("gap_std"),
+                pl.col("relative_gap").mean(), pl.col("relative_gap").std().alias("relative_gap_std"),
+                pl.col("replication").n_unique().cast(pl.UInt32).alias("n_pairs"),
+                pl.col("relative_gap").count().cast(pl.UInt32).alias("n_relative_pairs"),
             )
-        )
-
-        joined = (
-            sensitivity_rows
-            .join(base_rows, on=join_columns, how="left")
-            .join(paired_gaps, on=paired_output_columns, how="left")
+            .with_columns(pl.col("n_pairs").alias("n_replications"))
             .join(self._metadata(), on="sensitivity_case", how="left")
-            .with_columns(
-                relative_gap=(
-                    pl.col("gap")
-                    / pl.col(reference_column).abs().clip(1e-12)
-                ),
-            )
-        )
-        if "n_replications" in joined.columns:
-            joined = (
-                joined
-                .with_columns(pl.col("n_paired_replications").alias("n_replications"))
-                .drop("n_paired_replications")
-            )
-
-        return joined.select(
-            [
-                "scenario",
-                "sensitivity_case",
-                "parameter",
-                "parameter_name",
-                "variation",
-                "variation_type",
-                "variation_value",
-            ]
-            + [
-                column
-                for column in output_columns
-                if column not in {"scenario", "sensitivity_case"}
-            ]
-            + [reference_column, "gap", "gap_std", "relative_gap"]
+            .select("scenario", "sensitivity_case", "parameter", "parameter_name", "variation",
+                    "variation_type", "variation_value", "day_type", "step", *dimensions,
+                    metric_column, f"{metric_column}_std", "n_replications", reference_column,
+                    "gap", "gap_std", "relative_gap", "relative_gap_std", "n_pairs", "n_relative_pairs")
+            .sort(output_keys)
         )

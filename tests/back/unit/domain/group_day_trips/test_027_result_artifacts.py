@@ -398,8 +398,8 @@ def test_animation_encodes_selected_frames_without_writing_files(monkeypatch):
     with Image.open(io.BytesIO(gif)) as result:
         assert result.n_frames == 2
         assert result.info["duration"] == 250
-    assert titles == ["Iteration 1\nFull replanning\nGlobal delta: +5.00%",
-                      "Iteration 2\nFull replanning\nGlobal delta: +10.00%"]
+    assert titles == ["Iteration 1\nFull replanning\nGlobal delta: +5.00 pp",
+                      "Iteration 2\nFull replanning\nGlobal delta: +10.00 pp"]
 
 
 def test_animation_frames_show_replanning_scope_and_trip_count(monkeypatch):

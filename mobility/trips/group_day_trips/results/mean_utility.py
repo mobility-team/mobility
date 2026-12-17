@@ -12,7 +12,7 @@ def mean_utility(
     builder, *, by_zone, by_variable, normalize_by, normalize_scope, reference, reference_view,
     inner_zone_residents_only, steps, home_zone_ids, csp, modes, output, show_sensitivity,
     per_replication, scenarios, width, height, labels, n_largest, min_value, min_share,
-    max_line_width, min_line_width,
+    max_line_width, min_line_width, require_completed_steps=False,
 ):
     """Plan one weighted utility result from the selected saved plans."""
     validate_output(output)
@@ -84,6 +84,7 @@ def mean_utility(
                "home_zone_ids": home_filter, "csp": csp_filter, "scenarios": scenarios,
                "per_replication": per_replication},
         compute=calculate, selected_iterations=selected_steps,
+        require_completed_steps=require_completed_steps,
     )
     if output == "table":
         return metric

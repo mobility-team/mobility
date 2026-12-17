@@ -409,6 +409,13 @@ class SimulationRunner:
                 )
             ]
             simulation_inputs = self._simulation_inputs(pending)
+            # Comparisons must distinguish an empty group from an unavailable
+            # step. Record completion from the cohort callback, not table rows.
+            strict_inputs = {
+                asset_graph_key(item)
+                for request in pending if getattr(request, "require_completed_steps", False)
+                for item in self._simulation_inputs([request])
+            }
             if simulation_inputs:
                 contexts = [
                     context
@@ -435,7 +442,9 @@ class SimulationRunner:
                         # turn this request into a read of discarded history.
                         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
                         self.resolver.release_in_memory_asset(coordinator)
+                        completed_steps = set()
                         def consume_lane_step(iteration, step_result):
+                            completed_steps.add(iteration)
                             previous_coordinator = getattr(self.resolver, "result_coordinator", None)
                             previous_tables = getattr(self.resolver, "lane_scoped_tables", None)
                             self.resolver.result_coordinator = coordinator
@@ -495,6 +504,14 @@ class SimulationRunner:
                             requests=coordinator_requests,
                         )
                         coordinator.get(step_consumer=consume_lane_step, requirements=requirements)
+                        strict_steps = {
+                            iteration for request in coordinator_requests
+                            if asset_graph_key(request) in strict_inputs
+                            for iteration in request.selected_iterations
+                        }
+                        missing_steps = sorted(strict_steps - completed_steps)
+                        if missing_steps:
+                            raise ValueError(f"A comparison run did not complete required steps {missing_steps}.")
                         self.resolver.shared_asset_keys.discard(asset_graph_key(coordinator))
                         self.resolver.release_in_memory_asset(coordinator)
                     for request in live_requests:
@@ -507,6 +524,11 @@ class SimulationRunner:
                     live_consumed.update(asset_graph_key(request) for request in live_requests)
                     if table_dependencies.keys() - (dependency_values.keys() | table_values.keys()):
                         raise RuntimeError("The simulation runner produced no rows for a metric dependency.")
+                elif strict_inputs and any(coordinator is not None for coordinator in coordinators):
+                    raise RuntimeError(
+                        "Cannot verify completed steps for this comparison: "
+                        "a simulation cohort does not support step callbacks."
+                    )
 
             for iteration in selected_iterations:
                 try:

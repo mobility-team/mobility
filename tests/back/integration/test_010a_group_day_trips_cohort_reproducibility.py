@@ -57,6 +57,7 @@ class _TestResultScope(_GroupDayTripsScope):
 
     def __init__(self, *, model, **kwargs):
         self._model = model
+        self.parameters = model.parameters
         super().__init__(**kwargs)
         self.tables = self._table_builder
         self.metrics = self._metric_builder
@@ -67,6 +68,17 @@ class _TestResultScope(_GroupDayTripsScope):
 
     def _validate_model_scope(self):
         self._model._validate_model_scope()
+
+
+def test_result_scope_exposes_model_replication_seeds():
+    parameters = GroupDayTripsParameters(run=GroupDayTripsRunParameters(seeds=[108, 109]))
+    model = SimpleNamespace(parameters=parameters)
+    scope = _TestResultScope(
+        model=model, run=lambda *args, **kwargs: None, day_type="weekday",
+        expanded_scenarios=[Scenario(name="default")], n_replications=2,
+    )
+    assert scope.parameters is parameters
+    assert [scope.parameters.run.seed_for_replication(replication) for replication in scope.replications] == [108, 109]
 
 
 def make_setup(test_data, *, n_steps=2, n_replications=1, record_events=False, sensitivity=False, congestion=False):
