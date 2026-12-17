@@ -469,6 +469,87 @@ def test_metric_counts_replication_with_no_matching_trips(tmp_path, grouped):
     assert metric["n_replications"].to_list() == [2]
 
 
+def test_metric_total_share_is_undefined_for_zero_replication():
+    values = pl.DataFrame({
+        "scenario": ["default", "default", "default", "default"],
+        "sensitivity_case": ["base"] * 4,
+        "day_type": ["weekday"] * 4,
+        "step": [1] * 4,
+        "replication": [0, 0, 1, 1],
+        "mode": ["car", "walk", "car", "walk"],
+        "trip_count": [0.0, 0.0, 0.0, 2.0],
+    })
+    shares = GroupDayTripsResultMetrics._with_metric_total_share_by_replication(
+        values, denominator_columns=[], group_columns=["mode"],
+        value_column="trip_count", output_column="share",
+    ).sort(["replication", "mode"])
+    assert shares["share"].to_list() == [None, None, 0.0, 1.0]
+
+
+def test_zero_trip_run_keeps_counts_and_immobility(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run.frames["plan_steps"] = run.frames["plan_steps"].with_columns(pl.lit(0).alias("activity_seq_id"))
+    for step, frame in run._iteration_plan_steps.items():
+        run._iteration_plan_steps[step] = frame.with_columns(pl.lit(0).alias("activity_seq_id"))
+    count = resolve_for_test(results.metrics.trip_count())
+    immobility = resolve_for_test(results.metrics.immobility())
+    assert count["trip_count"].to_list() == [0.0]
+    assert immobility["p_immobility"].to_list() == [1.0, 1.0]
+    assert "No trips were represented" in caplog.text
+
+
+def test_incomplete_stay_home_rows_do_not_trigger_zero_trip_warning(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run._iteration_plan_steps[2] = run._iteration_plan_steps[2].head(1).with_columns(
+        pl.lit(0).alias("activity_seq_id")
+    )
+    with pytest.raises(ValueError, match="do not account for the represented population"):
+        resolve_for_test(results.metrics.trip_count(steps=2))
+    assert "No trips were represented" not in caplog.text
+
+
+def test_modal_share_evolution_keeps_zero_trip_shares_undefined(tmp_path):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+        pl.lit(0).alias("activity_seq_id")
+    )
+    shares = resolve_for_test(results.metrics.modal_share_evolution(steps=1, modes=["car"]))
+    assert shares["n_trips"].to_list() == [0.0]
+    assert shares["modal_share"].to_list() == [None]
+
+
+def test_zero_trip_warning_is_once_per_scope_in_batch(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+        pl.lit(0).alias("activity_seq_id")
+    )
+    results.get_all(
+        count=results.metrics.trip_count(steps=1),
+        immobility=results.metrics.immobility(steps=1),
+    )
+    warnings = [record for record in caplog.records if "No trips were represented" in record.message]
+    assert len(warnings) == 1
+    assert "weekday" in warnings[0].message and "replication 0" in warnings[0].message
+
+
+def test_zero_trip_coverage_allows_rounding_for_large_weights(tmp_path, caplog):
+    results = _results(tmp_path, replication=0)
+    run = results.first_run
+    run.frames["demand_groups"] = run.frames["demand_groups"].with_columns(
+        (pl.col("n_persons") * 1e9).alias("n_persons")
+    )
+    run._iteration_plan_steps[1] = run._iteration_plan_steps[1].with_columns(
+        pl.lit(0).alias("activity_seq_id"),
+        (pl.col("n_persons") * 1e9 + 0.1).alias("n_persons"),
+    )
+    resolve_for_test(results.metrics.trip_count(steps=1))
+    assert "No trips were represented" in caplog.text
+
+
 def test_final_trip_counts_use_allocation_without_final_costs(tmp_path, monkeypatch):
     results = _results(tmp_path, replication=0)
     run = results.first_run
@@ -3303,11 +3384,13 @@ def test_od_flow_mode_counts_include_empty_replications(tmp_path):
     results = _results(tmp_path, n_replications=2)
     for context in results.run_contexts:
         if context.replication == 1:
-            context.run._iteration_plan_steps[1] = context.run._iteration_plan_steps[1].head(0)
+            context.run._iteration_plan_steps[1] = context.run._iteration_plan_steps[1].with_columns(
+                pl.lit(0).alias("activity_seq_id"), pl.lit("stay_home").alias("mode")
+            )
     values = resolve_for_test(results.metrics.od_flows(mode="count", steps=1)).sort("mode")
-    assert values["mode"].to_list() == ["car", "walk"]
-    assert values["count"].to_list() == [0.5, 0.5]
-    assert values["n_replications"].to_list() == [2, 2]
+    assert values["mode"].to_list() == ["car", "stay_home", "walk"]
+    assert values["count"].to_list() == [0.5, 1.0, 0.5]
+    assert values["n_replications"].to_list() == [2, 2, 2]
 
 
 def test_origin_destination_metric_plot_uses_flow_map_helper(tmp_path, monkeypatch):

@@ -2212,7 +2212,9 @@ class GroupDayTripsResultMetrics:
             values
             .with_columns(total=pl.col(value_column).sum().over(total_scope_columns))
             .with_columns(
-                pl.col(value_column).truediv(pl.col("total").clip(1e-12)).alias(output_column)
+                pl.when(pl.col("total") != 0)
+                .then(pl.col(value_column) / pl.col("total"))
+                .otherwise(None).alias(output_column)
             )
             .select(SCOPE_COLUMNS + list(group_columns) + [output_column])
         )
