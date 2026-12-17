@@ -86,7 +86,7 @@ surveys = [
 ]
 ```
 
-Each country in the population needs survey data. If a project adds a custom survey parser, keep that parser in the project repository and pass the resulting survey object to Mobility.
+Provide exactly one survey for each country in the population. For example, choose either EMP or ENTD for France, rather than both. Surveys for countries outside the study area are ignored with a warning. If a project adds a custom survey parser, keep that parser in the project repository and pass the resulting survey object to Mobility.
 
 Population, admin units, activity opportunities, and public-transport sources are country-specific data inputs. The shared model only needs the normalized tables and the matching `country` code for each study-area part.
 
