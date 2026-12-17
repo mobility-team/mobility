@@ -4514,9 +4514,6 @@ class RunMetrics:
             getattr(compare_with.run, "table", None)
         ):
             reference_run = compare_with.run
-        elif callable(getattr(compare_with, "run", None)):
-            day_type = "weekday" if self.results.is_weekday else "weekend"
-            reference_run = compare_with.run(day_type)
         else:
             reference_run = compare_with
 

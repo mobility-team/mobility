@@ -32,6 +32,7 @@ This example deliberately stays small:
 ```python
 import dotenv
 import mobility
+from mobility.group_day_trips import outputs
 
 dotenv.load_dotenv()
 
@@ -60,6 +61,13 @@ population_trips = mobility.PopulationGroupDayTrips(
         mobility.OtherActivity(population=population),
     ],
     surveys=[survey],
+    outputs={
+        "trip_count_by_mode": outputs.trip_count(by_variable="mode"),
+        "plan_steps": outputs.plan_steps(),
+        "od_flow_plot": outputs.trip_count(
+            by_zone=["origin_zone", "destination_zone"], output="plot",
+        ),
+    },
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(n_steps=1),
         mode_sequences=mobility.GroupDayTripsModeSequenceParameters(
@@ -68,27 +76,11 @@ population_trips = mobility.PopulationGroupDayTrips(
     ),
 )
 
-# Run the weekday model.
-weekday_run = population_trips.run("weekday")
-weekday_plan_steps = weekday_run.table("plan_steps")
-
-# Use population_trips.results(...) as the main entry point for indicators.
-weekday_results = population_trips.results("weekday")
-trip_count_by_mode = weekday_results.metrics.trip_count(
-    by_variable="mode",
-    steps="last",
-    output="table",
-).get()
-
-# Plot origin-destination flows between transport zones.
-od_flow_plot = weekday_results.metrics.trip_count(
-    by_zone=["origin_zone", "destination_zone"],
-    steps="last",
-    output="plot",
-)
-
-# Get a report of the parameters used by the model.
-parameters_report = weekday_run.parameters_dataframe()
+# Calculate all requested outputs together.
+results = population_trips.get()
+trip_count_by_mode = results["trip_count_by_mode"]
+weekday_plan_steps = results["plan_steps"]
+od_flow_plot = results["od_flow_plot"]
 ```
 
 ## What The Example Does
@@ -143,45 +135,49 @@ activities=[
 
 The activities describe the reasons why people make trips.
 
-### Run Weekday Trips
+### Request Outputs
 
 ```python
-weekday_run = population_trips.run("weekday")
+requested_outputs = {
+    "trip_count_by_mode": outputs.trip_count(by_variable="mode"),
+    "plan_steps": outputs.plan_steps(),
+    "od_flow_plot": outputs.trip_count(
+        by_zone=["origin_zone", "destination_zone"], output="plot",
+    ),
+}
 ```
 
-`PopulationGroupDayTrips` is the main workflow object. It brings together the population, modes, activities, surveys, scenarios, and run parameters.
+Pass this dictionary to `PopulationGroupDayTrips` along with the population,
+modes, activities, survey and run parameters. The object declares the work;
+creating it does not run the simulation.
 
 ### Read Outputs
 
 ```python
-weekday_plan_steps = weekday_run.table("plan_steps")
-weekday_results = population_trips.results("weekday")
-trip_count_by_mode = weekday_results.metrics.trip_count(
-    by_variable="mode",
-    steps="last",
-    output="table",
-).get()
-parameters_report = weekday_run.parameters_dataframe()
+results = population_trips.get()
+weekday_plan_steps = results["plan_steps"]
+trip_count_by_mode = results["trip_count_by_mode"]
+od_flow_plot = results["od_flow_plot"]
 ```
 
 These outputs are useful for a first check:
 
 - `weekday_plan_steps` contains the simulated plan steps,
-- `weekday_results` contains indicators, diagnostics, and tables for the weekday model,
+- `results` contains the requested weekday outputs,
 - `trip_count_by_mode` contains one first indicator table,
-- `parameters_report` lists the parameters used by the run.
+- `od_flow_plot` shows trips between zones.
 
-This page keeps `weekday_run` only to inspect raw plan steps and the parameter report. For indicators, diagnostics, and scenario comparison, use `population_trips.results(...)`.
+The requests execute together. `weekday_plan_steps` owns temporary files;
+call `.collect()` to read a Polars DataFrame or `.save(path)` to keep it.
 
 ## What To Expect
 
 A successful quickstart gives you:
 
 - a `weekday_plan_steps` table with simulated plan steps,
-- a `weekday_results` object for indicators, diagnostics, and tables,
+- a `results` dictionary containing the requested outputs,
 - a `trip_count_by_mode` table with the number of trips by mode,
 - an `od_flow_plot` object showing origin-destination flows,
-- a `parameters_report` table for traceability.
 
 The exact numbers depend on the data and parameters used on your machine. For a first check, focus on whether the workflow runs, the result tables contain rows, and the main indicators have a plausible order of magnitude.
 
@@ -191,7 +187,6 @@ One documentation run of this quickstart, using explicit data folders and 1000 s
 
 ```text
 weekday_plan_steps shape: 1458 rows x 23 columns
-parameters_report shape: 276 rows x 14 columns
 ```
 
 The same run produced this `trip_count_by_mode` table:

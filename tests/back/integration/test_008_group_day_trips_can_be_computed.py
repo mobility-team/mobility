@@ -1,3 +1,5 @@
+
+from mobility.group_day_trips import outputs
 import pytest
 
 import mobility
@@ -59,6 +61,7 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
     )
 
     group_day_trips = PopulationGroupDayTrips(
+        outputs={"plan_steps": outputs.plan_steps()},
         population=pop,
         modes=[car_mode, walk_mode, bicycle_mode, public_transport_mode],
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=pop)],
@@ -80,6 +83,8 @@ def test_008_group_day_trips_can_be_computed(test_data, gtfs_sources_folder):
         ),
     )
 
-    plan_steps = group_day_trips.run("weekday").table("plan_steps")
-
-    assert plan_steps.height > 0
+    plan_steps = group_day_trips.get()["plan_steps"]
+    try:
+        assert plan_steps.collect().height > 0
+    finally:
+        plan_steps.close()

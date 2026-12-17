@@ -4,7 +4,7 @@ from copy import deepcopy
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, PrivateAttr, model_serializer, model_validator
 
 from mobility.runtime.assets.asset import Asset
 
@@ -23,6 +23,14 @@ class SensitivityCase(BaseModel):
     variation_type: Literal["values", "relative", "absolute"] | None = None
     variation_value: Any = None
     variation_label: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler, info):
+        data = handler(self)
+        if info.context and info.context.get("asset_hash"):
+            data.pop("parameter_label", None)
+            data.pop("variation_label", None)
+        return data
 
     @property
     def is_base(self) -> bool:
@@ -45,11 +53,22 @@ class SensitivityValue(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True, frozen=True)
 
     value: Any
-    name: str
+    name: str | None = None
     label: str | None = None
     variation_type: Literal["values", "relative", "absolute"]
     variation_values: tuple[Any, ...]
     variation_labels: tuple[str, ...] | None = None
+    # Used only to detect one unnamed input reused at different locations.
+    # Private attributes are not serialized into asset or checkpoint identities.
+    _unnamed_source: Any = PrivateAttr(default=None)
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler, info):
+        data = handler(self)
+        if info.context and info.context.get("asset_hash"):
+            data.pop("label", None)
+            data.pop("variation_labels", None)
+        return data
 
     @classmethod
     def values(
@@ -57,7 +76,7 @@ class SensitivityValue(BaseModel):
         value: Any,
         values: list[Any] | tuple[Any, ...],
         *,
-        name: str,
+        name: str | None = None,
         label: str | None = None,
         labels: list[str] | tuple[str, ...] | None = None,
     ) -> "SensitivityValue":
@@ -77,7 +96,7 @@ class SensitivityValue(BaseModel):
         value: Any,
         changes: list[float] | tuple[float, ...],
         *,
-        name: str,
+        name: str | None = None,
         label: str | None = None,
         labels: list[str] | tuple[str, ...] | None = None,
     ) -> "SensitivityValue":
@@ -97,7 +116,7 @@ class SensitivityValue(BaseModel):
         value: Any,
         changes: list[float] | tuple[float, ...],
         *,
-        name: str,
+        name: str | None = None,
         label: str | None = None,
         labels: list[str] | tuple[str, ...] | None = None,
     ) -> "SensitivityValue":
@@ -118,11 +137,11 @@ class SensitivityValue(BaseModel):
         *,
         variation_type: Literal["values", "relative", "absolute"],
         variation_values: tuple[Any, ...],
-        name: str,
+        name: str | None,
         label: str | None,
         labels: list[str] | tuple[str, ...] | None,
     ) -> "SensitivityValue":
-        if not name:
+        if name == "":
             raise ValueError("SensitivityValue.name should not be empty.")
         if not variation_values:
             raise ValueError("SensitivityValue needs at least one variation value.")
@@ -154,6 +173,11 @@ class SensitivityValue(BaseModel):
 
     def cases(self) -> list[SensitivityCase]:
         """Return sensitivity cases generated from this value."""
+        if self.name is None:
+            raise ValueError(
+                "This sensitivity value has no parameter identity. "
+                "Name it explicitly or use it in a supported model parameter."
+            )
         cases = []
         for index, variation_value in enumerate(self.variation_values):
             if self.variation_labels is not None:
@@ -164,7 +188,7 @@ class SensitivityValue(BaseModel):
                 SensitivityCase(
                     case_id=f"{self.name}_{index + 1}",
                     parameter_name=self.name,
-                    parameter_label=self.label or self.name,
+                    parameter_label=self.label or self._default_parameter_label(),
                     variation_type=self.variation_type,
                     variation_value=variation_value,
                     variation_label=variation_label,
@@ -195,9 +219,18 @@ class SensitivityValue(BaseModel):
             return deepcopy(value)
         return value
 
-    @staticmethod
-    def _default_variation_label(value: Any) -> str:
+    def _default_parameter_label(self) -> str:
+        parts = self.name.split(".")
+        if len(parts) == 1:
+            return self.name.replace("_", " ")
+        owner = parts[0].replace("_", " ").capitalize()
+        parameter = parts[-1].replace("_", " ")
+        return f"{owner} · {parameter}"
+
+    def _default_variation_label(self, value: Any) -> str:
         if isinstance(value, (int, float)):
+            if self.variation_type == "relative":
+                return f"{value * 100:+g}%"
             if value > 0:
                 return f"+{value:g}"
             return f"{value:g}"
@@ -602,6 +635,58 @@ def collect_parameter_value_scenarios(value: Any) -> set[str]:
         return set()
 
     return collect(value)
+
+
+def bind_sensitivity_names(value: Any, path: str, *, _unnamed_paths=None) -> Any:
+    """Copy parameter values and name unnamed sensitivities by their location.
+
+    Scenario and step alternatives belong to the same logical parameter, so
+    they deliberately receive the same path. Explicit names remain unchanged.
+    """
+    if _unnamed_paths is None:
+        _unnamed_paths = {}
+    if isinstance(value, SensitivityValue):
+        if value.name is not None:
+            return value
+        previous = _unnamed_paths.setdefault(id(value), path)
+        if previous != path:
+            raise ValueError(
+                f"The same unnamed sensitivity value occurs at {previous!r} and {path!r}. "
+                "Give it an explicit name to vary both parameters together."
+            )
+        bound = value.model_copy(update={"name": path})
+        bound._unnamed_source = value if value._unnamed_source is None else value._unnamed_source
+        return bound
+    if isinstance(value, ParameterValue):
+        return value.model_copy(update={
+            "values_by_scenario": {
+                scenario: {
+                    step: bind_sensitivity_names(item, path, _unnamed_paths=_unnamed_paths)
+                    for step, item in points.items()
+                }
+                for scenario, points in value.values_by_scenario.items()
+            }
+        })
+    if isinstance(value, BaseModel):
+        return value.model_copy(update={
+            field: bind_sensitivity_names(
+                getattr(value, field), f"{path}.{field}", _unnamed_paths=_unnamed_paths,
+            )
+            for field in value.__class__.model_fields
+        })
+    if isinstance(value, dict):
+        return {
+            key: bind_sensitivity_names(item, f"{path}.{key}", _unnamed_paths=_unnamed_paths)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple, set)):
+        if any(item.name is None for item in collect_sensitivity_values(value)):
+            raise ValueError(
+                f"An unnamed sensitivity under {path!r} is in a sequence. "
+                "Give it an explicit name so its identity does not depend on order."
+            )
+        return value
+    return value
 
 
 def collect_sensitivity_values(value: Any) -> list[SensitivityValue]:

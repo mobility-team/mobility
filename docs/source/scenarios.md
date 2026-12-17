@@ -9,8 +9,7 @@ In Mobility, a scenario can change parameters by scenario name and by iteration.
 ## Declare Scenarios
 
 ```python
-scenarios = mobility.Scenarios(
-    [
+scenarios = [
         mobility.Scenario(
             name="default",
             title="Reference",
@@ -22,13 +21,18 @@ scenarios = mobility.Scenarios(
             description="Adds a distance cost to car trips.",
             reference="default",
         ),
-    ]
-)
+]
 ```
 
 Scenario names appear in output folders and result tables, so short names are easier to use. The title and description can be longer and more readable.
 
-`reference` is optional. When you use it, it should point to another declared scenario, usually `default`. It is metadata for reports and scenario manifests. In metric calls, you still choose the comparison explicitly with `reference=("scenario", "default")`.
+`reference` is optional. When you use it, it should point to another declared scenario, usually `default`. An enabled scenario must reference an enabled scenario. In metric calls, you still choose the comparison explicitly with `reference=("scenario", "default")`.
+
+All enabled scenarios run together. Set `enabled=False` to keep a scenario and
+its parameter values declared while leaving it out of a run. At least one
+scenario must be enabled. Parameter values for undeclared scenario names raise
+an error; the `default` parameter value is always allowed as a fallback. If
+you omit `scenarios`, Mobility runs the `default` scenario.
 
 ## Change A Parameter By Scenario
 
@@ -89,8 +93,7 @@ reuses it for later runs with the same inputs.
 This example declares a reference and a car-cost scenario, changes car distance cost from iteration 5, runs both scenarios, then compares final distance by mode.
 
 ```python
-scenarios = mobility.Scenarios(
-    [
+scenarios = [
         mobility.Scenario(
             name="default",
             title="Reference",
@@ -102,8 +105,7 @@ scenarios = mobility.Scenarios(
             description="Adds 0.20 euro per kilometre to car distance cost from iteration 5.",
             reference="default",
         ),
-    ]
-)
+]
 
 car = mobility.CarMode(
     transport_zones,
@@ -123,12 +125,11 @@ Pass `scenarios=scenarios` and the scenario-aware `car` mode to `PopulationGroup
 
 ## Run And Read Several Scenarios
 
-Each results request selects the scenarios, sensitivity cases and replications
-that make up an experiment. Scenarios and sensitivity cases share candidate
-plans within each selected replication; different replications keep separate
-choice sets. Behavior, costs and results remain separate for each member. The
-experiment's members are fixed when it is created. Define sensitivity cases in
-the model setup before requesting them.
+`PopulationGroupDayTrips` simulates the supplied scenarios together. It also
+includes the sensitivity cases declared in the model inputs. Scenarios and
+sensitivity cases share candidate plans within each replication; different
+replications keep separate choice sets. Behavior, costs and results remain
+separate for each member.
 
 Adding a scenario or sensitivity case creates a different cohort
 and can introduce new shared plans or change the coordinated search. Results for an existing member can therefore
@@ -136,28 +137,52 @@ change when the experiment's members change, even if that member's own inputs
 and seed remain the same. Keep the cohort fixed when comparing repeated results.
 
 ```python
-results = population_trips.results(
-    "weekday",
-    scenarios=["default", "car_distance_cost"],
+from mobility.group_day_trips import outputs
+
+population_trips = mobility.PopulationGroupDayTrips(
+    population=population,
+    modes=[car],
+    activities=activities,
+    surveys=[survey],
+    scenarios=scenarios,
+    parameters=mobility.GroupDayTripsParameters(
+        run=mobility.GroupDayTripsRunParameters(n_steps=5),
+    ),
+    outputs={
+        "distance_gap": outputs.travel_distance(
+            by_variable="mode", reference=("scenario", "default"), output="plot",
+        ),
+    },
 )
+results = population_trips.get()
+distance_gap = results["distance_gap"]
 ```
 
-The two selected scenarios run together. A direct `run(...)` request creates a
-one-member experiment. Its results can differ from those of a member of a larger
-experiment because the shared candidate pool is different.
-
-Then compare indicators:
-
-```python
-results.metrics.travel_distance(
-    by_variable="mode",
-    steps="last",
-    reference=("scenario", "default"),
-    output="plot",
-)
-```
+The two selected scenarios run together. Results can differ from those of a
+scenario simulated alone because the shared candidate pool is different.
 
 With a scenario reference, the result is a gap by mode. A positive gap means the selected scenario has a higher value than the reference for that row. A negative gap means it has a lower value.
+
+## Sensitivity within scenarios
+
+To vary a parameter in every selected scenario, wrap its base value:
+
+```python
+cost_constant = mobility.SensitivityValue.relative(3.0, changes=[-0.2, 0.2])
+```
+
+When used in a supported mode or activity parameter, Mobility derives a name
+from its location. For example, a car generalized-cost constant becomes
+`car.generalized_cost.cost_constant`. The base, −20% and +20% cases run with
+each scenario and seed. Variations change one parameter at a time; they are
+not combined with each other. Supply the same explicit `name` on compatible
+values when they should vary together.
+
+Request `outputs.trip_count(by_variable="mode", output="plot",
+show_sensitivity=True)` to show each scenario and case as a separate series.
+The default plot shows the base case only; tables retain all cases. Display
+choices do not change the simulated cohort. Inspect `population_trips.explain()`
+before `get()` to see the cases and number of cohort members.
 
 ## Practical Advice
 

@@ -10,6 +10,7 @@ from mobility.runtime.parameter_values import (
     ParameterValue,
     SensitivityCase,
     SensitivityValue,
+    bind_sensitivity_names,
     resolve_parameter_values,
 )
 from pydantic import BaseModel, ConfigDict, Field
@@ -72,6 +73,7 @@ class Activity(InMemoryAsset):
             owner_name=f"Activity({name})",
         )
 
+        parameters = bind_sensitivity_names(parameters, f"activity.{name}")
         self.name = name
         self.has_opportunities = has_opportunities
         self.is_anchor = is_anchor

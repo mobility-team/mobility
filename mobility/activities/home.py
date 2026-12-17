@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated, List
 
 from pydantic import Field
-from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
+from mobility.runtime.parameter_values import ParameterValue, SensitivityValue, bind_sensitivity_names
 from mobility.runtime.validation_types import UnitIntervalFloat
 
 from mobility.activities.activity import Activity, ActivityParameters
@@ -34,6 +34,16 @@ class HomeActivity(Activity):
             },
             owner_name="HomeActivity",
         )
+
+        # The public stay-home input also populates the legacy value-of-time
+        # field. They are one logical parameter, not two sensitivity cases.
+        if parameters.value_of_time_v2 is parameters.value_of_time_stay_home:
+            value = bind_sensitivity_names(
+                parameters.value_of_time_stay_home, "activity.home.value_of_time_stay_home",
+            )
+            parameters = parameters.model_copy(update={
+                "value_of_time_stay_home": value, "value_of_time_v2": value,
+            })
 
         super().__init__(
             name="home",

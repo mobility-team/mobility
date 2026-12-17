@@ -3,7 +3,8 @@ import pathlib
 import pytest
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.runtime.parameter_values import ParameterValue
+from mobility.runtime.parameter_values import ParameterValue, SensitivityValue
+from mobility.transport.costs.path.path_travel_costs import _bind_mode_modifier_sensitivities
 from mobility.runtime.scenarios import collect_parameter_value_changes
 from mobility.transport.costs.parameters.generalized_cost_parameters import (
     GeneralizedCostParameters,
@@ -16,6 +17,28 @@ from mobility.transport.modes.bicycle import BicycleMode
 from mobility.transport.modes.car import CarMode
 from mobility.transport.modes.core.osm_capacity_parameters import OSMCapacityParameters
 from mobility.trips.group_day_trips.core.run import _road_geometry_hashes
+
+
+def test_unnamed_modifier_sensitivity_gets_a_stable_mode_path():
+    modifier = speed_modifier.LimitedSpeedZonesModifier(
+        "speed-zones.gpkg", max_speed=SensitivityValue.relative(30.0, [-0.2]),
+    )
+    bound = _bind_mode_modifier_sensitivities("car", [modifier])[0]
+    sensitivity = bound.parameters.max_speed
+    assert modifier.parameters.max_speed.name is None
+    assert sensitivity.name == "car.modifiers.limited_speed_zones.max_speed"
+    assert bound.for_iteration(1, sensitivity_case=sensitivity.cases()[0]).max_speed == pytest.approx(24.0)
+
+
+def test_duplicate_modifier_types_require_explicit_sensitivity_names():
+    modifiers = [
+        speed_modifier.LimitedSpeedZonesModifier(
+            path, max_speed=SensitivityValue.relative(30.0, [-0.2]),
+        )
+        for path in ("a.gpkg", "b.gpkg")
+    ]
+    with pytest.raises(ValueError, match="explicit sensitivity names"):
+        _bind_mode_modifier_sensitivities("car", modifiers)
 
 
 def test_road_geometry_changes_invalidate_modifier_and_run_identity(tmp_path):

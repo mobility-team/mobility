@@ -185,8 +185,8 @@ class GroupDayTripsPeriodParameters(BaseModel):
         bool,
         Field(
             default=False,
-            title="Weekday and weekend simulation",
-            description="Whether to simulate a weekend day in addition to the weekday.",
+            title="Weekend simulation",
+            description="Whether a model can simulate a weekend day.",
         ),
     ]
     weekday_weight: Annotated[

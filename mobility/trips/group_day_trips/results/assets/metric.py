@@ -57,7 +57,7 @@ class Metric(FileAsset):
         inputs = {
             # Result reductions include empty seeds and normalize each seed
             # before averaging, so older metric files must be recomputed.
-            "version": 6,
+            "version": 7,
             "name": name,
             "dependencies": tuple(dependencies),
             "query": query,
@@ -68,7 +68,7 @@ class Metric(FileAsset):
 
     def get(self):
         """Resolve this metric as a single requested result."""
-        return self.results.get_all(result=self)["result"]
+        return self.results._execute_requests({"result": self})["result"]
 
     def get_cached_asset(self) -> pl.DataFrame | pl.LazyFrame:
         """Load the metric table previously computed for this exact query."""

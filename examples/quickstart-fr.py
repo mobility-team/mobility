@@ -1,5 +1,6 @@
 import dotenv
 import mobility
+from mobility.group_day_trips import outputs
 
 dotenv.load_dotenv()
 
@@ -28,6 +29,13 @@ population_trips = mobility.PopulationGroupDayTrips(
         mobility.OtherActivity(population=population),
     ],
     surveys=[survey],
+    outputs={
+        "trip_count_by_mode": outputs.trip_count(by_variable="mode"),
+        "plan_steps": outputs.plan_steps(),
+        "od_flow_plot": outputs.trip_count(
+            by_zone=["origin_zone", "destination_zone"], output="plot",
+        ),
+    },
     parameters=mobility.GroupDayTripsParameters(
         run=mobility.GroupDayTripsRunParameters(n_steps=1),
         mode_sequences=mobility.GroupDayTripsModeSequenceParameters(
@@ -36,24 +44,8 @@ population_trips = mobility.PopulationGroupDayTrips(
     ),
 )
 
-# Run the weekday model.
-weekday_run = population_trips.run("weekday")
-weekday_plan_steps = weekday_run.table("plan_steps")
-
-# Use population_trips.results(...) as the main entry point for indicators.
-weekday_results = population_trips.results("weekday")
-trip_count_by_mode = weekday_results.metrics.trip_count(
-    by_variable="mode",
-    steps="last",
-    output="table",
-).get()
-
-# Plot origin-destination flows between transport zones.
-od_flow_plot = weekday_results.metrics.trip_count(
-    by_zone=["origin_zone", "destination_zone"],
-    steps="last",
-    output="plot",
-)
-
-# Get a report of the parameters used by the model.
-parameters_report = weekday_run.parameters_dataframe()
+# Calculate all requested outputs together.
+results = population_trips.get()
+trip_count_by_mode = results["trip_count_by_mode"]
+weekday_plan_steps = results["plan_steps"]
+od_flow_plot = results["od_flow_plot"]

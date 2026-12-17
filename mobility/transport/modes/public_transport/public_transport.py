@@ -2,7 +2,7 @@ import logging
 
 from typing import List
 
-from mobility.runtime.parameter_values import SensitivityCase, resolve_parameter_values
+from mobility.runtime.parameter_values import SensitivityCase, bind_sensitivity_names, resolve_parameter_values
 from mobility.spatial.transport_zones import TransportZones
 from mobility.transport.modes.core.transport_mode import TransportMode, TransportModeParameters
 from mobility.transport.modes.core.mode_registry import ModeRegistry
@@ -87,6 +87,12 @@ class PublicTransportMode(TransportMode):
                 "explicit `gtfs_reference_date` and `gtfs_sources_folder`."
             )
 
+        mode_name = (
+            f'{first_leg_mode.inputs["parameters"].name}/public_transport/'
+            f'{last_leg_mode.inputs["parameters"].name}'
+        )
+        routing_parameters = bind_sensitivity_names(routing_parameters, f"{mode_name}.routing")
+
         travel_costs = PublicTransportTravelCosts(
             transport_zones=transport_zones,
             parameters=routing_parameters,
@@ -124,11 +130,7 @@ class PublicTransportMode(TransportMode):
             last_parameters=last_leg_mode.inputs["generalized_cost"].inputs["parameters"],
         )
 
-        name = (
-            first_leg_mode.inputs["parameters"].name
-            + "/public_transport/"
-            + last_leg_mode.inputs["parameters"].name
-        )
+        name = mode_name
         vehicle = first_leg_mode.inputs["parameters"].vehicle
 
         if last_leg_mode.inputs["parameters"].name != first_leg_mode.inputs["parameters"].name:
