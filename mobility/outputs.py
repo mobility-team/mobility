@@ -165,6 +165,7 @@ class SurveyReferencePopulationCoverageOutput(Output):
         reference = PopulationWeightedSurveyReferenceSteps(
             population=self.model.population, survey_plan_assets=survey_assets,
             is_weekday=self.model.day_type == "weekday",
+            exhaustive_fallback=True,
         )
         return None, None, ((None, reference),)
 
@@ -174,7 +175,12 @@ class SurveyReferencePopulationCoverageOutput(Output):
             coverage.group_by("home_zone_id")
             .agg(
                 pl.col("n_persons").filter(pl.col("support") == "exact").sum().alias("exact_match_population"),
-                pl.col("n_persons").filter(pl.col("support") == "fallback").sum().alias("fallback_population"),
+                pl.col("n_persons").filter(pl.col("support").is_in(
+                    ["fallback", "fallback_car_ownership", "fallback_country"]
+                )).sum().alias("fallback_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback").sum().alias("fallback_city_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback_car_ownership").sum().alias("fallback_car_ownership_population"),
+                pl.col("n_persons").filter(pl.col("support") == "fallback_country").sum().alias("fallback_country_population"),
                 pl.col("n_persons").filter(pl.col("support") == "uncovered").sum().alias("uncovered_population"),
             )
             .sort("home_zone_id")
@@ -238,14 +244,27 @@ def survey_reference_population_coverage(model):
     return SurveyReferencePopulationCoverageOutput("survey_reference_population_coverage", model, {})
 
 
+def _survey_comparison_options(options):
+    """Route survey comparisons through the survey metric reduction."""
+    comparison = options.get("compare_with")
+    if comparison == "survey":
+        if options.get("reference") is not None or "reference_view" in options:
+            raise ValueError("Use compare_with without the old reference or reference_view arguments.")
+        options.pop("compare_with")
+        options["_survey_comparison"] = True
+    elif comparison is None:
+        options.pop("compare_with", None)
+    return options
+
+
 def trip_count(model, *, scenario=None, steps="last", **options):
     """Count trips for a selected scenario and simulation step."""
-    return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **options})
+    return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
 
 
 def travel_time(model, *, scenario=None, steps="last", **options):
     """Calculate travel time for a selected scenario and simulation step."""
-    return MetricOutput("travel_time", model, {"scenario": scenario, "steps": steps, **options})
+    return MetricOutput("travel_time", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
 
 
 def plan_steps(model, *, scenario=None, steps="last", columns=None):
@@ -277,7 +296,7 @@ def parameters(model, *, recursive=True):
 
 def travel_distance(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
     """Calculate represented travel distance."""
-    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
+    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **_survey_comparison_options(options)}})
 
 
 def cost(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):

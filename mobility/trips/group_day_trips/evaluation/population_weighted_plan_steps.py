@@ -36,13 +36,18 @@ def _get_demand_groups(population: Any) -> pl.DataFrame:
 
 
 def _weight_reference_observations(
-    observations: pl.DataFrame, *, pool_city_categories: bool = False
+    observations: pl.DataFrame, *, pool_city_categories: bool = False,
+    pool_csp: bool = False, pool_car_ownership: bool = False,
 ) -> pl.DataFrame:
     """Normalize original respondent-day weights within each source segment."""
     segment_keys = ["survey_name", "country", "city_category", "csp", "n_cars"]
     day_keys = [*segment_keys, "individual_id", "day_id"]
     if pool_city_categories:
         segment_keys = [key for key in segment_keys if key != "city_category"]
+    if pool_csp:
+        segment_keys.remove("csp")
+    if pool_car_ownership:
+        segment_keys.remove("n_cars")
     # Count each respondent-day weight once, then apply it to every trip step.
     day_weights = (
         observations.group_by(day_keys)
@@ -214,10 +219,13 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         population: Any,
         survey_plan_assets: SurveyPlanAssets,
         is_weekday: bool,
+        exhaustive_fallback: bool = False,
     ) -> None:
         self.population = population
+        self.survey_plan_assets = survey_plan_assets
         self.reference_plan_assets = survey_plan_assets.get_reference_plan_assets_by_survey()
         self.is_weekday = is_weekday
+        self.exhaustive_fallback = exhaustive_fallback
         project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
         cache_path = (
             project_folder
@@ -226,7 +234,7 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         )
         super().__init__(
             {
-                "version": 2,
+                "version": 3 if exhaustive_fallback else 2,
                 "population": population,
                 "reference_plan_assets": self.reference_plan_assets,
                 "is_weekday": is_weekday,
@@ -235,6 +243,15 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         )
         self.unsupported_demand_cache_path = self.cache_path.with_name(
             f"{self.cache_path.stem}_support.parquet"
+        )
+
+    def full_population_reference(self):
+        """Use the broader fallback for full-population comparison outputs."""
+        return PopulationWeightedSurveyReferenceSteps(
+            population=self.population,
+            survey_plan_assets=self.survey_plan_assets,
+            is_weekday=self.is_weekday,
+            exhaustive_fallback=True,
         )
 
     def get_cached_asset(self) -> pl.LazyFrame:
@@ -274,25 +291,41 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
             ],
             how="diagonal_relaxed",
         )
-        segment_keys = ["country", "city_category", "csp", "n_cars"]
-        pooled_keys = ["country", "csp", "n_cars"]
-        exact = _weight_reference_observations(observations)
-        pooled = _weight_reference_observations(observations, pool_city_categories=True)
-        exact_segments = exact.select(segment_keys).unique()
-        pooled_segments = pooled.select(pooled_keys).unique()
-        exact_demand = demand_groups.join(exact_segments, on=segment_keys, how="semi")
-        missing_demand = demand_groups.join(exact_segments, on=segment_keys, how="anti")
-        fallback_demand = missing_demand.join(pooled_segments, on=pooled_keys, how="semi")
-        uncovered_demand = missing_demand.join(pooled_segments, on=pooled_keys, how="anti")
-
-        # Keep the demand group's category in pooled rows, rather than the
-        # category of the respondent whose day supplies its reference.
-        exact_weighted = exact_demand.join(exact, on=segment_keys, how="inner")
-        fallback_weighted = fallback_demand.join(
-            pooled.drop("city_category"), on=pooled_keys, how="inner"
+        if self.exhaustive_fallback:
+            observations = observations.filter(pl.col("pondki").is_finite() & (pl.col("pondki") > 0))
+        # Broaden the pool in order, always keeping the configured country.
+        levels = [
+            ("exact", ["country", "city_category", "csp", "n_cars"], {}),
+            ("fallback", ["country", "csp", "n_cars"], {"pool_city_categories": True}),
+        ]
+        if self.exhaustive_fallback:
+            levels.extend([
+                ("fallback_car_ownership", ["country", "n_cars"],
+                 {"pool_city_categories": True, "pool_csp": True}),
+                ("fallback_country", ["country"],
+                 {"pool_city_categories": True, "pool_csp": True, "pool_car_ownership": True}),
+            ])
+        remaining = demand_groups
+        weighted_parts = []
+        coverage_parts = []
+        for label, keys, options in levels:
+            reference = _weight_reference_observations(observations, **options)
+            segments = reference.select(keys).unique()
+            matched = remaining.join(segments, on=keys, how="semi")
+            remaining = remaining.join(segments, on=keys, how="anti")
+            # Retain the population group's attributes when using pooled days.
+            dropped = [column for column in ("city_category", "csp", "n_cars") if column not in keys]
+            weighted_parts.append(matched.join(reference.drop(dropped), on=keys, how="inner"))
+            coverage_parts.append(
+                matched.group_by("home_zone_id").agg(pl.col("n_persons").sum())
+                .with_columns(support=pl.lit(label))
+            )
+        coverage_parts.append(
+            remaining.group_by("home_zone_id").agg(pl.col("n_persons").sum())
+            .with_columns(support=pl.lit("uncovered"))
         )
         weighted = (
-            pl.concat([exact_weighted, fallback_weighted], how="diagonal_relaxed")
+            pl.concat(weighted_parts, how="diagonal_relaxed")
             .with_columns(n_persons=pl.col("n_persons") * pl.col("p_plan"))
             .select(
                 [
@@ -303,16 +336,7 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
                 ]
             )
         )
-        coverage = pl.concat(
-            [
-                frame.group_by("home_zone_id").agg(pl.col("n_persons").sum())
-                .with_columns(support=pl.lit(label))
-                for label, frame in (
-                    ("exact", exact_demand), ("fallback", fallback_demand),
-                    ("uncovered", uncovered_demand),
-                )
-            ]
-        ).sort(["home_zone_id", "support"])
+        coverage = pl.concat(coverage_parts).sort(["home_zone_id", "support"])
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
         weighted.write_parquet(self.cache_path)
         coverage.write_parquet(self.unsupported_demand_cache_path)

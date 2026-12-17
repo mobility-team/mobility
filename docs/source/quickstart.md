@@ -71,12 +71,19 @@ population_trips = mobility.PopulationGroupDayTrips(
 # Calculate all requested outputs together.
 results = mobility.batch(
     trip_count_by_mode=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+    mode_share=mobility.outputs.trip_count(
+        population_trips, by_variable="mode",
+        normalize_by="metric_total", compare_with="survey",
+    ),
+    survey_coverage=mobility.outputs.survey_reference_population_coverage(population_trips),
     plan_steps=mobility.outputs.plan_steps(population_trips),
     od_flow_plot=mobility.outputs.trip_count(
         population_trips, by_zone=["origin_zone", "destination_zone"], output="plot",
     ),
 ).compute()
 trip_count_by_mode = results["trip_count_by_mode"]
+print(results["mode_share"])
+print(results["survey_coverage"])
 weekday_plan_steps = results["plan_steps"]
 od_flow_plot = results["od_flow_plot"]
 ```
@@ -138,6 +145,11 @@ The activities describe the reasons why people make trips.
 ```python
 batch = mobility.batch(
     trip_count_by_mode=mobility.outputs.trip_count(population_trips, by_variable="mode"),
+    mode_share=mobility.outputs.trip_count(
+        population_trips, by_variable="mode",
+        normalize_by="metric_total", compare_with="survey",
+    ),
+    survey_coverage=mobility.outputs.survey_reference_population_coverage(population_trips),
     plan_steps=mobility.outputs.plan_steps(population_trips),
     od_flow_plot=mobility.outputs.trip_count(
         population_trips, by_zone=["origin_zone", "destination_zone"], output="plot",
@@ -153,6 +165,8 @@ Create the model first, then declare outputs in a batch. Neither step runs the s
 results = batch.compute()
 weekday_plan_steps = results["plan_steps"]
 trip_count_by_mode = results["trip_count_by_mode"]
+print(results["mode_share"])
+print(results["survey_coverage"])
 od_flow_plot = results["od_flow_plot"]
 ```
 
@@ -165,6 +179,14 @@ These outputs are useful for a first check:
 
 The requests execute together. `weekday_plan_steps` owns temporary files;
 call `.collect()` to read a Polars DataFrame or `.save(path)` to keep it.
+
+`mode_share` compares the model with EMP 2018–2019, the survey used to supply
+activity schedules. The gap is in percentage points. This one-step example
+uses only car, walking and cycling. Survey trips whose modes lack a configured
+mapping appear under `other`, which can include public transport.
+`survey_coverage` shows how many residents were matched directly and how many
+use pooled survey days. Use this example to check the workflow and see how
+mode availability affects the comparison.
 
 ## What To Expect
 

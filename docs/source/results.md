@@ -131,6 +131,47 @@ include modeled and expected values or probabilities, while scalar views return
 a column named for the requested view. `epsilon` defaults to `1e-9` for
 calibration and trip-count loss and `1e-12` for entropy.
 
+## Comparing trip metrics with the input survey
+
+Use `compare_with="survey"` with `trip_count`, `travel_distance` or
+`travel_time` to see model and survey values in the same table. Mobility uses
+the configured survey for each country and the model's day type.
+
+```python
+results = mobility.batch(
+    trip_rate=mobility.outputs.trip_count(
+        day_trips, normalize_by="person_count", compare_with="survey",
+    ),
+    coverage=mobility.outputs.survey_reference_population_coverage(day_trips),
+).compute()
+```
+
+In the example, `trip_rate` is in trips per resident of the study population.
+The signed gap is the model value minus the survey value. The relative gap is
+that difference divided by the survey value, or null when the survey value is
+zero. For `normalize_by="metric_total"`, both shares are fractions and
+`gap_pp` is their difference in percentage points.
+
+The coverage table is numeric and has one row per home zone. Mobility first
+tries the same urban-area category, socio-professional category and household
+car ownership. It then pools across urban-area categories, across both urban-area
+and socio-professional categories, or across the whole country for that day
+type. The coverage table gives the represented population at each level.
+
+The current survey preparation builds diaries from trip records and does not
+retain observed stay-home days. The reference therefore uses the survey's
+separate immobility estimates by country, socio-professional category and day
+type. The `reference_uses_immobility_estimate` column identifies this case.
+This estimates travel for the represented population; it is not the same as
+weighting all observed respondent days. The immobility data
+have no separate estimate for each urban-area and car ownership group.
+If eligible survey days or required immobility estimates are unavailable,
+the survey value and gap are null and `reference_status` indicates the reason.
+
+The table gives the source and its role. Matching the input survey shows how
+closely the model reproduces a source used to supply activity schedules.
+It is a comparison of the model with that input.
+
 ## Comparing scenarios
 
 Compare scenarios within one configured model using a scenario reference:
