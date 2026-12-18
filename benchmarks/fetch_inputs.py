@@ -1,92 +1,138 @@
-"""Download and verify the pinned source files for a benchmark case."""
+"""Download the selected sources and record a benchmark input snapshot."""
 
 import argparse
-import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
-from benchmarks.cache import INPUT_FOLDERS
+import mobility
+
+from benchmarks.cache import file_sha256, input_path
+from benchmarks.cases.sources import CASE_SOURCES, COMMON_SOURCES
 from mobility.config import setup_ssl_truststore
 from mobility.runtime.io.download_file import download_file
+from mobility.spatial.osm.geofabrik_extract import GeofabrikExtract
 
 
-DEFAULT_MANIFEST = Path(__file__).with_name("input-manifest.json")
+CI_RESTORE = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "ci_input_bundle.py"
 
 
-def fetch_inputs(manifest_path: Path, case_name: str, output: Path) -> None:
-    """Publish a new bundle only after every requested source passes its checksum."""
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    entries = manifest.get("cases", {}).get(case_name)
-    if manifest.get("format") != 1 or not entries:
-        raise ValueError(f"No supported input manifest entries for {case_name!r} in {manifest_path}.")
-    if output.exists():
-        raise FileExistsError(f"A file or directory already exists at {output}. Choose a new bundle directory.")
+def _download_extract(source, package):
+    # Resolve the cache name and marker using the Mobility revision in this checkout.
+    previous = os.environ.get("MOBILITY_PACKAGE_DATA_FOLDER")
+    os.environ["MOBILITY_PACKAGE_DATA_FOLDER"] = str(package)
+    try:
+        extract = GeofabrikExtract(source)
+        if extract.cache_path.exists():
+            raise FileExistsError(f"Benchmark input already staged: {extract.cache_path}")
+        mobility.batch(extract=mobility.outputs.asset(extract)).compute()
+        return [extract.cache_path, extract.hash_path]
+    finally:
+        if previous is None:
+            os.environ.pop("MOBILITY_PACKAGE_DATA_FOLDER", None)
+        else:
+            os.environ["MOBILITY_PACKAGE_DATA_FOLDER"] = previous
 
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix="mobility-inputs-", dir=output.parent) as temp:
-        temp_dir = Path(temp)
-        bundle = temp_dir / "bundle"
-        bundle.mkdir()
-        downloads = {}
-        seen = set()
-        for entry in entries:
-            path = entry["path"]
-            parts = path.split("/")
-            if (
-                len(parts) < 2 or parts[0] not in INPUT_FOLDERS
-                or any(part in {"", ".", ".."} or "\\" in part or ":" in part for part in parts)
-                or path.casefold() in seen
-            ):
-                raise ValueError(f"Invalid or duplicate benchmark input path {path!r}.")
-            seen.add(path.casefold())
-            destination = bundle.joinpath(*parts)
+
+def _copy_input(source, destination):
+    if destination.exists():
+        raise FileExistsError(f"Benchmark input already staged: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+
+
+def _stage_archive_members(download, output, folder, members):
+    paths = []
+    with ZipFile(download) as archive:
+        for member in members:
+            destination = output / input_path(f"{folder.as_posix()}/{member}")
             destination.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as source, destination.open("xb") as file:
+                shutil.copyfileobj(source, file)
+            paths.append(destination)
+    return paths
 
-            inline_text = entry.get("inline_text")
-            member = entry.get("archive_member")
-            if inline_text is not None:
-                if not isinstance(inline_text, str) or member is not None:
-                    raise ValueError(f"Invalid inline source definition for {path!r}.")
-                destination.write_bytes(inline_text.encode("utf-8"))
-            else:
-                url = entry["source"]
-                if not url.startswith("https://"):
-                    raise ValueError(f"Missing HTTPS download URL or inline data for {path!r}.")
-                if url not in downloads:
-                    downloads[url] = download_file(url, temp_dir / f"download-{len(downloads)}")
-                download = downloads[url]
-                if member is None:
-                    shutil.copyfile(download, destination)
+
+def fetch_inputs(case_name: str, output: Path, recipe_path: Path | None = None) -> None:
+    """Record the actual source checksums in a new bundle for this case."""
+    if recipe_path is None:
+        common, cases = COMMON_SOURCES, CASE_SOURCES
+    else:
+        recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
+        if recipe.get("format") != 2:
+            raise ValueError(f"Unsupported input recipe format in {recipe_path}.")
+        common, cases = recipe.get("common", []), recipe.get("cases", {})
+    if case_name not in cases:
+        raise ValueError(f"No input sources for case {case_name!r}.")
+    entries = common + cases[case_name]
+    output = output.resolve()
+    output.mkdir(parents=True)
+
+    snapshots = []
+    package = output / "package"
+    try:
+        with TemporaryDirectory(prefix="mobility-fetch-") as temp:
+            for index, entry in enumerate(entries):
+                source = entry["source"]
+                if not isinstance(source, str) or not source.startswith("https://"):
+                    raise ValueError(f"Benchmark sources require an HTTPS URL: {source!r}.")
+                kind = entry.get("kind", "file")
+                if kind == "geofabrik_extract":
+                    paths = _download_extract(source, package)
+                elif kind == "ci_bundle":
+                    download = download_file(source, Path(temp) / f"source-{index}")
+                    # The standard restore validates the release manifest and cache identities.
+                    restored = Path(temp) / f"restored-{index}"
+                    subprocess.run([sys.executable, str(CI_RESTORE), "restore", str(download), str(restored)], check=True)
+                    paths = []
+                    for file in sorted(restored.rglob("*")):
+                        if file.is_file():
+                            if entry.get("regions_only") and not file.name.endswith((
+                                "-geofabrik_regions.gpkg", "-geofabrik_regions.inputs-hash",
+                            )):
+                                continue
+                            destination = package / file.relative_to(restored)
+                            _copy_input(file, destination)
+                            paths.append(destination)
+                elif kind == "file":
+                    destination = input_path(entry["path"])
+                    download = download_file(source, Path(temp) / f"source-{index}")
+                    _copy_input(download, output / destination)
+                    paths = [output / destination]
+                    if members := entry.get("archive_members"):
+                        paths.extend(_stage_archive_members(download, output, destination.parent, members))
                 else:
-                    with ZipFile(download) as archive, archive.open(member) as source, destination.open("wb") as file:
-                        shutil.copyfileobj(source, file)
+                    raise ValueError(f"Unknown benchmark source kind {kind!r} for {source}.")
+                snapshots.extend(
+                    {"path": path.relative_to(output).as_posix(), "source": source, "sha256": file_sha256(path)}
+                    for path in paths
+                )
 
-            with destination.open("rb") as file:
-                checksum = hashlib.file_digest(file, "sha256").hexdigest()
-            if checksum != entry["sha256"]:
-                raise ValueError(f"SHA-256 mismatch for {path}: expected {entry['sha256']}, got {checksum}.")
-
-        (bundle / "manifest.json").write_text(
-            json.dumps({"format": 1, "cases": {case_name: entries}}, ensure_ascii=False, indent=2) + "\n",
+        (output / "manifest.json").write_text(
+            json.dumps({"format": 1, "cases": {case_name: snapshots}}, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        bundle.rename(output)
+    except Exception:
+        shutil.rmtree(output, ignore_errors=True)
+        raise
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", required=True, help="Name in the pinned input manifest")
+    parser.add_argument("--case", required=True, help="Name in the input recipe")
     parser.add_argument("--output", type=Path, required=True, help="New input bundle directory")
-    parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="Pinned source manifest")
+    parser.add_argument("--recipe", type=Path, help="Optional JSON recipe replacing the default source list")
     parser.add_argument("--use-truststore", action="store_true", help="Use the machine's TLS certificate store")
     args = parser.parse_args()
     try:
         setup_ssl_truststore(inject_into_ssl=args.use_truststore)
-        fetch_inputs(args.manifest, args.case, args.output)
-    except (OSError, ValueError, KeyError, BadZipFile) as error:
+        fetch_inputs(args.case, args.output, args.recipe)
+    except (OSError, ValueError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not prepare benchmark inputs: {error}\n")
 
 

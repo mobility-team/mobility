@@ -101,9 +101,6 @@ def prepare_case(case, cache, output, bundle):
     output.mkdir(parents=True)
     work = output / ".work"
     sources = stage_inputs(bundle, case, work)
-    for path, checksum in getattr(CASES[case], "REQUIRED_INPUTS", {}).items():
-        if sources.get(path, {}).get("sha256") != checksum:
-            raise ValueError(f"Case {case!r} requires {path!r} with SHA-256 {checksum}.")
     environment = _environment()
     commit = _git("rev-parse", "HEAD")
     worktree_changes = _git("status", "--porcelain", "--untracked-files=normal").splitlines()
@@ -114,7 +111,7 @@ def prepare_case(case, cache, output, bundle):
     child_env["MOBILITY_SIMULATION_TRACE"] = str(output / "preparation-trace.jsonl")
     worker = [sys.executable, "-m", "benchmarks._worker", case, str(work / "inputs")]
 
-    preparation = ["stage and verify pinned source files"]
+    preparation = ["stage and verify the input snapshot"]
     if cache == "fresh":
         subprocess.run([*worker, "prepare", str(work)], env=child_env, check=True)
         preparation.append("prepare reusable case inputs")
@@ -189,7 +186,7 @@ def main():
     arguments = parser.parse_args()
     bundle = os.environ.get("MOBILITY_BENCHMARK_INPUTS")
     if not bundle:
-        parser.error("Set MOBILITY_BENCHMARK_INPUTS to the directory containing the pinned input bundle.")
+        parser.error("Set MOBILITY_BENCHMARK_INPUTS to the directory containing the input snapshot.")
     try:
         summary = run_case(arguments.case, arguments.cache, arguments.output, Path(bundle))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
