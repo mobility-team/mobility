@@ -493,7 +493,7 @@ def travel_indicators(model, *, by_variable=None, normalize=True, steps='last', 
 
 def activity_duration_distribution(model, *, output='table', show_sensitivity=False, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate or plot the distribution of activity durations."""
-    return ConfiguredOutput('activity_duration_distribution', model, {'scenarios': _scenario_selection(scenarios, scenario), 'output': output, 'show_sensitivity': show_sensitivity, **options})
+    return ConfiguredOutput('activity_duration_distribution', model, {'scenarios': _scenario_selection(scenarios, scenario), 'output': output, 'show_sensitivity': show_sensitivity, **_survey_comparison_options(options)})
 
 
 def activity_time_series(model, *, output='table', show_sensitivity=False, scenarios=_UNSET, scenario=_UNSET, **options):
