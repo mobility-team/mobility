@@ -11,12 +11,15 @@ import polars as pl
 from mobility.activities.work.estimated_workplaces import EstimatedWorkplaces
 from mobility.activities.studies.destination_comparison import StudyDestinationComparison
 from mobility.runtime.assets.asset import Asset
+from mobility.runtime.scenarios import Scenario
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.graph import build_asset_graph
 from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.surveys import SurveyPlanAssets
 from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import SurveyReferenceMatches
 from mobility.trips.group_day_trips.results.assets.metric import Metric
+from mobility.trips.group_day_trips.results.fit_summary import FitSummaryAsset
+from mobility.trips.group_day_trips.results.rendered_request import RenderedRequest
 from mobility.trips.group_day_trips.results.assets.scoped_tables import ScopedRunTable
 from mobility.trips.group_day_trips.results.plots import select_scenarios
 
@@ -282,6 +285,52 @@ def study_destination_comparison(model, *, home_local_admin_unit_ids=None):
         "study_destination_comparison", model,
         {"home_local_admin_unit_ids": None if home_local_admin_unit_ids is None else tuple(home_local_admin_unit_ids)},
     )
+
+
+class FitSummaryOutput(Output):
+    """Combine named table comparisons from one model in the same batch."""
+
+    def simulation_models(self):
+        return (self.model,)
+
+    def bind(self):
+        components = []
+        for name, output in self.options["components"]:
+            _, metric, assets = output.bind()
+            if isinstance(metric, RenderedRequest) and metric.result_type == "table":
+                metric = metric.metric
+            if assets or not isinstance(metric, Metric):
+                raise ValueError(f"Comparison {name!r} must produce a metric table.")
+            options = output.options
+            role = "survey" if options["compare_with"] == "survey" else "scenario_baseline"
+            components.append((name, output.kind, options.get("normalize_by"), role, metric))
+        return None, None, ((None, FitSummaryAsset(components)),)
+
+    def resolve(self, assets):
+        return assets[0][1]._get()
+
+
+def fit_summary(components):
+    """Combine named survey or scenario comparison tables from one model."""
+    if not isinstance(components, dict) or not components:
+        raise ValueError("fit_summary needs a nonempty dictionary of named comparisons.")
+    model = None
+    for name, output in components.items():
+        if not isinstance(name, str) or not name:
+            raise ValueError("Each fit summary component needs a nonempty name.")
+        if not isinstance(output, ConfiguredOutput) or output.kind not in {"trip_count", "travel_distance", "travel_time"}:
+            raise ValueError(f"Comparison {name!r} must be a trip count, distance or time declaration.")
+        options = output.options
+        comparison = options.get("compare_with")
+        if not (comparison == "survey" or isinstance(comparison, Scenario)):
+            raise ValueError(f"Comparison {name!r} needs compare_with='survey' or a Scenario.")
+        if (options.get("output", "table") != "table" or options.get("per_replication", False)
+                or options.get("reference_view", "gap") != "gap" or options.get("change", "absolute") != "absolute"):
+            raise ValueError(f"Comparison {name!r} must be a summary table.")
+        if model is not None and output.model is not model:
+            raise ValueError("All fit summary comparisons must use the same model.")
+        model = output.model
+    return FitSummaryOutput("fit_summary", model, {"components": tuple(components.items())})
 
 
 class AssetOutput(Output):

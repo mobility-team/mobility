@@ -591,3 +591,36 @@ Check `coverage` for missing homes, no study distribution, and unresolved model
 or reference destinations. `excluded_homes` reports modeled weight with unknown
 homes or homes outside the selection. A gap is unavailable if the relevant
 model or reference destinations are incomplete. A missing reference is not zero.
+
+## Combine comparison results
+
+Use named comparison declarations to review several fit components in one batch:
+
+```python
+fit = mobility.batch(
+    summary=mobility.outputs.fit_summary({
+        "mode_share": mobility.outputs.trip_count(
+            day_trips, by_variable="mode", normalize_by="metric_total",
+            compare_with="survey",
+        ),
+        "scenario_distance": mobility.outputs.travel_distance(
+            day_trips, by_variable="mode", compare_with=mobility.Scenario(name="default"),
+        ),
+    }),
+).compute()["summary"]
+print(fit)
+```
+
+Each row keeps the comparison's scenario, step, and grouping columns, alongside
+`component`, `metric`, `model_value`, `reference_value`, `difference`, units,
+`source_role`, and `available`. Share differences use percentage points. For
+example, a modeled share of 0.7 and a reference share of 0.6 give a difference
+of 10 percentage points. A survey's `coverage` is the fraction of represented
+people with a survey match in that comparison's scope. It does not measure
+whether the survey is representative or whether immobility estimates exist.
+Scenario baselines do not have that survey coverage measure, so it is null.
+Survey source details and reference status are retained when available. Survey
+inputs are not independent validation data. No overall score or weights are
+computed. All declarations must use the same model and be summary tables for
+trip count, travel distance, or travel time with `compare_with="survey"` or an
+enabled `Scenario`. Missing or unavailable reference values stay unavailable.
