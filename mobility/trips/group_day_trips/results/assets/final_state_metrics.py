@@ -110,6 +110,7 @@ class Immobility(InMemoryAsset):
         demand_groups: list[Asset],
         transport_zones: Asset,
         survey_immobility: Asset | pl.DataFrame | None = None,
+        survey_comparison: bool = False,
     ) -> None:
         self.plan_steps = list(plan_steps)
         self.demand_groups = list(demand_groups)
@@ -117,6 +118,7 @@ class Immobility(InMemoryAsset):
             raise ValueError("Immobility metrics need one demand-group asset per iteration.")
         self.transport_zones = transport_zones
         self.survey_immobility = survey_immobility
+        self.survey_comparison = survey_comparison
 
         super().__init__(
             {
@@ -125,6 +127,7 @@ class Immobility(InMemoryAsset):
                 "demand_groups": tuple(self.demand_groups),
                 "transport_zones": transport_zones,
                 "survey_immobility": survey_immobility,
+                "survey_comparison": survey_comparison,
             },
         )
 
@@ -148,7 +151,7 @@ class Immobility(InMemoryAsset):
                 for iteration in getattr(plan_steps_asset, "selected_iterations", ()):
                     release_scoped_run_tables(iteration)
         if survey_immobility is not None:
-            values = [self._with_survey_reference(value, survey_immobility) for value in values]
+            values = [self._with_survey_reference(value, survey_immobility, comparison=self.survey_comparison) for value in values]
         return pl.concat(values, how="vertical_relaxed")
 
     def _iteration_values(
@@ -222,9 +225,10 @@ class Immobility(InMemoryAsset):
     def _with_survey_reference(
         metric: pl.DataFrame,
         survey_immobility: pl.DataFrame,
+        *, comparison: bool = False,
     ) -> pl.DataFrame:
         """Add the external survey comparison to selected iterations."""
-        return (
+        result = (
             metric
             .join(survey_immobility, on=["country", "csp"], how="left")
             .with_columns(
@@ -243,32 +247,47 @@ class Immobility(InMemoryAsset):
             )
             .drop("p_immobility_ref")
         )
+        if comparison:
+            result = result.with_columns(
+                gap_pp=100.0 * pl.col("gap"),
+                reference_status=pl.when(pl.col("p_immobility_reference").is_null())
+                .then(pl.lit("immobility_unavailable")).otherwise(pl.lit("available")),
+            )
+        return result
 
 
 class SurveyImmobilityReference(InMemoryAsset):
     """Compute survey immobility probabilities for the selected day type."""
 
-    def __init__(self, *, surveys: list[Asset], is_weekday: bool) -> None:
+    def __init__(self, *, surveys: list[Asset], is_weekday: bool, allow_missing: bool = False) -> None:
         self.surveys = list(surveys)
         self.is_weekday = is_weekday
+        self.allow_missing = allow_missing
         super().__init__({
             "version": 1,
             "surveys": tuple(self.surveys),
             "is_weekday": is_weekday,
+            "allow_missing": allow_missing,
         })
 
     def create_and_get_asset(self) -> pl.DataFrame:
         """Return survey immobility probabilities by country and CSP."""
         column_name = "immobility_weekday" if self.is_weekday else "immobility_weekend"
-        survey_tables = [
-            pl.DataFrame(survey._get()["p_immobility"].reset_index()).with_columns(
+        survey_tables = []
+        for survey in self.surveys:
+            data = survey._get().get("p_immobility")
+            if data is None or column_name not in data.columns:
+                if self.allow_missing:
+                    continue
+                raise ValueError("Immobility needs survey immobility probabilities for the selected day.")
+            survey_tables.append(pl.DataFrame(data.reset_index()).with_columns(
                 country=pl.lit(survey.inputs["parameters"].country, dtype=pl.String)
-            )
-            for survey in self.surveys
-        ]
+            ))
         if not survey_tables:
+            if self.allow_missing:
+                return pl.DataFrame(schema={"country": pl.String, "csp": pl.String, "p_immobility_ref": pl.Float64})
             raise ValueError("Immobility needs at least one survey with immobility probabilities.")
-        return (
+        result = (
             pl.concat(survey_tables, how="vertical_relaxed")
             .with_columns(
                 country=pl.col("country").cast(pl.String),
@@ -277,6 +296,12 @@ class SurveyImmobilityReference(InMemoryAsset):
             )
             .select(["country", "csp", "p_immobility_ref"])
         )
+        if self.allow_missing:
+            result = result.with_columns(
+                pl.when(pl.col("p_immobility_ref").is_between(0.0, 1.0))
+                .then(pl.col("p_immobility_ref")).otherwise(None).alias("p_immobility_ref")
+            )
+        return result
 
 
 def _demand_group_dimensions(demand_groups: pl.LazyFrame) -> list[str]:

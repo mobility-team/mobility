@@ -391,7 +391,7 @@ def mnl_od_mode_flows(model, *, scenarios=_UNSET, scenario=_UNSET):
 
 def immobility(model, *, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate the share of people who do not travel."""
-    return ConfiguredOutput('immobility', model, {'scenarios': _scenario_selection(scenarios, scenario), **options})
+    return ConfiguredOutput('immobility', model, {'scenarios': _scenario_selection(scenarios, scenario), **_survey_comparison_options(options)})
 
 
 def trip_count_by_demand_group(model, *, scenarios=_UNSET, scenario=_UNSET, **options):

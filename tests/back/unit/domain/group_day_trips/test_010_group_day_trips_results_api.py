@@ -5977,3 +5977,59 @@ def test_live_metric_builders_declare_tables_and_final_requirements(tmp_path):
             assert demand.steps == ((1,) if selector == 1 else (2,))
             assert "plan_steps" in demand.artifacts
             assert SimulationRunner._final_requirements([metric], 2) == (expected_final, False)
+
+
+def test_immobility_survey_comparison_public_batch(tmp_path, monkeypatch):
+    """The public comparison uses country and CSP rates without resolving on preview."""
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[_FakeSurvey()])
+    model_batch = batch_for_model(model, {"comparison": day_trip_outputs.immobility(compare_with="survey")})
+    original_survey_read = _FakeSurvey.create_and_get_asset
+    def reject_survey_read(self):
+        raise AssertionError("Preview must not read survey data")
+    monkeypatch.setattr(_FakeSurvey, "create_and_get_asset", reject_survey_read)
+    model_batch.explain()
+    monkeypatch.setattr(_FakeSurvey, "create_and_get_asset", original_survey_read)
+    values = model_batch.compute()["comparison"].sort("csp")
+    assert values["p_immobility_reference"].to_list() == pytest.approx([0.1, 0.2])
+    assert values["gap_pp"].to_list() == pytest.approx([-10.0, -20.0])
+    assert values["reference_status"].to_list() == ["available", "available"]
+    with pytest.raises(ValueError, match="summary tables"):
+        model._planner._metric_builder.immobility(compare_with="survey", output="plot")
+    with pytest.raises(ValueError, match="either reference or compare_with"):
+        model._planner._metric_builder.immobility(compare_with="survey", reference="external")
+
+
+def test_immobility_survey_comparison_missing_rates_are_null(tmp_path):
+    """A country/CSP without a survey estimate must not look like a zero rate."""
+    results = _results(tmp_path)
+    results.surveys.clear()
+    values = resolve_for_test(results.metrics.immobility(compare_with="survey"))
+    assert values["p_immobility_reference"].null_count() == values.height
+    assert values["gap_pp"].null_count() == values.height
+    assert set(values["reference_status"]) == {"immobility_unavailable"}
+
+
+def test_immobility_survey_reference_selects_day_and_rejects_invalid_rate():
+    from mobility.trips.group_day_trips.results.assets.final_state_metrics import SurveyImmobilityReference
+
+    survey = _FakeSurvey()
+    weekend = SurveyImmobilityReference(surveys=[survey], is_weekday=False, allow_missing=True)
+    assert resolve_for_test(weekend).sort("csp")["p_immobility_ref"].to_list() == pytest.approx([0.2, 0.3])
+    class InvalidSurvey(_FakeSurvey):
+        def create_and_get_asset(self):
+            return {"p_immobility": pd.DataFrame(
+                {"immobility_weekday": [1.5]}, index=pd.Index(["worker"], name="csp")
+            )}
+    invalid = SurveyImmobilityReference(surveys=[InvalidSurvey()], is_weekday=True, allow_missing=True)
+    assert resolve_for_test(invalid)["p_immobility_ref"].null_count() == 1
