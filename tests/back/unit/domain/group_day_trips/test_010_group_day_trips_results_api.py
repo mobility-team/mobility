@@ -5603,6 +5603,10 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
                                           normalize_by="metric_total"),
         distance=mobility.outputs.travel_distance(model, compare_with="survey"),
         time=mobility.outputs.travel_time(model, compare_with="survey"),
+        share_plot=mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode",
+                                               normalize_by="metric_total", output="plot"),
+        share_markdown=mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode",
+                                                   normalize_by="metric_total", output="markdown"),
     )
     before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
     assert batch.explain()["outputs"]["count"]["reference_sources"][0]["name"] == "test-survey"
@@ -5612,6 +5616,12 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
     rate = result["count"].row(0, named=True)
     assert rate["trip_count_per_person"] == pytest.approx(0.0 if stay_home else 1.0)
     assert rate["reference_status"] == ("population_uncovered" if uncovered else "available")
+    figure = result["share_plot"]
+    assert list(figure.data[0].y) == result["shares"]["trip_count_share"].to_list()
+    assert list(figure.data[1].y) == result["shares"]["trip_count_share_reference"].to_list()
+    assert figure.layout.yaxis.tickformat == ".0%"
+    assert "gap_pp" in result["share_markdown"]
+    assert "immobility_unavailable" not in result["share_markdown"] or uncovered
     shares = result["shares"].filter(pl.col("mode") == ("car" if uncovered else "public_transport")).row(0, named=True)
     if not uncovered:
         assert not shares["model_mode_configured"]
@@ -5977,3 +5987,37 @@ def test_live_metric_builders_declare_tables_and_final_requirements(tmp_path):
             assert demand.steps == ((1,) if selector == 1 else (2,))
             assert "plan_steps" in demand.artifacts
             assert SimulationRunner._final_requirements([metric], 2) == (expected_final, False)
+
+
+def test_scenario_comparison_formats_use_the_same_table(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    options = dict(by_variable="mode", scenarios="test", normalize_by="metric_total",
+                   compare_with=Scenario(name="default"))
+    table = resolve_for_test(results.metrics.trip_count(**options))
+    plotted = results.metrics.trip_count(**options, output="plot")
+    figure = plotted.render(resolve_for_test(plotted.metric))
+    assert list(figure.data[0].y) == table["trip_count_share"].to_list()
+    assert list(figure.data[1].y) == table["trip_count_share_reference"].to_list()
+    assert figure.layout.yaxis.tickformat == ".0%"
+    markdown = results.metrics.trip_count(**options, output="markdown")
+    text = markdown.render(resolve_for_test(markdown.metric))
+    assert "gap_pp" in text and "scenario:default" in text
+    for gap in table["gap_pp"].to_list():
+        assert str(gap) in text
+    with pytest.raises(ValueError, match="one step"):
+        results.metrics.trip_count(**options, output="plot", steps="all")
+    with pytest.raises(ValueError, match="no zone grouping"):
+        results.metrics.trip_count(**options, output="plot", by_zone="home_zone")
+
+
+def test_comparison_formats_preserve_missing_values():
+    from mobility.trips.group_day_trips.results.comparison_formats import comparison_markdown, comparison_plot
+    values = pl.DataFrame({"scenario": ["test"], "sensitivity_case": ["base"],
+                           "day_type": ["weekday"], "step": [2], "mode": ["car"],
+                           "trip_count_share": [0.4], "trip_count_share_reference": [None],
+                           "gap_pp": [None], "reference_status": ["immobility_unavailable"]})
+    figure = comparison_plot(values, metric="trip_count_share", dimension="mode", reference="Survey",
+                             normalize_by="metric_total", width=760, height=460)
+    assert list(figure.data[1].y) == [None]
+    text = comparison_markdown(values)
+    assert "\u2014" in text and "immobility_unavailable" in text

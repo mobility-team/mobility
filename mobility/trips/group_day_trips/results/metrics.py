@@ -22,6 +22,7 @@ from .assets.final_state_metrics import (
 from .assets.metric import Metric, MetricLaneResult
 from .artifacts import ArtifactExport
 from .rendered_request import RenderedRequest
+from .comparison_formats import comparison_markdown, comparison_plot
 from .waterfall import transition_waterfall
 from .diagnostics import diagnostic
 from .network_outputs import network_output
@@ -279,8 +280,8 @@ class GroupDayTripsResultMetrics:
                 raise TypeError("compare_with must be a Scenario.")
             if not compare_with.enabled or compare_with.name not in self.results.scenarios:
                 raise ValueError("compare_with must name an enabled scenario in this model.")
-            if output != "table" or per_replication or reference_view != "gap" or change != "absolute":
-                raise ValueError("compare_with currently supports summary tables only.")
+            if output not in {"table", "plot", "markdown"} or per_replication or reference_view != "gap" or change != "absolute":
+                raise ValueError("compare_with requires summary tables, plots or Markdown.")
             if normalize_by == "person_count" or (normalize_by == "metric_total" and normalize_scope == "zone"):
                 raise ValueError("compare_with does not yet support this normalization scope.")
             if normalize_by is not None and normalize_scope is None:
@@ -294,19 +295,35 @@ class GroupDayTripsResultMetrics:
             raise ValueError("Relative change requires reference_view='gap'.")
         if change == "relative" and name == "trip_count" and normalize_by == "metric_total":
             raise ValueError("Modal shares use percentage-point differences.")
+        if compare_with is not None and output == "plot":
+            if by_zone is not None or len(self.results.selected_iterations(steps)) != 1:
+                raise ValueError("Comparison plots require one step and no zone grouping.")
+            if scenarios is None and len(self.results.scenarios) != 1:
+                raise ValueError("Comparison plots require one scenario.")
+            if scenarios is not None and not isinstance(scenarios, str) and len(scenarios) != 1:
+                raise ValueError("Comparison plots require one scenario.")
         if isinstance(reference, tuple) and len(reference) in (2, 3) and reference[0] == "scenario":
             from .model_comparison import model_comparison
-            return model_comparison(
+            comparison = model_comparison(
                 self, name, reference=reference, side_by_side=side_by_side,
                 change=change, by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
                 normalize_scope=normalize_scope, reference_view=reference_view,
                 inner_zone_residents_only=inner_zone_residents_only, steps=steps,
-                home_zone_ids=home_zone_ids, csp=csp, modes=modes, output=output,
+                home_zone_ids=home_zone_ids, csp=csp, modes=modes, output="table" if side_by_side else output,
                 show_sensitivity=show_sensitivity, per_replication=per_replication,
                 scenarios=scenarios, width=width, height=height, labels=labels,
                 n_largest=n_largest, min_value=min_value, min_share=min_share,
                 max_line_width=max_line_width, min_line_width=min_line_width,
             )
+            if side_by_side and output != "table":
+                metric_column = self._metric_column(METRIC_SPECS[name].quantity, normalize_by)
+                render = comparison_markdown if output == "markdown" else lambda values: comparison_plot(
+                    values, metric=metric_column, dimension=by_variable,
+                    reference=f"Scenario: {compare_with.name}", normalize_by=normalize_by,
+                    width=width, height=height,
+                )
+                return RenderedRequest(comparison, render, result_type=output)
+            return comparison
         if change == "relative":
             raise ValueError("Relative change requires a scenario reference.")
         if name == "mean_utility":
@@ -322,11 +339,14 @@ class GroupDayTripsResultMetrics:
                 max_line_width=max_line_width, min_line_width=min_line_width,
                 require_completed_steps=_require_completed_steps,
             )
-        validate_output(output)
+        if not survey_comparison:
+            validate_output(output)
+        elif output not in {"table", "plot", "markdown"}:
+            raise ValueError("Survey comparisons require a table, plot or Markdown.")
         if per_replication and (reference is not None or output != "table"):
             raise ValueError("Per-replication metrics currently require a table without a reference.")
         separate_replications = per_replication
-        if output == "plot" and not self.results.has_multiple_iterations(steps):
+        if output == "plot" and not survey_comparison and not self.results.has_multiple_iterations(steps):
             zone_columns = self._zone_columns(by_zone)
             if not zone_columns and by_variable is None:
                 raise ValueError('output="plot" needs `by_zone` or `by_variable`.')
@@ -344,8 +364,8 @@ class GroupDayTripsResultMetrics:
                 + "."
             )
         if survey_comparison:
-            if output != "table" or per_replication or reference_view != "gap":
-                raise ValueError("Survey comparisons currently support summary tables.")
+            if per_replication or reference_view != "gap":
+                raise ValueError("Survey comparisons require summary values.")
             if normalize_by is not None and normalize_scope is None:
                 normalize_scope = "study_area"
         self._validate_metric_arguments(
@@ -571,6 +591,14 @@ class GroupDayTripsResultMetrics:
             metric.compute_lane = compute_lane
             metric.finish_lanes = finish_lanes
             self._declare_lane_demand(metric, dependencies)
+            if survey_reference is not None and output in {"plot", "markdown"}:
+                render = comparison_markdown if output == "markdown" else lambda values: comparison_plot(
+                    values, metric=metric_column, dimension=by_variable, reference="Survey",
+                    normalize_by=normalize_by, width=width, height=height,
+                )
+                return RenderedRequest(metric, render, result_type=output, explain_metadata={
+                    "reference_sources": survey_reference.sources,
+                })
             if output == "plot":
                 return RenderedRequest(metric, lambda values: self._plot_metric_table(
                     values,
