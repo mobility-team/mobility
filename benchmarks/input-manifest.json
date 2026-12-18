@@ -1,0 +1,235 @@
+{
+  "format": 1,
+  "cases": {
+    "gueret": [
+      {
+        "path": "package/f672ec0c2a8cf1ad2a65cfb35476483b-geofabrik_regions.gpkg",
+        "source": "https://github.com/mobility-team/mobility/releases/download/ci-inputs-geofabrik-v4/mobility-ci-geofabrik-v4.zip",
+        "sha256": "115919c7ba1aa0e9b4ec197d4db5d32ade4117d466348f5746bcff1e2bac581c",
+        "archive_member": "f672ec0c2a8cf1ad2a65cfb35476483b-geofabrik_regions.gpkg"
+      },
+      {
+        "path": "package/f672ec0c2a8cf1ad2a65cfb35476483b-geofabrik_regions.inputs-hash",
+        "source": "Mobility identity for Geofabrik 260101 region source boundaries",
+        "sha256": "522e89e576cd0acadf9941b7c34d56fe2a6eb0735b250704da78ad28a33856f5",
+        "inline_text": "f672ec0c2a8cf1ad2a65cfb35476483b"
+      },
+      {
+        "path": "package/ign/admin-express/ADMIN-EXPRESS-COG-CARTO_3-2__SHP_LAMB93_FXX_2024-02-22.7z",
+        "source": "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS-COG-CARTO/ADMIN-EXPRESS-COG-CARTO_3-2__SHP_LAMB93_FXX_2024-02-22/ADMIN-EXPRESS-COG-CARTO_3-2__SHP_LAMB93_FXX_2024-02-22.7z",
+        "sha256": "569bdf58f51065e3a22334c8022d7818f1b5d3d02633d99cf3c2f0f02260975e"
+      },
+      {
+        "path": "package/insee/UU2020_au_01-01-2023.zip",
+        "source": "https://static.data.gouv.fr/resources/base-des-unites-urbaines-2020/20231121-122948/uu2020-au-01-01-2023.zip",
+        "sha256": "15198e9ce8674e1c2fd0caf8423cdd3ae5e18e6e5d47596591b9d217635b4e00"
+      },
+      {
+        "path": "package/insee/legal_populations/city_legal_populations.zip",
+        "source": "https://static.data.gouv.fr/resources/populations-legales-2021/20240213-095355/ensemble.zip",
+        "sha256": "f002a648fbb5d0fbf4f2f528997cd4ce3ebee3b5366ecdb55d16107dd4043816"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/emp-2019.zip",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "5d18193e18650e5848f6d924218a977c6dfc9d60a9925441a468d2bb34a20615"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/tcm_ind_kish_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "05a3941efe6f64f9cf7979b5d90a9cdbbc7d104b42b7a3435a63fc37a9b05582",
+        "archive_member": "tcm_ind_kish_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/tcm_men_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "4454476aa62a5da578aeab1cb541a2e0d05372a2bc368ef9d74740eb7d394281",
+        "archive_member": "tcm_men_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/q_menage_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "d366a31d8438cd72451cd1b58f6e034fa27b05602136797919908a930008cade",
+        "archive_member": "q_menage_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_individu_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "b073463b8aa1a80fe56b988092b85dd83973c6e8956048cdee12068718343119",
+        "archive_member": "k_individu_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_deploc_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "e0d352b6e1cb1cd6f41943a729e2ceba671543a04ef57ab0cc2c13bdd6aa7291",
+        "archive_member": "k_deploc_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_voy_depdet_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "aee3dc6020d725f3ab3fdbd99204fd4bcbadf5451cb9ee4bc763955daf57b798",
+        "archive_member": "k_voy_depdet_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_voyage_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "49b826b11f0c826fb56b7b0abad2640d05f66392ea173fd808154a290a56757c",
+        "archive_member": "k_voyage_public_V2.csv"
+      },
+      {
+        "path": "package/insee/base-cc-emploi-pop-active-2019.zip",
+        "source": "https://static.data.gouv.fr/resources/emploi-population-active-en-2019/20230201-143927/base-ccc-emploi-pop-active-2019.zip",
+        "sha256": "3029a5878ffdafdc19887dad0deae324274e65784828eead2b41ba46fe132666"
+      },
+      {
+        "path": "package/osm/1215f7f3316d80f68e85c75fa94f7ef0-limousin-260101.osm.pbf",
+        "source": "https://github.com/mobility-team/mobility/releases/download/ci-inputs-geofabrik-v4/mobility-ci-geofabrik-v4.zip",
+        "sha256": "3bcfa96488cef2e68421b4fdf96ad64e7712302dea821be5dc8d87ef04f31dfb",
+        "archive_member": "osm/1215f7f3316d80f68e85c75fa94f7ef0-limousin-260101.osm.pbf"
+      },
+      {
+        "path": "package/osm/1215f7f3316d80f68e85c75fa94f7ef0-limousin-260101.osm.inputs-hash",
+        "source": "Mobility identity for the Limousin extract 260101",
+        "sha256": "d3f081ffbb3511e99b4d3010babce6d56fe96a7ffbf52b4490109dff8f950c81",
+        "inline_text": "1215f7f3316d80f68e85c75fa94f7ef0"
+      },
+      {
+        "path": "package/insee/census_localized_individuals/RP2019_INDCVIZD_csv.zip",
+        "source": "https://static.data.gouv.fr/resources/insee-logements-individus-activite-mobilites-scolaires-et-professionnelles-migrations-residentielles-en-2019-zone-d/20231108-105743/rp2019-indcvizd-csv-1-.zip",
+        "sha256": "bba0a8be883e65c3470a3729b241af04cdb5a9b6a2b60ceb4f94b97c5a6eae32"
+      },
+      {
+        "path": "package/insee/rp2019-mobpro-csv.zip",
+        "source": "https://static.data.gouv.fr/resources/mobilites-professionnelles-des-individus-deplacements-commune-de-residence-commune-de-travail-en-2019/20230202-115223/rp2019-mobpro-csv.zip",
+        "sha256": "10cf5206d84386272ac9d7400c676f455a3a8a68d8f3f2d7af3f103815659270"
+      },
+      {
+        "path": "package/insee/insee_bfs_mapping.xlsx",
+        "source": "https://static.data.gouv.fr/resources/correspondance-communes-insee-bfs/20241009-104448/insee-bfs-mapping.xlsx",
+        "sha256": "c33822bd9dea08906b088b18db19b1913513823acb36849c7dfd85ff7ab7d1a0"
+      },
+      {
+        "path": "package/swisstopo/swissboundaries3d_2024-01_2056_5728.gpkg.zip",
+        "source": "https://data.geo.admin.ch/ch.swisstopo.swissboundaries3d/swissboundaries3d_2024-01/swissboundaries3d_2024-01_2056_5728.gpkg.zip",
+        "sha256": "62eb0d84c6136e98a1ba07ef7139afc55894ce2da802bf1f9182c81ef474bbac"
+      },
+      {
+        "path": "package/bfs/BFS_-_Typologie_des_communes_2020_en_9_catégories.xlsx",
+        "source": "https://www.data.gouv.fr/fr/datasets/r/c776c9fe-5405-4568-b456-65209387035b",
+        "sha256": "2c9132914a702dffb072936a349526952f3392932a3d2d4b40ae8f3ebee8a7d4"
+      }
+    ],
+    "troyes": [
+      {
+        "path": "package/f672ec0c2a8cf1ad2a65cfb35476483b-geofabrik_regions.gpkg",
+        "source": "https://github.com/mobility-team/mobility/releases/download/ci-inputs-geofabrik-v4/mobility-ci-geofabrik-v4.zip",
+        "sha256": "115919c7ba1aa0e9b4ec197d4db5d32ade4117d466348f5746bcff1e2bac581c",
+        "archive_member": "f672ec0c2a8cf1ad2a65cfb35476483b-geofabrik_regions.gpkg"
+      },
+      {
+        "path": "package/f672ec0c2a8cf1ad2a65cfb35476483b-geofabrik_regions.inputs-hash",
+        "source": "Mobility identity for Geofabrik 260101 region source boundaries",
+        "sha256": "522e89e576cd0acadf9941b7c34d56fe2a6eb0735b250704da78ad28a33856f5",
+        "inline_text": "f672ec0c2a8cf1ad2a65cfb35476483b"
+      },
+      {
+        "path": "package/ign/admin-express/ADMIN-EXPRESS-COG-CARTO_3-2__SHP_LAMB93_FXX_2024-02-22.7z",
+        "source": "https://data.geopf.fr/telechargement/download/ADMIN-EXPRESS-COG-CARTO/ADMIN-EXPRESS-COG-CARTO_3-2__SHP_LAMB93_FXX_2024-02-22/ADMIN-EXPRESS-COG-CARTO_3-2__SHP_LAMB93_FXX_2024-02-22.7z",
+        "sha256": "569bdf58f51065e3a22334c8022d7818f1b5d3d02633d99cf3c2f0f02260975e"
+      },
+      {
+        "path": "package/insee/UU2020_au_01-01-2023.zip",
+        "source": "https://static.data.gouv.fr/resources/base-des-unites-urbaines-2020/20231121-122948/uu2020-au-01-01-2023.zip",
+        "sha256": "15198e9ce8674e1c2fd0caf8423cdd3ae5e18e6e5d47596591b9d217635b4e00"
+      },
+      {
+        "path": "package/insee/legal_populations/city_legal_populations.zip",
+        "source": "https://static.data.gouv.fr/resources/populations-legales-2021/20240213-095355/ensemble.zip",
+        "sha256": "f002a648fbb5d0fbf4f2f528997cd4ce3ebee3b5366ecdb55d16107dd4043816"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/emp-2019.zip",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "5d18193e18650e5848f6d924218a977c6dfc9d60a9925441a468d2bb34a20615"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/tcm_ind_kish_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "05a3941efe6f64f9cf7979b5d90a9cdbbc7d104b42b7a3435a63fc37a9b05582",
+        "archive_member": "tcm_ind_kish_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/tcm_men_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "4454476aa62a5da578aeab1cb541a2e0d05372a2bc368ef9d74740eb7d394281",
+        "archive_member": "tcm_men_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/q_menage_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "d366a31d8438cd72451cd1b58f6e034fa27b05602136797919908a930008cade",
+        "archive_member": "q_menage_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_individu_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "b073463b8aa1a80fe56b988092b85dd83973c6e8956048cdee12068718343119",
+        "archive_member": "k_individu_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_deploc_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "e0d352b6e1cb1cd6f41943a729e2ceba671543a04ef57ab0cc2c13bdd6aa7291",
+        "archive_member": "k_deploc_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_voy_depdet_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "aee3dc6020d725f3ab3fdbd99204fd4bcbadf5451cb9ee4bc763955daf57b798",
+        "archive_member": "k_voy_depdet_public_V2.csv"
+      },
+      {
+        "path": "package/mobility_surveys/EMP-2019/k_voyage_public_V2.csv",
+        "source": "https://static.data.gouv.fr/resources/donnees-detaillees-de-lenquete-mobilite-des-personnes-2018-2019/20220519-085615/emp-2019.zip",
+        "sha256": "49b826b11f0c826fb56b7b0abad2640d05f66392ea173fd808154a290a56757c",
+        "archive_member": "k_voyage_public_V2.csv"
+      },
+      {
+        "path": "package/insee/base-cc-emploi-pop-active-2019.zip",
+        "source": "https://static.data.gouv.fr/resources/emploi-population-active-en-2019/20230201-143927/base-ccc-emploi-pop-active-2019.zip",
+        "sha256": "3029a5878ffdafdc19887dad0deae324274e65784828eead2b41ba46fe132666"
+      },
+      {
+        "path": "package/osm/963fdffa5f8b4e8316899fa302a50f23-champagne-ardenne-260101.osm.pbf",
+        "source": "https://download.geofabrik.de/europe/france/champagne-ardenne/champagne-ardenne-260101.osm.pbf",
+        "sha256": "6242c3fb7934a328e123382ae9d3416bbba3a9b36c1fbb132969d955a9c27a1d"
+      },
+      {
+        "path": "package/osm/963fdffa5f8b4e8316899fa302a50f23-champagne-ardenne-260101.osm.inputs-hash",
+        "source": "Mobility identity for the Champagne-Ardenne extract 260101",
+        "sha256": "2c84462e2adf63fffd73f46fbc863c3beb40ef8d9d83a6081069c9b91aaff3e1",
+        "inline_text": "963fdffa5f8b4e8316899fa302a50f23"
+      },
+      {
+        "path": "package/insee/census_localized_individuals/RP2019_INDCVIZC_csv.zip",
+        "source": "https://static.data.gouv.fr/resources/insee-logements-individus-activite-mobilites-scolaires-et-professionnelles-migrations-residentielles-en-2019-zone-c/20231108-105354/rp2019-indcvizc-csv.zip",
+        "sha256": "f8e59f13abbf684a93d8443a7a6e3431ea63170c413d835ae8cebddf173fd59a"
+      },
+      {
+        "path": "inputs/tcat-2026-11-23.zip",
+        "source": "https://transport-data-gouv-fr-resource-history-prod.cellar-c2.services.clever-cloud.com/79847/79847.20261123.091216.664240.zip",
+        "sha256": "b432a120e40c4382c78377d68fe44feb828bcb7a3bca2c8858931c79d0900957"
+      },
+      {
+        "path": "package/swisstopo/swissboundaries3d_2024-01_2056_5728.gpkg.zip",
+        "source": "https://data.geo.admin.ch/ch.swisstopo.swissboundaries3d/swissboundaries3d_2024-01/swissboundaries3d_2024-01_2056_5728.gpkg.zip",
+        "sha256": "62eb0d84c6136e98a1ba07ef7139afc55894ce2da802bf1f9182c81ef474bbac"
+      },
+      {
+        "path": "package/bfs/BFS_-_Typologie_des_communes_2020_en_9_catégories.xlsx",
+        "source": "https://www.data.gouv.fr/fr/datasets/r/c776c9fe-5405-4568-b456-65209387035b",
+        "sha256": "2c9132914a702dffb072936a349526952f3392932a3d2d4b40ae8f3ebee8a7d4"
+      }
+    ]
+  }
+}
