@@ -1,35 +1,12 @@
-# Run the Guéret benchmark on CodSpeed
+# Run the French study on CodSpeed
 
-The CodSpeed job measures the same study worker as the local command. It fetches
-the pinned sources before benchmarking, then stages a separate run directory
-before each calibration, warmup and timed round. The report and trace checks
-run after each measurement.
+In GitHub Actions, dispatch **CodSpeed French study pilot** on the branch you
+want to measure. Choose `fresh` for Guéret's simulation time or `cold` to include
+input preparation. The job runs on demand and uses the same study as the
+[local benchmark](../README.md).
 
-The study job uses `codspeed-french-studies.yml` and explicitly runs
-`study_bench.py`. The kernel benchmarks in PR #478 use normal pytest discovery
-under `benchmarks/`. [PR #478](https://github.com/mobility-team/mobility/pull/478)
+Compare the branch with `main` using the same cache mode in CodSpeed. The job
+artifacts contain the run times, traces and numeric tables for each round.
+Use a separate timing baseline for local Pixi runs.
 
-## Start a pilot run
-
-Use the **CodSpeed French study pilot** workflow in GitHub Actions. Choose
-`fresh` to prepare reusable inputs before timing. Choose `cold` to start the
-timer with the pinned source files available. The job runs manually and has no
-performance threshold.
-
-The CodSpeed macro runner needs available usage credits and access to the
-repository. For a public repository, the GitHub organization must allow public
-repositories in its default runner group. See the [CodSpeed macro runner guide](https://codspeed.io/docs/integrations/ci/github-actions/macro-runners#repository-access).
-Hosted validation is pending macro runner access for this public repository.
-
-## Check the first measurements
-
-Run the fresh study twice on the same commit and download the run artifacts.
-Check that preparation advances zero simulation steps and each measured run
-advances the configured number. Compare the numeric tables across rounds and
-the CodSpeed walltime with the worker times in `run.json`. Check the cold mode
-after the fresh measurements agree.
-
-The pilot uses Mobility's Ubuntu 24.04 CI image with Python 3.12 and R 4.4.1.
-Treat its timing as a separate baseline from local Pixi runs. The hosted
-workflow and upload have yet to be verified on a CodSpeed macro runner with
-this job container.
+The first hosted run needs [macro runner access for the public repository](https://codspeed.io/docs/integrations/ci/github-actions/macro-runners#repository-access).
