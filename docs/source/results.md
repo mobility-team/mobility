@@ -156,6 +156,26 @@ that difference divided by the survey value, or null when the survey value is
 zero. For `normalize_by="metric_total"`, both shares are fractions and
 `gap_pp` is their difference in percentage points.
 
+Both survey and scenario comparisons also accept `output="plot"` and
+`output="markdown"`. For example:
+
+```python
+share_plot = mobility.batch(
+    shares=mobility.outputs.trip_count(
+        day_trips, scenarios="project", by_variable="mode",
+        normalize_by="metric_total", compare_with="survey", output="plot",
+    ),
+).compute()["shares"]
+```
+
+![Illustrative comparison of modeled and survey trip shares by mode](images/comparison-formats-example.png)
+
+The plot uses the same modeled and reference values as the table. Hover over a
+model bar to see its difference; share differences are in percentage points.
+Plot one scenario, sensitivity case, day type and step at a time; zone grouping
+is not supported. Markdown includes the table columns and source information,
+and uses an em dash for missing values. A missing plot value has no bar.
+
 The coverage table is numeric and has one row per home zone. Mobility first
 tries the same urban-area category, socio-professional category and household
 car ownership. It then pools across urban-area categories, across both urban-area
@@ -208,11 +228,11 @@ give the paired mean change and its sample standard deviation in percentage
 points, with no relative-change statistic. For example, 20% to 25% is a
 change of +5 percentage points.
 
-`compare_with` supports summary tables for `trip_count`, `travel_distance`
+`compare_with` supports summary tables, plots and Markdown for `trip_count`, `travel_distance`
 and `travel_time`. Select one or more scenarios with `scenarios`, or omit it to
 include all scenarios, including the reference. It supports totals and metric-total
 shares for the study area; person normalization and zone-normalized shares
-are not yet supported. Plots, per-replication tables and explicit reference
+are not yet supported. Per-replication tables, zone maps and explicit reference
 sensitivity cases still use the tuple reference API described below.
 
 The older `reference=("scenario", "default")` tables keep their existing
