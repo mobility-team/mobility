@@ -158,13 +158,12 @@ car ownership. It then pools across urban-area categories, across both urban-are
 and socio-professional categories, or across the whole country for that day
 type. The coverage table gives the represented population at each level.
 
-The current survey preparation builds diaries from trip records and does not
-retain observed stay-home days. The reference therefore uses the survey's
-separate immobility estimates by country, socio-professional category and day
-type. The `reference_uses_immobility_estimate` column identifies this case.
-This estimates travel for the represented population; it is not the same as
-weighting all observed respondent days. The immobility data
-have no separate estimate for each urban-area and car ownership group.
+The model starts and ends each simulated day at home. A day with an activity
+away from home therefore needs at least two trips. The survey preparation keeps
+eligible mobile diaries with at least two trips. The reference combines their
+travel with the survey's separate estimate of how many residents stayed home.
+This estimate is by country, socio-professional category and day type. The
+`reference_uses_immobility_estimate` column indicates when it was used.
 If eligible survey days or required immobility estimates are unavailable,
 the survey value and gap are null and `reference_status` indicates the reason.
 
