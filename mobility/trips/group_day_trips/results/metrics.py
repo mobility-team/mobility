@@ -491,7 +491,7 @@ class GroupDayTripsResultMetrics:
                 per_replication = pl.concat([part.values for part in parts], how="vertical_relaxed")
                 scope = pl.concat([part.scope for part in parts]).lazy()
                 if survey_reference is not None and by_variable is not None:
-                    survey_totals, _, _, _ = survey_reference._get()
+                    survey_totals, _, _, _, _ = survey_reference._get()
                     # Reference-only categories are part of the comparison's
                     # domain, even if a simulation produced no trips in them.
                     survey_groups = (

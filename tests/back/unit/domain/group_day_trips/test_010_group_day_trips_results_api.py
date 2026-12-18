@@ -5603,12 +5603,25 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
                                           normalize_by="metric_total"),
         distance=mobility.outputs.travel_distance(model, compare_with="survey"),
         time=mobility.outputs.travel_time(model, compare_with="survey"),
+        fit=mobility.outputs.fit_summary({
+            "rate": mobility.outputs.trip_count(model, compare_with="survey", normalize_by="person_count"),
+            "shares": mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode", normalize_by="metric_total"),
+        }),
     )
     before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
     assert batch.explain()["outputs"]["count"]["reference_sources"][0]["name"] == "test-survey"
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
     assert len(match_calls) == 1
+    fit_rate = result["fit"].filter(pl.col("component") == "rate").row(0, named=True)
+    assert fit_rate["source_role"] == "input"
+    assert fit_rate["coverage"] == pytest.approx(2 / 3 if uncovered else 1.0)
+    assert fit_rate["available"] is (not uncovered)
+    assert fit_rate["reference_status"] == ("population_uncovered" if uncovered else "available")
+    assert fit_rate["reference_sources"][0]["name"] == "test-survey"
+    fit_share = result["fit"].filter((pl.col("component") == "shares") & (pl.col("mode") == ("car" if uncovered else "public_transport"))).row(0, named=True)
+    assert fit_share["difference_unit"] == "percentage points"
+    assert fit_share["available"] is (not uncovered and not stay_home)
     rate = result["count"].row(0, named=True)
     assert rate["trip_count_per_person"] == pytest.approx(0.0 if stay_home else 1.0)
     assert rate["reference_status"] == ("population_uncovered" if uncovered else "available")
@@ -5977,3 +5990,44 @@ def test_live_metric_builders_declare_tables_and_final_requirements(tmp_path):
             assert demand.steps == ((1,) if selector == 1 else (2,))
             assert "plan_steps" in demand.artifacts
             assert SimulationRunner._final_requirements([metric], 2) == (expected_final, False)
+
+
+def test_fit_summary_shares_named_comparisons_in_one_batch(tmp_path, monkeypatch):
+    import mobility
+
+    for method in ("_prepare_modes", "_prepare_activities", "_prepare_surveys", "_validate_surveys"):
+        monkeypatch.setattr(PopulationGroupDayTrips, method, lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    def build(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
+                                     for item in scenarios})
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
+                                    scenarios=[Scenario(name="default"), Scenario(name="test")])
+    comparisons = {
+        "distance": mobility.outputs.travel_distance(model, scenarios=["test"], by_variable="mode", compare_with=Scenario(name="default")),
+        "trips": mobility.outputs.trip_count(model, scenarios=["test"], by_variable="mode", compare_with=Scenario(name="default")),
+    }
+    batch = mobility.batch(fit=mobility.outputs.fit_summary(comparisons))
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
+    batch.explain()
+    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
+    result = batch.compute()["fit"]
+    assert set(result["component"]) == {"distance", "trips"}
+    assert set(result["source_role"]) == {"scenario_baseline"}
+    assert set(result["scenario"]) == {"test"}
+    assert result["available"].all()
+    assert result["coverage"].null_count() == result.height
+    assert set(result["value_unit"]) == {"person-km", "represented trips"}
+
+
+def test_fit_summary_rejects_ambiguous_inputs():
+    import mobility
+    model = object()
+    with pytest.raises(ValueError, match="compare_with"):
+        mobility.outputs.fit_summary({"trips": mobility.outputs.trip_count(model)})
+    with pytest.raises(ValueError, match="same model"):
+        mobility.outputs.fit_summary({
+            "one": mobility.outputs.trip_count(model, compare_with=Scenario(name="base")),
+            "two": mobility.outputs.trip_count(object(), compare_with=Scenario(name="base")),
+        })

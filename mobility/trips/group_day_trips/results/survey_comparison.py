@@ -32,7 +32,7 @@ class SurveyTripReference(InMemoryAsset):
             for parameters in [survey.inputs["parameters"]]
         ]
         super().__init__({
-            "version": 3, "matches": matches, "surveys": self.surveys,
+            "version": 4, "matches": matches, "surveys": self.surveys,
             "day_type": day_type, "dimension": dimension, "inner_zones": inner_zones,
         })
 
@@ -107,13 +107,13 @@ class SurveyTripReference(InMemoryAsset):
                                            "missing_immobility": pl.Boolean})
         status = "population_uncovered" if uncovered > 1e-8 or population == 0 else (
             "immobility_unavailable" if totals["missing_immobility"].any() else "available")
-        return totals.select(group + QUANTITIES), population, status, status == "available" and not totals.is_empty()
+        return totals.select(group + QUANTITIES), population, status, status == "available" and not totals.is_empty(), ((population - uncovered) / population if population else None)
 
 
 
 def survey_comparison_table(values, reference, quantity, metric_column, normalize_by):
     """Add the same survey estimate to each matching model scope."""
-    totals, population, status, uses_immobility = reference._get()
+    totals, population, status, uses_immobility, coverage = reference._get()
     survey_column = f"{metric_column}_reference"
     if reference.dimension is None:
         values = values.with_columns(all_residents=pl.lit(True))
@@ -134,6 +134,7 @@ def survey_comparison_table(values, reference, quantity, metric_column, normaliz
         .with_columns(
             survey_value.alias(survey_column),
             reference_status=pl.lit(status),
+            reference_coverage=pl.lit(coverage, dtype=pl.Float64),
             reference_sources=pl.lit(reference.sources, dtype=pl.List(pl.Struct({
                 "name": pl.String, "country": pl.String, "period": pl.String, "role": pl.String,
             }))),
