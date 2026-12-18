@@ -21,6 +21,12 @@ The CI dependency image contains toolchains and dependencies only. Pull
 requests validate changes to that image without publishing it; the image is
 published after the dependency change reaches `main`.
 
+`codspeed.yml` runs the benchmarks in `benchmarks/` on every pull request and
+on `main`, in CPU simulation on a GitHub runner and in walltime on a CodSpeed
+macro runner. It installs the pinned Python dependencies directly on the
+runner, because the benchmarks need no R packages and no data bundle. CodSpeed
+then reports the performance changes on the pull request.
+
 ## Release artifacts
 
 `publish-github-release.yml` builds the wheel and source archive once from the
@@ -54,6 +60,7 @@ git ls-remote https://github.com/docker/build-push-action.git refs/tags/v7
 git ls-remote https://github.com/actions/setup-python.git refs/tags/v5
 git ls-remote https://github.com/mamba-org/setup-micromamba.git refs/tags/v1
 git ls-remote https://github.com/r-lib/actions.git refs/tags/v2
+git ls-remote https://github.com/CodSpeedHQ/action.git refs/tags/v5.8.3
 ```
 
 Sometimes Git prints two lines for one tag:

@@ -64,6 +64,19 @@ If you use mamba, run:
 mamba run -n mobility python -m pytest --local --use-truststore
 ```
 
+## Run Benchmarks
+
+The `benchmarks` folder measures the computations that run in each iteration of a group day trips simulation: destination sampling, plan scoring and timing, plan transitions and destination saturation. The inputs are built in memory, so the benchmarks need no R, no network and no downloaded data.
+
+Install `pytest-codspeed`, then run the benchmarks:
+
+```shell
+python -m pip install -r benchmarks/requirements.txt
+python -m pytest benchmarks --codspeed
+```
+
+The `CodSpeed` GitHub workflow runs the same benchmarks on every pull request and on `main`, and [CodSpeed](https://app.codspeed.io/mobility-team/mobility) reports the performance changes on each pull request.
+
 ## Writing Style
 
 Write package code, tests, comments, and documentation in plain language.

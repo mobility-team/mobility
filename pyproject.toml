@@ -92,6 +92,8 @@ include = ["mobility*"]
 exclude = ["certs", "certs.*"]
 
 [tool.pytest.ini_options]
+# Benchmarks in benchmarks/ need pytest-codspeed and run with `pytest benchmarks --codspeed`.
+testpaths = ["tests"]
 markers = [
     "dependency: mark a test as depending on one or more other tests",
 ]
