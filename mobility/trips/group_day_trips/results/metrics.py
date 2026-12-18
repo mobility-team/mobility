@@ -1088,6 +1088,7 @@ class GroupDayTripsResultMetrics:
         self,
         *,
         reference: MetricReference = None,
+        compare_with=None,
         steps: IterationSelector = "last",
         bin_width_minutes: int = 15,
         inner_zone_residents_only: bool = False,
@@ -1099,12 +1100,18 @@ class GroupDayTripsResultMetrics:
         overwrite: bool = False,
     ) -> Metric | RenderedRequest:
         """Declare activity duration distributions as a table or plot."""
+        if compare_with is not None and compare_with != "survey":
+            raise ValueError("Activity duration compare_with only supports 'survey'.")
+        if compare_with is not None and reference is not None:
+            raise ValueError("Use either reference or compare_with, not both.")
+        if compare_with is not None and output != "table":
+            raise ValueError("Activity duration survey comparisons currently support summary tables only.")
         validate_output(output)
         if destination is not None and (output != "plot" or not isinstance(destination, (str, Path))):
             raise ValueError("destination requires a plot and must be a path.")
         if type(overwrite) is not bool:
             raise TypeError("overwrite must be a boolean.")
-        reference_kind = self._reference_kind(reference)
+        reference_kind = "external" if compare_with == "survey" else self._reference_kind(reference)
         if reference_kind == "scenario":
             raise ValueError("Scenario references are not available for activity duration distributions yet.")
         if output == "plot" and self.results.has_multiple_iterations(steps):
@@ -1115,16 +1122,20 @@ class GroupDayTripsResultMetrics:
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
         demand_groups = self._tables_by_step("demand_groups", iterations=steps) if inner_zone_residents_only else []
         inner_transport_zones = self.results.transport_zones if inner_zone_residents_only else None
+        survey_steps = self.results.survey_reference_plan_steps if reference_kind == "external" else None
+        if compare_with == "survey":
+            survey_steps = survey_steps.full_population_reference()
         calculation = ActivityDurationDistribution(
             plan_steps=plan_steps,
             demand_groups=demand_groups,
             inner_transport_zones=inner_transport_zones,
-            reference_plan_steps=self.results.survey_reference_plan_steps if reference_kind == "external" else None,
+            reference_plan_steps=survey_steps if reference_kind == "external" else None,
             scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
             day_type=self.results.day_type,
             iterations=self.results.selected_iterations(steps),
             replications=self.results.replications,
             bin_width_minutes=bin_width_minutes,
+            comparison=compare_with == "survey",
         )
 
         def compute_iteration(iteration: int) -> pl.DataFrame:
@@ -1138,7 +1149,7 @@ class GroupDayTripsResultMetrics:
                 ) if inner_zone_residents_only else [],
                 inner_transport_zones=inner_transport_zones,
                 reference_plan_steps=(
-                    self.results.survey_reference_plan_steps
+                    survey_steps
                     if reference_kind == "external"
                     else None
                 ),
@@ -1147,6 +1158,7 @@ class GroupDayTripsResultMetrics:
                 iterations=[iteration],
                 replications=self.results.replications,
                 bin_width_minutes=bin_width_minutes,
+                comparison=compare_with == "survey",
             )
             return iteration_calculation._get()
 
@@ -1156,6 +1168,7 @@ class GroupDayTripsResultMetrics:
             planned_outputs=self._planned_outputs(plan_steps + demand_groups),
             query={
                 "reference": reference,
+                "compare_with": compare_with,
                 "iterations": steps,
                 "bin_width_minutes": bin_width_minutes,
                 "inner_zone_residents_only": inner_zone_residents_only,
@@ -1176,6 +1189,7 @@ class GroupDayTripsResultMetrics:
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
                 bin_width_minutes=bin_width_minutes,
                 inner_transport_zones=inner_transport_zones,
+                comparison=compare_with == "survey",
             )
             values = lane_calculation.iteration_by_replication(
                 iteration, self._table("plan_steps", iterations=selected_step),
@@ -1184,8 +1198,10 @@ class GroupDayTripsResultMetrics:
             return MetricLaneResult(values)
 
         metric.compute_lane = compute_lane
-        metric.finish_lanes = lambda parts: calculation.combine_replications(
-            pl.concat([part.values for part in parts], how="vertical_relaxed")
+        metric.finish_lanes = lambda parts: (
+            calculation.comparison_table(pl.concat([part.values for part in parts], how="vertical_relaxed"))
+            if compare_with == "survey" else
+            calculation.combine_replications(pl.concat([part.values for part in parts], how="vertical_relaxed"))
         )
         self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":

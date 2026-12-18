@@ -417,6 +417,44 @@ modeled inner-zone population. Set `normalize=False` for totals, or omit
 `by_variable` for a country-level table. `output="plot"` provides a grouped
 comparison for one step; an explicit `destination` exports the figure.
 
+Compare activity duration bins with the input survey:
+
+```python
+duration = mobility.batch(
+    duration=mobility.outputs.activity_duration_distribution(
+        day_trips, compare_with="survey", bin_width_minutes=60,
+    ),
+).compute()["duration"]
+```
+
+Rows represent an activity and a duration bin in hours for each scenario,
+sensitivity case, day type and step. Bins are left-inclusive and right-exclusive;
+the default width is 15 minutes. `probability` is the weighted share of visits
+to that activity in the bin, averaged across replications with at least one
+such visit. It is not a share of people. `probability_reference` uses the same
+bin definition for weighted eligible survey diaries. A model share of 0.25 and
+survey share of 0.10 gives `gap_pp=15.0` percentage points.
+
+The survey uses eligible mobile diaries for the selected weekday or weekend,
+with at least two retained trips and at most ten retained steps before midnight.
+It weights respondent days by their survey weights and represented population groups.
+Matching starts with country, urban category, socio-professional category and
+car ownership, then pools categories within the country as needed. This duration
+reference does not add the separate immobility estimate used by trip metrics;
+stay-at-home residents are therefore not represented in the same way as in a
+full-population comparison. The overnight final home stay is excluded; daytime
+home stops remain. This is a comparison with an input survey, not an independent
+validation. `reference_sources` identifies the inputs.
+
+When a population group has no survey support, reference values and gaps are
+null with `reference_status="population_uncovered"`. If an activity has no
+survey visits, its reference is null with `reference_status="activity_unavailable"`;
+a missing bin within an observed activity has zero share. `model_status`
+likewise identifies an activity with no modeled visits. Set
+`inner_zone_residents_only=True` to restrict the resident population on both
+sides. The new comparison supports summary tables only; the existing
+`reference="external"` table and plot remain available.
+
 For activity durations and time series, set `inner_zone_residents_only=True`
 to compare only residents of inner zones in both the model and survey. The
 survey comparison can also be requested for selected earlier steps. Use

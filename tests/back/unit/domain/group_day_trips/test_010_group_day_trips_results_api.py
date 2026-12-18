@@ -5977,3 +5977,41 @@ def test_live_metric_builders_declare_tables_and_final_requirements(tmp_path):
             assert demand.steps == ((1,) if selector == 1 else (2,))
             assert "plan_steps" in demand.artifacts
             assert SimulationRunner._final_requirements([metric], 2) == (expected_final, False)
+
+
+def test_activity_duration_survey_comparison_public_batch(tmp_path, monkeypatch):
+    import mobility
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(_FakeLazyFrameAsset, "full_population_reference", lambda self: self, raising=False)
+    monkeypatch.setattr(_FakeLazyFrameAsset, "population_coverage", property(lambda self: pl.DataFrame({
+        "home_zone_id": ["z1", "z2"], "support": ["exact", "fallback"], "n_persons": [2., 1.],
+    })), raising=False)
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    batch = batch_for_model(model, {
+        "duration": day_trip_outputs.activity_duration_distribution(compare_with="survey", bin_width_minutes=60),
+    })
+    original = _FakeLazyFrameAsset.create_and_get_asset
+    monkeypatch.setattr(_FakeLazyFrameAsset, "create_and_get_asset", lambda self: pytest.fail("preview read data"))
+    batch.explain()
+    monkeypatch.setattr(_FakeLazyFrameAsset, "create_and_get_asset", original)
+    result = batch.compute()["duration"]
+    assert {"probability", "probability_reference", "gap_pp", "reference_status", "reference_sources"} <= set(result.columns)
+    available = result.filter(pl.col("reference_status") == "available")
+    assert available.height > 0
+    assert available["gap_pp"].to_list() == pytest.approx(
+        (100 * (available["probability"] - available["probability_reference"])).to_list()
+    )
+    with pytest.raises(ValueError, match="summary tables"):
+        model._planner._metric_builder.activity_duration_distribution(compare_with="survey", output="plot")
+    with pytest.raises(ValueError, match="without the old reference"):
+        mobility.outputs.activity_duration_distribution(model, compare_with="survey", reference="external")

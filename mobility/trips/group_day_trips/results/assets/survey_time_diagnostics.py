@@ -60,6 +60,7 @@ class ActivityDurationDistribution(InMemoryAsset):
         bin_width_minutes: int,
         demand_groups: list[Asset] = (),
         inner_transport_zones: Asset | None = None,
+        comparison: bool = False,
     ) -> None:
         if bin_width_minutes <= 0:
             raise ValueError("bin_width_minutes must be positive.")
@@ -73,6 +74,7 @@ class ActivityDurationDistribution(InMemoryAsset):
         self.bin_width_minutes = bin_width_minutes
         self.demand_groups = list(demand_groups)
         self.inner_transport_zones = inner_transport_zones
+        self.comparison = comparison
 
         super().__init__(
             {
@@ -86,6 +88,7 @@ class ActivityDurationDistribution(InMemoryAsset):
                 "bin_width_minutes": bin_width_minutes,
                 "demand_groups": tuple(self.demand_groups),
                 "inner_transport_zones": inner_transport_zones,
+                "comparison": comparison,
             }
         )
 
@@ -97,9 +100,8 @@ class ActivityDurationDistribution(InMemoryAsset):
         for iteration, plan_steps_asset in zip(self.iterations, self.plan_steps):
             try:
                 group_asset = self.demand_groups[len(results)] if self.demand_groups else None
-                results.append(self.combine_replications(
-                    self.iteration_by_replication(iteration, plan_steps_asset, group_asset)
-                ))
+                values = self.iteration_by_replication(iteration, plan_steps_asset, group_asset)
+                results.append(self.comparison_table(values) if self.comparison else self.combine_replications(values))
             finally:
                 release_scoped_run_tables(iteration)
         return pl.concat(results, how="vertical_relaxed")
@@ -108,14 +110,14 @@ class ActivityDurationDistribution(InMemoryAsset):
         """Reduce model and optional survey samples for one selected step."""
         groups = demand_groups_asset._get() if demand_groups_asset is not None else None
         model_steps = _inner_residents(plan_steps_asset._get(), groups, self.inner_transport_zones)
-        duration_tables = [_activity_duration_samples(model_steps, source="model")]
+        duration_tables = [_activity_duration_samples(model_steps, source="model", respondent_days=self.comparison)]
         if self.reference_plan_steps is not None:
             survey_steps = _with_result_scope(
                 self.reference_plan_steps._get(), scenario_cases=self.scenario_cases,
                 day_type=self.day_type, iterations=[iteration], replications=self.replications,
             )
             survey_steps = _inner_residents(survey_steps, groups, self.inner_transport_zones)
-            duration_tables.append(_activity_duration_samples(survey_steps, source="survey"))
+            duration_tables.append(_activity_duration_samples(survey_steps, source="survey", respondent_days=self.comparison))
         durations = pl.concat(duration_tables, how="vertical_relaxed")
         return self.distribution_by_replication(durations)
 
@@ -160,6 +162,56 @@ class ActivityDurationDistribution(InMemoryAsset):
         # intermittently failed on this grouped string aggregation, so use
         # Polars' in-memory engine for this one reduction.
         return distribution.collect(engine="in-memory")
+
+    def comparison_table(self, distribution: pl.DataFrame) -> pl.DataFrame:
+        """Compare activity-visit shares across bins using only defined seed denominators."""
+        bins = ["activity", "duration_bin_start", "duration_bin_end", "duration_bin_mid", "duration_label"]
+        keys = RESULT_COLUMNS + bins
+        # A seed contributes zeros for missing bins only when it has visits to
+        # that activity. A seed with no visits has no defined distribution.
+        scopes = distribution.select(SCOPE_COLUMNS + ["source", "activity"]).unique()
+        domain = distribution.select(keys).unique()
+        complete = (scopes.join(domain, on=RESULT_COLUMNS + ["activity"], how="inner")
+                    .join(distribution, on=SCOPE_COLUMNS + ["source"] + bins, how="left")
+                    .with_columns(pl.col("probability", "weighted_visits", "person_hours").fill_null(0.0)))
+        summary = complete.group_by(keys + ["source"]).agg(
+            pl.col("probability").mean(), pl.col("probability").std().alias("probability_std"),
+            pl.col("weighted_visits").mean(), pl.col("person_hours").mean(),
+            pl.col("replication").n_unique().cast(pl.UInt32).alias("n_replications"),
+        )
+        model = summary.filter(pl.col("source") == "model").drop("source")
+        # The survey is repeated across seeds, not an independent sample for
+        # each seed. Do not report seed counts or standard deviations for it.
+        survey = (summary.filter(pl.col("source") == "survey")
+                  .select(keys + [pl.col("probability").alias("probability_reference")]))
+        values = model.join(survey, on=keys, how="full", coalesce=True)
+        coverage = self.reference_plan_steps.population_coverage
+        if self.inner_transport_zones is not None:
+            zones = self.inner_transport_zones._get()
+            ids = zones.loc[zones["is_inner_zone"], "transport_zone_id"].astype(str).tolist()
+            coverage = coverage.filter(pl.col("home_zone_id").cast(pl.String).is_in(ids))
+        uncovered = float(coverage.filter(pl.col("support") == "uncovered")["n_persons"].sum() or 0.0)
+        population = float(coverage["n_persons"].sum() or 0.0)
+        if uncovered > 1e-8 or population <= 0:
+            values = values.with_columns(pl.lit(None, dtype=pl.Float64).alias("probability_reference"))
+        sources = [
+            {"name": item["survey"].inputs["parameters"].survey_name,
+             "country": item["survey"].inputs["parameters"].country, "role": "input"}
+            for item in getattr(self.reference_plan_steps, "reference_plan_assets", ())
+        ]
+        values = values.with_columns(
+            reference_sources=pl.lit(sources, dtype=pl.List(pl.Struct({
+                "name": pl.String, "country": pl.String, "role": pl.String,
+            }))),
+            reference_status=(pl.lit("population_uncovered") if uncovered > 1e-8 or population <= 0 else
+                              pl.when(pl.col("probability_reference").is_null())
+                              .then(pl.lit("activity_unavailable")).otherwise(pl.lit("available"))),
+            reference_source=pl.lit("survey"),
+            model_status=pl.when(pl.col("probability").is_null())
+            .then(pl.lit("activity_unavailable")).otherwise(pl.lit("available")),
+            gap_pp=100.0 * (pl.col("probability") - pl.col("probability_reference")),
+        )
+        return values.sort(keys)
 
     @staticmethod
     def combine_replications(distribution: pl.DataFrame) -> pl.DataFrame:
@@ -354,7 +406,7 @@ def _with_result_scope(
     return pl.concat(scoped_tables, how="vertical_relaxed")
 
 
-def _activity_duration_samples(plan_steps: pl.LazyFrame, *, source: str) -> pl.DataFrame:
+def _activity_duration_samples(plan_steps: pl.LazyFrame, *, source: str, respondent_days: bool = False) -> pl.DataFrame:
     """Extract weighted activity-duration samples from plan steps."""
     column_names = set(plan_steps.collect_schema().names())
     required_columns = set(SCOPE_COLUMNS + ["activity", "n_persons"])
@@ -375,7 +427,7 @@ def _activity_duration_samples(plan_steps: pl.LazyFrame, *, source: str) -> pl.D
         duration=duration_expr,
         weight=pl.col("n_persons").cast(pl.Float64),
     )
-    samples = _filter_terminal_home_steps(samples, column_names)
+    samples = _filter_terminal_home_steps(samples, column_names, respondent_days=respondent_days)
     return (
         samples
         .filter(
@@ -391,7 +443,7 @@ def _activity_duration_samples(plan_steps: pl.LazyFrame, *, source: str) -> pl.D
     )
 
 
-def _filter_terminal_home_steps(plan_steps: pl.LazyFrame, column_names: set[str]) -> pl.LazyFrame:
+def _filter_terminal_home_steps(plan_steps: pl.LazyFrame, column_names: set[str], *, respondent_days: bool = False) -> pl.LazyFrame:
     """Remove the final home stay and keep home stops reached during the day."""
     if "seq_step_index" in column_names:
         plan_key_candidates = [
@@ -405,6 +457,8 @@ def _filter_terminal_home_steps(plan_steps: pl.LazyFrame, column_names: set[str]
             "dest_seq_id",
             "mode_seq_id",
         ]
+        if respondent_days:
+            plan_key_candidates.extend(["survey_name", "individual_id", "day_id"])
         plan_keys = [column for column in plan_key_candidates if column in column_names]
         if plan_keys:
             plan_keys = [column for column in SCOPE_COLUMNS if column in column_names] + plan_keys
