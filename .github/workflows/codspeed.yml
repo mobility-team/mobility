@@ -23,7 +23,7 @@ jobs:
             runner: ubuntu-24.04
           # Walltime on a CodSpeed bare-metal runner: includes Polars multi-threading and system time.
           - mode: walltime
-            runner: codspeed-macro
+            runner: codspeed-macro-x64-ryzen-9950x-ubuntu-24-04
     runs-on: ${{ matrix.runner }}
     steps:
     - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
