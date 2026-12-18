@@ -512,3 +512,41 @@ necessary reference or model coverage is missing. For 600 French employed
 residents, model shares of 70% within the commune and 30% elsewhere produce
 estimates of 420 and 180 people. Existing work flows and daily OD flows remain
 available for their separate uses.
+
+## Study destinations in France
+
+Compare final daily study stops with usual study destinations of French residents:
+
+```python
+studies = mobility.batch(
+    comparison=mobility.outputs.study_destination_comparison(
+        day_trips, home_local_admin_unit_ids=["fr-87085"]
+    ),
+).compute()["comparison"]
+print(studies["pairs"])
+print(studies["coverage"])
+```
+
+Omit `home_local_admin_unit_ids` to use complete French communes in the inner
+zones. Explicit selections must also be complete; cutouts are rejected. The
+comparison selects each weighted plan's longest study stop, breaking ties by
+the earliest step. It includes destinations in the home commune and outside it.
+`pairs` gives shares by home and destination, averaged over replications, and
+`gap_pp` gives the difference in percentage points. For example, 70% of modeled
+study-stop weight and 60% of reference weight in the home commune give +10
+percentage points. `per_replication` retains each replication.
+
+The model denominator is weighted residents with a study stop on the simulated
+day. The reference denominator is weighted enrolled residents in INSEE MOBSCO
+2020. The comparison assumes modeled visitors represent their usual destination
+distribution. The two populations are not matched by age, school type, or
+attendance on a particular day: the simulation does not retain those attributes
+in its study destinations. No counts are scaled between these populations.
+MOBSCO's age categories are not school types. Study opportunities and flows use
+related data, so the comparison is not fully independent. See the [INSEE MOBSCO
+2020 variable definitions](https://www.insee.fr/fr/statistiques/fichier/7637665/contenu_RP2020_mobsco.pdf).
+
+Check `coverage` for missing homes, no study distribution, and unresolved model
+or reference destinations. `excluded_homes` reports modeled weight with unknown
+homes or homes outside the selection. A gap is unavailable if the relevant
+model or reference destinations are incomplete. A missing reference is not zero.
