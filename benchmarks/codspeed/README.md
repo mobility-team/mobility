@@ -5,6 +5,10 @@ the pinned sources before benchmarking, then stages a separate run directory
 before each calibration, warmup and timed round. The report and trace checks
 run after each measurement.
 
+The study job uses `codspeed-french-studies.yml` and explicitly runs
+`study_bench.py`. The kernel benchmarks in PR #478 use normal pytest discovery
+under `benchmarks/`. [PR #478](https://github.com/mobility-team/mobility/pull/478)
+
 ## Start a pilot run
 
 Use the **CodSpeed French study pilot** workflow in GitHub Actions. Choose
@@ -15,6 +19,7 @@ performance threshold.
 The CodSpeed macro runner needs available usage credits and access to the
 repository. For a public repository, the GitHub organization must allow public
 repositories in its default runner group. See the [CodSpeed macro runner guide](https://codspeed.io/docs/integrations/ci/github-actions/macro-runners#repository-access).
+Hosted validation is pending macro runner access for this public repository.
 
 ## Check the first measurements
 
