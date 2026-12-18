@@ -82,11 +82,11 @@ class SurveyTripReference(InMemoryAsset):
                 travel_distance=(pl.col("distance") * pl.col("p_plan")).sum(),
                 travel_time=(pl.col("time") * pl.col("p_plan")).sum(),
             )
-            weighted = (selected.lazy().with_columns(pl.col("country", "csp").cast(pl.String))
+            weighted = (selected.lazy().join(reduced, on=keys, how="inner")
+                        .with_columns(pl.col("country", "csp").cast(pl.String))
                         .join(immobility, on=["country", "csp"], how="left")
                         .with_columns(mobile_fraction=pl.when(pl.col("p_immobility").is_between(0.0, 1.0))
-                                      .then(1.0 - pl.col("p_immobility")))
-                        .join(reduced, on=keys, how="inner"))
+                                      .then(1.0 - pl.col("p_immobility"))))
             if self.dimension is None:
                 weighted = weighted.with_columns(all_residents=pl.lit(True))
             group = [self.dimension] if self.dimension else ["all_residents"]

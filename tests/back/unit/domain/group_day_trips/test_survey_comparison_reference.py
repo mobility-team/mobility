@@ -8,7 +8,7 @@ from mobility.trips.group_day_trips.results.survey_comparison import SurveyTripR
 
 
 class ReferenceMatches:
-    def __init__(self, rows, coverage):
+    def __init__(self, rows, coverage, *, categorical_csp=False):
         countries = rows["country"].to_list() if rows.height else ["fr"]
         self.groups = pl.DataFrame(coverage).with_columns(
             country=pl.Series(countries), csp=pl.lit("A"), city_category=pl.lit("city"), n_cars=pl.lit("1"),
@@ -17,6 +17,9 @@ class ReferenceMatches:
             individual_id=pl.col("day_id"), survey_name=pl.col("country"), pondki=pl.lit(1.0),
             city_category=pl.lit("city"), n_cars=pl.lit("1"),
         )
+        if categorical_csp:
+            self.rows = self.rows.with_columns(pl.col("csp").cast(pl.Enum(["A"])))
+            self.groups = self.groups.with_columns(pl.col("csp").cast(pl.Enum(["A"])))
 
     def _get(self):
         keys = ["country", "city_category", "csp", "n_cars"]
@@ -34,9 +37,9 @@ class Survey:
         return {"p_immobility": pd.DataFrame({"csp": ["A"], "immobility_weekday": [self.rate]}).set_index("csp")}
 
 
-def reference(rows, coverage, surveys):
+def reference(rows, coverage, surveys, *, categorical_csp=False):
     asset = object.__new__(SurveyTripReference)
-    asset.matches = ReferenceMatches(rows, coverage)
+    asset.matches = ReferenceMatches(rows, coverage, categorical_csp=categorical_csp)
     asset.surveys = surveys
     asset.day_type = "weekday"
     asset.dimension = None
@@ -44,13 +47,16 @@ def reference(rows, coverage, surveys):
     return asset.create_and_get_asset()
 
 
-def test_cross_border_uses_each_country_immobility_estimate():
+@pytest.mark.parametrize("categorical_csp", [False, True])
+def test_cross_border_uses_each_country_immobility_estimate(categorical_csp):
     rows = pl.DataFrame({
         "country": ["fr", "ch"], "csp": ["A", "A"], "activity_seq_id": [0, 1],
         "n_persons": [100.0, 40.0], "distance": [2.0, 5.0], "travel_time": [1.0, 2.0],
     })
     coverage = {"home_zone_id": [1, 2], "support": ["exact", "fallback_country"], "n_persons": [100.0, 40.0]}
-    totals, population, status, estimated = reference(rows, coverage, [Survey("fr", 0.2), Survey("ch", 0.5)])
+    totals, population, status, estimated = reference(
+        rows, coverage, [Survey("fr", 0.2), Survey("ch", 0.5)], categorical_csp=categorical_csp,
+    )
     assert (population, status, estimated) == (140.0, "available", True)
     assert totals["trip_count"].item() == pytest.approx(100.0)
     assert totals["travel_distance"].item() == pytest.approx(260.0)

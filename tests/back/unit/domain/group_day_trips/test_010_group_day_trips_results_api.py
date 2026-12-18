@@ -5957,3 +5957,23 @@ def test_french_workplace_output_runs_after_final_plan_table(tmp_path, monkeypat
     result = results["workplaces"]
     assert results["same_workplaces"]["pairs"].iloc[0]["model_people"] == 600
     assert result["pairs"].iloc[0]["model_people"] == 600
+
+
+def test_live_metric_builders_declare_tables_and_final_requirements(tmp_path):
+    """Live metrics declare the tables and keep their early/final run behavior."""
+    results = _results(tmp_path)
+    builders = (
+        results.metrics.immobility,
+        results.metrics.trip_count_by_demand_group,
+        results.metrics.activity_duration_distribution,
+        results.metrics.activity_time_series,
+        results.metrics.opportunity_occupation,
+    )
+    for build in builders:
+        for selector, expected_final in ((1, False), ("last", True)):
+            metric = build(steps=selector)
+            demand = metric.simulation_demand
+            assert demand is not None
+            assert demand.steps == ((1,) if selector == 1 else (2,))
+            assert "plan_steps" in demand.artifacts
+            assert SimulationRunner._final_requirements([metric], 2) == (expected_final, False)

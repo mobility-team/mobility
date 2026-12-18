@@ -186,6 +186,23 @@ class GroupDayTripsResultMetrics:
                 outputs.extend(run_outputs)
         return tuple(outputs)
 
+    def _declare_lane_demand(self, metric, tables):
+        """Describe the live tables used by a lane before it is executed."""
+        metric.simulation_demand = SimulationDemand(
+            steps=metric.selected_iterations,
+            artifacts=tuple(sorted({table.table_name for table in tables
+                                    if isinstance(table, ScopedRunTable)})),
+            final_outputs=not (
+                metric.selected_iterations and (
+                    metric.step_scoped or all(
+                        step < self.results.last_iteration for step in metric.selected_iterations
+                    )
+                )
+            ),
+            mnl_flows=any(getattr(item, "table_name", None) == "mnl_od_mode_flows"
+                          for item in metric.planned_outputs),
+        )
+
     def _metric_asset(
         self,
         *,
@@ -553,22 +570,7 @@ class GroupDayTripsResultMetrics:
 
             metric.compute_lane = compute_lane
             metric.finish_lanes = finish_lanes
-            metric.simulation_demand = SimulationDemand(
-                steps=tuple(metric.selected_iterations),
-                artifacts=tuple(sorted({
-                    dependency.table_name for dependency in dependencies
-                    if isinstance(dependency, ScopedRunTable)
-                })),
-                final_outputs=not (
-                    metric.selected_iterations and (
-                        metric.step_scoped or all(
-                            step < self.results.last_iteration for step in metric.selected_iterations
-                        )
-                    )
-                ),
-                mnl_flows=any(getattr(item, "table_name", None) == "mnl_od_mode_flows"
-                              for item in metric.planned_outputs),
-            )
+            self._declare_lane_demand(metric, dependencies)
             if output == "plot":
                 return RenderedRequest(metric, lambda values: self._plot_metric_table(
                     values,
@@ -918,6 +920,7 @@ class GroupDayTripsResultMetrics:
 
         metric.compute_lane = compute_lane
         metric.finish_lanes = finish_lanes
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             if reference_kind == "external":
                 return RenderedRequest(metric, lambda values: self._render_scoped_plot(
@@ -1058,6 +1061,7 @@ class GroupDayTripsResultMetrics:
         metric.finish_lanes = lambda parts: calculation.combine_replications(
             pl.concat([part.values for part in parts])
         )
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             def render(values):
                 zones = values.group_by(["scenario", "sensitivity_case", "day_type", "step", "home_zone_id"]).agg(
@@ -1183,6 +1187,7 @@ class GroupDayTripsResultMetrics:
         metric.finish_lanes = lambda parts: calculation.combine_replications(
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             def render(values):
                 figure = self._render_scoped_plot(
@@ -1306,6 +1311,7 @@ class GroupDayTripsResultMetrics:
         metric.finish_lanes = lambda parts: calculation.combine_replications(
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             def render(values):
                 figure = self._render_scoped_plot(
@@ -1396,6 +1402,7 @@ class GroupDayTripsResultMetrics:
 
         metric.compute_lane = compute_lane
         metric.finish_lanes = finish_lanes
+        self._declare_lane_demand(metric, [opportunities, *plan_steps, *demand_groups])
         if output == "plot":
             def plotted(values):
                 if not mask_outliers:

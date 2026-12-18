@@ -13,7 +13,7 @@ from .artifacts import ArtifactExport
 from .assets.metric import Metric, MetricLaneResult
 from .rendered_request import RenderedRequest
 from mobility.runtime.assets.resolver import get_current_asset_resolver
-from mobility.trips.group_day_trips.core.pooled_run_result import current_pooled_run_result
+from mobility.trips.group_day_trips.core.pooled_run_result import SimulationDemand, current_pooled_run_result
 
 
 def network_output(results, kind, *, routes=None, steps="last", destination=None, overwrite=False):
@@ -134,6 +134,10 @@ def network_output(results, kind, *, routes=None, steps="last", destination=None
             calculate(iteration, getattr(get_current_asset_resolver(), "result_coordinator", None))
         )
         metric.finish_lanes = lambda parts: pl.concat([part.values for part in parts], how="vertical_relaxed")
+        metric.simulation_demand = SimulationDemand(
+            steps=tuple(selected_steps), artifacts=("congestion_flows",),
+            final_outputs=False, mnl_flows=False,
+        )
 
     def render(values):
         output = []
