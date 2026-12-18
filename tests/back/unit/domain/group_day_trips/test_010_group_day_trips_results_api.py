@@ -6169,3 +6169,16 @@ def test_activity_duration_survey_comparison_public_batch(tmp_path, monkeypatch)
         model._planner._metric_builder.activity_duration_distribution(compare_with="survey", output="plot")
     with pytest.raises(ValueError, match="without the old reference"):
         mobility.outputs.activity_duration_distribution(model, compare_with="survey", reference="external")
+
+
+def test_fit_summary_rejects_new_comparison_views_and_other_metrics():
+    import mobility
+    model = object()
+    for output in ("plot", "markdown"):
+        with pytest.raises(ValueError, match="summary table"):
+            mobility.outputs.fit_summary({"trips": mobility.outputs.trip_count(
+                model, compare_with="survey", output=output,
+            )})
+    for output in (mobility.outputs.immobility, mobility.outputs.activity_duration_distribution):
+        with pytest.raises(ValueError, match="trip count, distance or time"):
+            mobility.outputs.fit_summary({"other": output(model, compare_with="survey")})
