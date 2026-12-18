@@ -1,9 +1,9 @@
 # Prepare the benchmark inputs
 
-Run the download command once for your case and give it a new folder for the source files.
+Run the download command once for your case and give it a new folder outside the checkout.
 
 ```sh
-pixi run python -m benchmarks.fetch_inputs --case gueret --output benchmark-inputs/gueret
+pixi run python -m benchmarks.fetch_inputs --case gueret --output ../benchmark-inputs/gueret
 ```
 
 The command downloads the sources, extracts the required files from the ZIP archives and checks every file against the pinned SHA-256 checksum. It writes the bundle only after all checks pass. Use the same bundle for both revisions and all cache modes.
