@@ -7,6 +7,7 @@ from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 
 from .person_metrics import RESULT_COLUMNS, SCOPE_COLUMNS, add_demand_group_columns, filter_demand_groups_to_inner_zone_residents
 from .scoped_tables import release_scoped_run_tables
+from ..survey_metadata import SOURCE_TYPE, survey_sources
 
 
 class TripCountByDemandGroup(InMemoryAsset):
@@ -122,7 +123,7 @@ class Immobility(InMemoryAsset):
 
         super().__init__(
             {
-                "version": 4,
+                "version": 5 if survey_comparison else 4,
                 "plan_steps": tuple(self.plan_steps),
                 "demand_groups": tuple(self.demand_groups),
                 "transport_zones": transport_zones,
@@ -151,7 +152,9 @@ class Immobility(InMemoryAsset):
                 for iteration in getattr(plan_steps_asset, "selected_iterations", ()):
                     release_scoped_run_tables(iteration)
         if survey_immobility is not None:
-            values = [self._with_survey_reference(value, survey_immobility, comparison=self.survey_comparison) for value in values]
+            sources = survey_sources(getattr(self.survey_immobility, "surveys", [])) if self.survey_comparison else None
+            values = [self._with_survey_reference(value, survey_immobility, comparison=self.survey_comparison,
+                                                  sources=sources) for value in values]
         return pl.concat(values, how="vertical_relaxed")
 
     def _iteration_values(
@@ -225,7 +228,7 @@ class Immobility(InMemoryAsset):
     def _with_survey_reference(
         metric: pl.DataFrame,
         survey_immobility: pl.DataFrame,
-        *, comparison: bool = False,
+        *, comparison: bool = False, sources: list[dict] | None = None,
     ) -> pl.DataFrame:
         """Add the external survey comparison to selected iterations."""
         result = (
@@ -252,6 +255,7 @@ class Immobility(InMemoryAsset):
                 gap_pp=100.0 * pl.col("gap"),
                 reference_status=pl.when(pl.col("p_immobility_reference").is_null())
                 .then(pl.lit("immobility_unavailable")).otherwise(pl.lit("available")),
+                reference_sources=pl.lit(sources or [], dtype=SOURCE_TYPE),
             )
         return result
 

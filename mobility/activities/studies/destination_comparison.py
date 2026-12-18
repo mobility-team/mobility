@@ -8,21 +8,14 @@ import polars as pl
 from mobility.activities.studies.countries.france import FrenchStudyFlows
 from mobility.activities.work.estimated_workplaces import complete_inner_local_admin_units
 from mobility.activities.work.usual_workplaces import ARRONDISSEMENTS
-from mobility.activities.work.workplace_plans import SCOPE, average_complete_replications, commune
+from mobility.activities.work.workplace_plans import SCOPE, average_complete_replications, commune, prepare_activity_stops
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.trips.group_day_trips.results.assets.person_metrics import add_demand_group_columns
 
 
 def compare_study_destinations(plans, demand, zones, flows, homes):
     """Compare shares within each home; unknown destinations prevent gaps."""
-    zone_codes = zones.set_index("transport_zone_id")["local_admin_unit_id"].map(commune)
-    zone_codes.index = zone_codes.index.astype(str)
-    keys = SCOPE + ["demand_group_id", "demand_subgroup_id", "activity_seq_id", "time_seq_id", "dest_seq_id", "mode_seq_id"]
-    study = plans[plans["activity"] == "studies"].copy()
-    study["duration_per_person"] = study["duration"] / study["n_persons"]
-    study = study.sort_values(keys + ["duration_per_person", "seq_step_index"], ascending=[True] * len(keys) + [False, True], kind="stable").drop_duplicates(keys)
-    study["home"] = study["home_zone_id"].astype(str).map(zone_codes)
-    study["destination"] = study["to"].astype(str).map(zone_codes)
+    study, zone_codes = prepare_activity_stops(plans, zones, "studies")
     # Keep weights excluded before home selection visible to the modeller.
     study["unassigned_home_weight"] = study["n_persons"].where(study["home"].isna(), 0.0)
     study["outside_selected_home_weight"] = study["n_persons"].where(study["home"].notna() & ~study["home"].isin(homes), 0.0)
@@ -41,7 +34,10 @@ def compare_study_destinations(plans, demand, zones, flows, homes):
     coverage[["model_weight", "model_unresolved"]] = coverage[["model_weight", "model_unresolved"]].fillna(0.0)
     totals = source.groupby("home")["n_students"].sum().rename("reference_weight")
     unknown = source[source["destination"].isna()].groupby("home")["n_students"].sum().rename("reference_unresolved")
-    coverage = coverage.merge(totals, on="home", how="left").merge(unknown, on="home", how="left")
+    outside = source[source["destination"].notna() & ~source["destination"].isin(zone_codes.values)]
+    outside = outside.groupby("home")["n_students"].sum().rename("reference_outside_model")
+    coverage = coverage.merge(totals, on="home", how="left").merge(unknown, on="home", how="left").merge(outside, on="home", how="left")
+    coverage.loc[coverage["reference_weight"].notna(), "reference_outside_model"] = coverage.loc[coverage["reference_weight"].notna(), "reference_outside_model"].fillna(0.0)
     coverage.loc[coverage["reference_weight"].notna(), "reference_unresolved"] = coverage.loc[coverage["reference_weight"].notna(), "reference_unresolved"].fillna(0.0)
     coverage["status"] = "available"
     coverage.loc[coverage["reference_weight"].isna() | (coverage["reference_weight"] <= 0), "status"] = "missing_reference"
@@ -52,15 +48,22 @@ def compare_study_destinations(plans, demand, zones, flows, homes):
     result_scope = SCOPE[:-1]
     destinations = pd.concat([model[result_scope + ["home", "destination"]], scopes[result_scope].drop_duplicates().merge(reference[["home", "destination"]], how="cross")]).drop_duplicates()
     rows = coverage.merge(destinations, on=result_scope + ["home"], how="inner").merge(model, on=SCOPE + ["home", "destination"], how="left").merge(reference, on=["home", "destination"], how="left")
-    model_complete = (rows["status"] == "available") & (rows["model_unresolved"] == 0)
+    rows["destination_in_model"] = rows["destination"].isin(zone_codes.values)
+    model_complete = (rows["home"].isin(zone_codes.values) & (rows["model_weight"] > 0)
+                      & (rows["model_unresolved"] == 0) & rows["destination_in_model"])
     ref_complete = rows["reference_weight"].notna() & (rows["reference_unresolved"] == 0)
     rows.loc[model_complete, "model_people"] = rows.loc[model_complete, "model_people"].fillna(0.0)
     rows.loc[ref_complete, "reference_people"] = rows.loc[ref_complete, "reference_people"].fillna(0.0)
     rows["model_share"] = (rows["model_people"] / rows["model_weight"]).where(model_complete)
-    rows["reference_share"] = (rows["reference_people"] / rows["reference_weight"]).where(ref_complete & (rows["reference_weight"] > 0))
+    rows["reference_share"] = (rows["reference_people"] / rows["reference_weight"]).where(rows["reference_weight"] > 0)
     groups = result_scope + ["home", "destination"]
     means = average_complete_replications(rows, groups, ["model_share", "reference_share"])
-    means["gap_pp"] = 100 * (means["model_share"] - means["reference_share"])
+    means["destination_in_model"] = means["destination"].isin(zone_codes.values)
+    # Unknown source destinations prevent a complete comparison, even though
+    # the published share of each known destination remains useful.
+    means["gap_pp"] = (100 * (means["model_share"] - means["reference_share"])).where(
+        means["home"].map(unknown).fillna(0.0) == 0
+    )
     return {"pairs": means, "per_replication": rows, "coverage": coverage, "excluded_homes": excluded_homes,
             "metadata": {"source": "INSEE MOBSCO", "year": 2020, "role": "reference", "unit": "weighted enrolled residents", "model_denominator": "weighted residents with a study stop on the simulated day", "independence": "Study inputs use related sources; this comparison is not fully independent."}}
 
@@ -76,7 +79,7 @@ class StudyDestinationComparison(InMemoryAsset):
         zones = model.population.transport_zones
         if zones.inputs.get("cutout_geometries") is not None:
             raise ValueError("Study destination comparisons require complete communes; transport zones have a cutout.")
-        super().__init__({"version": 1, "homes": homes, "zones": zones, "reference": FrenchStudyFlows(),
+        super().__init__({"version": 2, "homes": homes, "zones": zones, "reference": FrenchStudyFlows(),
                           "plans": model._planner._table_builder.plan_steps(steps="last"),
                           "demand": model._planner._table_builder.demand_groups(steps="last")})
 

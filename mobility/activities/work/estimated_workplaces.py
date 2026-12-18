@@ -8,7 +8,7 @@ import polars as pl
 from mobility.activities.work.countries.france import FrenchWorkOpportunities
 from mobility.activities.work.usual_workplaces import ARRONDISSEMENTS, FrenchUsualWorkplaces
 from mobility.activities.work.swiss_workplaces import SwissWorkplaceReference, estimate_swiss_workplaces
-from mobility.activities.work.workplace_plans import SCOPE, average_complete_replications, commune, prepare_work_stops
+from mobility.activities.work.workplace_plans import SCOPE, average_complete_replications, commune, prepare_activity_stops
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.trips.group_day_trips.results.assets.person_metrics import add_demand_group_columns
 
@@ -139,7 +139,7 @@ class EstimatedWorkplaces(InMemoryAsset):
         plan_frame = plans.collect().to_pandas()
         demand_frame = demand.collect().to_pandas()
         # Select and map work stops once for both national comparisons.
-        prepared = prepare_work_stops(plan_frame, zones)
+        prepared = prepare_activity_stops(plan_frame, zones, "work")
         outputs = []
         if french:
             _, employment = self.employment._get()

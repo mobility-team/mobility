@@ -6,9 +6,9 @@ from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import _weight_reference_observations
 
 from .assets.person_metrics import RESULT_COLUMNS, inner_zone_ids, with_analysis_dimensions
+from .survey_metadata import SOURCE_TYPE, survey_sources
 
 
-SURVEY_PERIODS = {"fr-EMP-2019": "2018–2019", "fr-ENTD-2008": "2007–2008"}
 QUANTITIES = ["trip_count", "travel_distance", "travel_time"]
 
 
@@ -21,16 +21,7 @@ class SurveyTripReference(InMemoryAsset):
         self.day_type = day_type
         self.dimension = dimension
         self.inner_zones = inner_zones
-        self.sources = [
-            {
-                "name": parameters.survey_name,
-                "country": parameters.country,
-                "period": SURVEY_PERIODS.get(parameters.survey_name),
-                "role": "input",
-            }
-            for survey in self.surveys
-            for parameters in [survey.inputs["parameters"]]
-        ]
+        self.sources = survey_sources(self.surveys)
         super().__init__({
             "version": 4, "matches": matches, "surveys": self.surveys,
             "day_type": day_type, "dimension": dimension, "inner_zones": inner_zones,
@@ -135,9 +126,7 @@ def survey_comparison_table(values, reference, quantity, metric_column, normaliz
             survey_value.alias(survey_column),
             reference_status=pl.lit(status),
             reference_coverage=pl.lit(coverage, dtype=pl.Float64),
-            reference_sources=pl.lit(reference.sources, dtype=pl.List(pl.Struct({
-                "name": pl.String, "country": pl.String, "period": pl.String, "role": pl.String,
-            }))),
+            reference_sources=pl.lit(reference.sources, dtype=SOURCE_TYPE),
             reference_uses_immobility_estimate=pl.lit(uses_immobility),
         )
     )

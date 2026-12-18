@@ -28,6 +28,7 @@ from .diagnostics import diagnostic
 from .network_outputs import network_output
 from .travel_cost_comparison import travel_cost_comparison
 from .survey_comparison import SurveyTripReference, survey_comparison_table
+from .survey_metadata import survey_sources
 from .animation import modal_share_delta_animation
 from .modal_share_evolution import modal_share_evolution
 from .assets.person_metrics import (
@@ -302,6 +303,15 @@ class GroupDayTripsResultMetrics:
                 raise ValueError("Comparison plots require one scenario.")
             if scenarios is not None and not isinstance(scenarios, str) and len(scenarios) != 1:
                 raise ValueError("Comparison plots require one scenario.")
+            selected_scenario = (self.results.scenarios[0] if scenarios is None else
+                                 scenarios if isinstance(scenarios, str) else scenarios[0])
+            cases = {item.sensitivity_case_id for item in self.results.expanded_scenarios
+                     if item.name == selected_scenario}
+            if len(cases) > 1:
+                raise ValueError(
+                    "Comparison plots require one sensitivity case. Use output='table' "
+                    "and filter sensitivity_case before plotting."
+                )
         if isinstance(reference, tuple) and len(reference) in (2, 3) and reference[0] == "scenario":
             from .model_comparison import model_comparison
             comparison = model_comparison(
@@ -909,6 +919,7 @@ class GroupDayTripsResultMetrics:
             if reference_kind == "external" or compare_with == "survey"
             else None
         )
+        sources = survey_sources(self.results.surveys) if compare_with == "survey" else None
         calculation = Immobility(
             plan_steps=plan_steps,
             demand_groups=demand_groups,
@@ -954,7 +965,8 @@ class GroupDayTripsResultMetrics:
             values = calculation.combine_replications(pl.concat([part.values for part in parts]))
             if survey_immobility is not None:
                 values = calculation._with_survey_reference(
-                    values, survey_immobility._get(), comparison=compare_with == "survey"
+                    values, survey_immobility._get(), comparison=compare_with == "survey",
+                    sources=sources,
                 )
             return values
 

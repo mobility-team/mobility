@@ -5,6 +5,7 @@ import json
 import plotly.graph_objects as go
 
 from mobility.reports.theme import MOBILITY_COLORS, apply_report_layout
+from .comparison_units import trip_comparison_unit
 
 
 def comparison_markdown(values):
@@ -42,11 +43,8 @@ def comparison_plot(values, *, metric, dimension, reference, normalize_by, width
                    customdata=details, hovertemplate="%{x}<br>Model: %{y}<br>" + gap_label + ": %{customdata[0]}<br>Reference: %{customdata[1]}<extra></extra>")
     figure.add_bar(name=reference, x=labels, y=values[f"{metric}_reference"].to_list(), marker_color=MOBILITY_COLORS["survey"])
     apply_report_layout(figure, title="Comparison: " + metric.replace("_", " "))
-    unit = {"trip_count": "trips", "travel_distance": "km", "travel_time": "hours"}
-    quantity = next((name for name in unit if metric.startswith(name)), None)
-    axis = "Share" if normalize_by == "metric_total" else unit.get(quantity, metric.replace("_", " "))
-    if normalize_by == "person_count":
-        axis += " per resident"
+    quantity = next((name for name in ("trip_count", "travel_distance", "travel_time") if metric.startswith(name)), None)
+    axis = trip_comparison_unit(quantity, normalize_by) if quantity else metric.replace("_", " ")
     figure.update_layout(
         width=width, height=height, barmode="group", yaxis_title=axis,
         margin={"l": 75, "r": 25, "t": 75, "b": 80},

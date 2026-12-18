@@ -131,3 +131,56 @@ def test_empty_reference_and_no_study_return_coverage():
     assert result["pairs"].empty
     assert result["coverage"].iloc[0]["status"] == "no_study_distribution"
     assert pd.isna(result["coverage"].iloc[0]["reference_weight"])
+
+
+def test_missing_reference_keeps_model_shares():
+    plans, demand, zones, flows = inputs()
+    result = compare_study_destinations(plans, demand, zones, flows.iloc[:0], ["fr-87085"])
+    pairs = result["pairs"].set_index("destination")
+    assert pairs.loc["fr-87085", "model_share"] == pytest.approx(0.7)
+    assert pd.isna(pairs.loc["fr-87085", "reference_share"])
+    assert pd.isna(pairs.loc["fr-87085", "gap_pp"])
+    assert result["coverage"].iloc[0]["status"] == "missing_reference"
+
+
+def test_unmodeled_reference_destinations_are_not_zero_model_shares():
+    plans, demand, zones, flows = inputs()
+    flows = pd.concat([flows, pd.DataFrame({"local_admin_unit_id_from": ["fr-87085"],
+        "local_admin_unit_id_to": ["fr-87002"], "school_type": ["1"], "n_students": [100.0]})], ignore_index=True)
+    # A represented destination with no modeled visits is a measured zero.
+    zones = pd.concat([zones, pd.DataFrame({"transport_zone_id": ["z"], "local_admin_unit_id": ["fr-87003"]})], ignore_index=True)
+    flows = pd.concat([flows, pd.DataFrame({"local_admin_unit_id_from": ["fr-87085"],
+        "local_admin_unit_id_to": ["fr-87003"], "school_type": ["1"], "n_students": [50.0]})], ignore_index=True)
+    result = compare_study_destinations(plans, demand, zones, flows, ["fr-87085"])
+    pairs = result["pairs"].set_index("destination")
+    assert not pairs.loc["fr-87002", "destination_in_model"]
+    assert pairs.loc["fr-87002", "reference_share"] == pytest.approx(0.4)
+    assert pd.isna(pairs.loc["fr-87002", "model_share"])
+    assert pd.isna(pairs.loc["fr-87002", "gap_pp"])
+    assert pairs.loc["fr-87003", "destination_in_model"]
+    assert pairs.loc["fr-87003", "model_share"] == 0
+    assert result["coverage"].iloc[0]["reference_outside_model"] == 100
+
+
+def test_longest_study_stop_breaks_duration_ties_by_step():
+    plans, demand, zones, flows = inputs()
+    extra = plans.iloc[[0]].copy()
+    extra["to"] = "o"
+    extra["seq_step_index"] = 2
+    result = compare_study_destinations(pd.concat([plans, extra]), demand, zones, flows, ["fr-87085"])
+    assert result["pairs"].set_index("destination").loc["fr-87085", "model_share"] == pytest.approx(0.7)
+
+
+def test_replication_average_keeps_unavailable_destinations_null():
+    plans, demand, zones, flows = inputs()
+    second = plans.iloc[[0]].copy()
+    second["replication"] = 1
+    second["to"] = "outside"
+    plans = pd.concat([plans, second], ignore_index=True)
+    demand = pd.concat([demand, demand.assign(replication=1)], ignore_index=True)
+    result = compare_study_destinations(plans, demand, zones, flows, ["fr-87085"])
+    pairs = result["pairs"].set_index("destination")
+    assert pd.isna(pairs.loc["fr-87085", "model_share"])
+    assert pairs.loc["fr-87085", "model_share_replications"] == 1
+    assert pairs.loc["fr-87085", "reference_share"] == pytest.approx(0.6)
+    assert pd.isna(pairs.loc["fr-87085", "gap_pp"])

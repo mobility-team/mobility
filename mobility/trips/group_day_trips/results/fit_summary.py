@@ -3,6 +3,7 @@
 import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from .comparison_units import trip_comparison_unit
 
 
 class FitSummaryAsset(InMemoryAsset):
@@ -22,10 +23,7 @@ class FitSummaryAsset(InMemoryAsset):
             gap = "gap_pp" if normalization == "metric_total" else "gap"
             if not {value, reference, gap}.issubset(table.columns):
                 raise ValueError(f"Comparison {name!r} did not return model, reference and gap columns.")
-            units = {"trip_count": "represented trips", "travel_distance": "person-km", "travel_time": "person-hours"}
-            unit = "share" if normalization == "metric_total" else units[kind]
-            if normalization == "person_count":
-                unit = {"trip_count": "trips per person", "travel_distance": "km per person", "travel_time": "hours per person"}[kind]
+            unit = trip_comparison_unit(kind, normalization)
             available = pl.col(value).is_finite() & pl.col(reference).is_finite() & pl.col(gap).is_finite()
             if "reference_status" in table.columns:
                 available = available & (pl.col("reference_status") == "available")

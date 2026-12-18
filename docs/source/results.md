@@ -628,7 +628,13 @@ related data, so the comparison is not fully independent. See the [INSEE MOBSCO
 Check `coverage` for missing homes, no study distribution, and unresolved model
 or reference destinations. `excluded_homes` reports modeled weight with unknown
 homes or homes outside the selection. A gap is unavailable if the relevant
-model or reference destinations are incomplete. A missing reference is not zero.
+model or reference destinations are incomplete. A missing reference is not zero;
+model shares remain visible when the reference is missing. `destination_in_model`
+identifies destinations represented by the transport zones. For destinations
+outside those zones, the published reference share remains visible but the model
+share and gap are unavailable. `reference_outside_model` in `coverage` gives
+the reference weight in those destinations. A represented destination with no
+modeled visits can have a model share of zero.
 
 ## Combine comparison results
 

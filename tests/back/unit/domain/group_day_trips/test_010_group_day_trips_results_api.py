@@ -6028,6 +6028,9 @@ def test_immobility_survey_comparison_public_batch(tmp_path, monkeypatch):
     assert values["p_immobility_reference"].to_list() == pytest.approx([0.1, 0.2])
     assert values["gap_pp"].to_list() == pytest.approx([-10.0, -20.0])
     assert values["reference_status"].to_list() == ["available", "available"]
+    assert values["reference_sources"].to_list() == [[
+        {"name": "test-survey", "country": "fr", "period": None, "role": "input"}
+    ]] * 2
     with pytest.raises(ValueError, match="summary tables"):
         model._planner._metric_builder.immobility(compare_with="survey", output="plot")
     with pytest.raises(ValueError, match="either reference or compare_with"):
@@ -6182,3 +6185,35 @@ def test_fit_summary_rejects_new_comparison_views_and_other_metrics():
     for output in (mobility.outputs.immobility, mobility.outputs.activity_duration_distribution):
         with pytest.raises(ValueError, match="trip count, distance or time"):
             mobility.outputs.fit_summary({"other": output(model, compare_with="survey")})
+
+
+def test_comparison_plot_rejects_multiple_sensitivity_cases_during_planning(tmp_path, monkeypatch):
+    import mobility
+    from mobility.transport.modes.core.transport_mode import TransportMode
+
+    for method in ("_prepare_modes", "_prepare_activities", "_prepare_surveys", "_validate_surveys"):
+        monkeypatch.setattr(PopulationGroupDayTrips, method, lambda *args: args[-1])
+    cost = PathGeneralizedCost(
+        InMemoryAsset({}), GeneralizedCostParameters(
+            cost_constant=SensitivityValue.relative(3.0, [-0.2, 0.2]),
+        ), "car",
+    )
+    mode = TransportMode(name="car", travel_costs=cost.inputs["travel_costs"],
+                         generalized_cost=cost, ghg_intensity=0.0)
+    factory = _run_factory(tmp_path)
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={
+            scenario.scenario_id: factory(day_type.value, scenario=scenario.name,
+                                          sensitivity_case=scenario.sensitivity_case, replication=replication)
+            for scenario in scenarios
+        })
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    model = PopulationGroupDayTrips(population=object(), modes=[mode], activities=[], surveys=[],
+                                    scenarios=[Scenario(name="default"), Scenario(name="test")])
+    for reference in ("survey", Scenario(name="default")):
+        batch = mobility.batch(plot=mobility.outputs.trip_count(
+            model, scenarios="test", by_variable="mode", compare_with=reference, output="plot",
+        ))
+        for action in (batch.explain, batch.compute):
+            with pytest.raises(ValueError, match="one sensitivity case.*output='table'"):
+                action()

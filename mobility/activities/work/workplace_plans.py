@@ -6,11 +6,12 @@ from mobility.activities.work.usual_workplaces import ARRONDISSEMENTS
 SCOPE = ["scenario", "sensitivity_case", "day_type", "replication"]
 
 
-def longest_work_stops(plan_steps):
-    work = plan_steps[plan_steps["activity"].astype(str) == "work"].copy()
+def longest_activity_stops(plan_steps, activity):
+    """Select the longest stop per allocation; break ties by step order."""
+    stops = plan_steps[plan_steps["activity"].astype(str) == activity].copy()
     keys = SCOPE + ["demand_group_id", "demand_subgroup_id", "activity_seq_id", "time_seq_id", "dest_seq_id", "mode_seq_id"]
-    work["duration_per_pers"] = work["duration"] / work["n_persons"]
-    return work.sort_values(keys + ["duration_per_pers", "seq_step_index"], ascending=[True] * len(keys) + [False, True], kind="stable").drop_duplicates(keys)
+    stops["duration_per_pers"] = stops["duration"] / stops["n_persons"]
+    return stops.sort_values(keys + ["duration_per_pers", "seq_step_index"], ascending=[True] * len(keys) + [False, True], kind="stable").drop_duplicates(keys)
 
 
 def commune(code):
@@ -20,14 +21,14 @@ def commune(code):
     return "fr-" + ARRONDISSEMENTS.get(code[3:], code[3:]) if code.startswith("fr-") else code
 
 
-def prepare_work_stops(plan_steps, zones):
-    """Select one work stop and map both ends to complete communes."""
+def prepare_activity_stops(plan_steps, zones, activity):
+    """Select one activity stop and map both ends to complete communes."""
     zone_codes = zones.set_index("transport_zone_id")["local_admin_unit_id"].map(commune)
     zone_codes.index = zone_codes.index.astype(str)
-    work = longest_work_stops(plan_steps)
-    work["home"] = work["home_zone_id"].astype(str).map(zone_codes)
-    work["destination"] = work["to"].astype(str).map(zone_codes)
-    return work, zone_codes
+    stops = longest_activity_stops(plan_steps, activity)
+    stops["home"] = stops["home_zone_id"].astype(str).map(zone_codes)
+    stops["destination"] = stops["to"].astype(str).map(zone_codes)
+    return stops, zone_codes
 
 
 def average_complete_replications(rows, groups, values):
