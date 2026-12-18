@@ -1,0 +1,47 @@
+name: CodSpeed
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+  # Allows CodSpeed to trigger backtest performance analysis to generate initial data.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  benchmarks:
+    name: Run benchmarks (${{ matrix.mode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # CPU simulation: deterministic instruction counts on a standard runner.
+          - mode: simulation
+            runner: ubuntu-24.04
+          # Walltime on a CodSpeed bare-metal runner: includes Polars multi-threading and system time.
+          - mode: walltime
+            runner: codspeed-macro-x64-ryzen-9950x-ubuntu-24-04
+    runs-on: ${{ matrix.runner }}
+    steps:
+    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.12'
+
+    # The benchmarks build their inputs in memory: no R packages or data bundle are needed.
+    - name: Install Python dependencies
+      run: |
+        python -m pip install uv
+        uv pip install --system -r requirements-ci.txt -r benchmarks/requirements.txt
+        uv pip install --system -e . --no-deps
+      shell: bash
+
+    - name: Run benchmarks
+      uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
+      with:
+        mode: ${{ matrix.mode }}
+        run: python -m pytest benchmarks --codspeed
