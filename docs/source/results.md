@@ -168,6 +168,8 @@ share_plot = mobility.batch(
 ).compute()["shares"]
 ```
 
+![Illustrative comparison of modeled and survey trip shares by mode](images/comparison-formats-example.png)
+
 The plot uses the same modeled and reference values as the table. Hover over a
 model bar to see its difference; share differences are in percentage points.
 Plot one scenario, sensitivity case, day type and step at a time; zone grouping

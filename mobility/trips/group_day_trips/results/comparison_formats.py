@@ -47,7 +47,11 @@ def comparison_plot(values, *, metric, dimension, reference, normalize_by, width
     axis = "Share" if normalize_by == "metric_total" else unit.get(quantity, metric.replace("_", " "))
     if normalize_by == "person_count":
         axis += " per resident"
-    figure.update_layout(width=width, height=height, barmode="group", yaxis_title=axis)
+    figure.update_layout(
+        width=width, height=height, barmode="group", yaxis_title=axis,
+        margin={"l": 75, "r": 25, "t": 75, "b": 80},
+        legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0},
+    )
     if normalize_by == "metric_total":
         figure.update_yaxes(tickformat=".0%")
     return figure
