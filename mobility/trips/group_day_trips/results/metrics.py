@@ -186,6 +186,23 @@ class GroupDayTripsResultMetrics:
                 outputs.extend(run_outputs)
         return tuple(outputs)
 
+    def _declare_lane_demand(self, metric, tables):
+        """Describe the live tables used by a lane before it is executed."""
+        metric.simulation_demand = SimulationDemand(
+            steps=metric.selected_iterations,
+            artifacts=tuple(sorted({table.table_name for table in tables
+                                    if isinstance(table, ScopedRunTable)})),
+            final_outputs=not (
+                metric.selected_iterations and (
+                    metric.step_scoped or all(
+                        step < self.results.last_iteration for step in metric.selected_iterations
+                    )
+                )
+            ),
+            mnl_flows=any(getattr(item, "table_name", None) == "mnl_od_mode_flows"
+                          for item in metric.planned_outputs),
+        )
+
     def _metric_asset(
         self,
         *,
@@ -247,18 +264,17 @@ class GroupDayTripsResultMetrics:
         min_line_width: float = 0.1,
         change: str = "absolute",
         _require_completed_steps: bool = False,
-        _survey_comparison: bool = False,
     ) -> Metric | RenderedRequest:
         """Declare a metric table or plot for later execution."""
-        side_by_side = compare_with is not None
-        if side_by_side:
-            from mobility.runtime.scenarios import Scenario
+        survey_comparison = compare_with == "survey"
+        side_by_side = compare_with is not None and not survey_comparison
+        if compare_with is not None:
             if name not in {"trip_count", "travel_distance", "travel_time"}:
                 raise ValueError("compare_with is available for trip_count, travel_distance and travel_time.")
-            if isinstance(scenarios, (tuple, list)):
-                raise ValueError("compare_with accepts one selected scenario at a time.")
             if reference is not None:
                 raise ValueError("Use either reference or compare_with, not both.")
+        if side_by_side:
+            from mobility.runtime.scenarios import Scenario
             if not isinstance(compare_with, Scenario):
                 raise TypeError("compare_with must be a Scenario.")
             if not compare_with.enabled or compare_with.name not in self.results.scenarios:
@@ -267,6 +283,8 @@ class GroupDayTripsResultMetrics:
                 raise ValueError("compare_with currently supports summary tables only.")
             if normalize_by == "person_count" or (normalize_by == "metric_total" and normalize_scope == "zone"):
                 raise ValueError("compare_with does not yet support this normalization scope.")
+            if normalize_by is not None and normalize_scope is None:
+                normalize_scope = "study_area"
             reference = ("scenario", compare_with.name)
         if isinstance(reference, tuple) and reference and reference[0] == "model":
             raise ValueError("Model references have been removed; use a scenario reference within this model.")
@@ -325,9 +343,8 @@ class GroupDayTripsResultMetrics:
                 + ", ".join(sorted(METRIC_SPECS))
                 + "."
             )
-        survey_comparison = _survey_comparison
         if survey_comparison:
-            if output != "table" or per_replication:
+            if output != "table" or per_replication or reference_view != "gap":
                 raise ValueError("Survey comparisons currently support summary tables.")
             if normalize_by is not None and normalize_scope is None:
                 normalize_scope = "study_area"
@@ -366,7 +383,7 @@ class GroupDayTripsResultMetrics:
         if survey_comparison:
             metric_query["compare_with"] = "survey"
             survey_reference = SurveyTripReference(
-                reference_steps=self.results.survey_reference_plan_steps.full_population_reference(),
+                matches=self.results.survey_reference_plan_steps.full_population_matches(),
                 surveys=self.results.surveys,
                 day_type=self.results.day_type,
                 dimension=by_variable,
@@ -426,24 +443,17 @@ class GroupDayTripsResultMetrics:
             # preserves zero-filled groups and paired scenario comparisons.
             reference_kind = self._reference_kind(reference)
             metric_column = self._metric_column(spec.quantity, normalize_by)
-            zone_columns = self._zone_columns(by_zone)
-            zone_column = zone_columns[0] if len(zone_columns) == 1 else None
             def compute_lane(iteration):
                 selected_step = "last" if self.results.uses_last_iteration(steps) and not allocation_only else iteration
                 values = self._metric_by_replication(
                     quantity=spec.quantity,
                     quantity_column=spec.quantity_column,
-                    metric_column=spec.quantity,
                     group_columns=group_columns,
-                    zone_column=zone_column,
-                    normalize_by=None,
-                    normalize_scope=normalize_scope,
                     inner_zone_residents_only=inner_zone_residents_only,
                     iterations=selected_step,
                     home_zone_ids=home_zone_ids,
                     csp=csp,
                     modes=modes,
-                    complete_groups=False,
                 )
                 population = None
                 if normalize_by == "person_count":
@@ -502,17 +512,11 @@ class GroupDayTripsResultMetrics:
                     denominator_columns = self._denominator_columns(
                         normalize_scope=normalize_scope, zone_column=zone_column,
                     )
-                    if survey_comparison:
-                        denominator = pl.col(spec.quantity).sum().over(SCOPE_COLUMNS + denominator_columns)
-                        per_replication = per_replication.with_columns(
-                            pl.when(denominator != 0).then(pl.col(spec.quantity) / denominator).alias(metric_column)
-                        ).select(SCOPE_COLUMNS + group_columns + [metric_column])
-                    else:
-                        per_replication = self._with_metric_total_share_by_replication(
-                            per_replication, denominator_columns=denominator_columns,
-                            group_columns=group_columns, value_column=spec.quantity,
-                            output_column=metric_column,
-                        )
+                    per_replication = self._with_metric_total_share_by_replication(
+                        per_replication, denominator_columns=denominator_columns,
+                        group_columns=group_columns, value_column=spec.quantity,
+                        output_column=metric_column,
+                    )
                 elif normalize_by == "person_count":
                     population_dimensions = [zone_column] if normalize_scope == "zone" else []
                     if population_dimensions:
@@ -566,25 +570,7 @@ class GroupDayTripsResultMetrics:
 
             metric.compute_lane = compute_lane
             metric.finish_lanes = finish_lanes
-            if name in {"trip_count", "travel_time"}:
-                # Declare the data needed by this result so the batch planner
-                # need not infer it from the metric's implementation.
-                metric.simulation_demand = SimulationDemand(
-                    steps=tuple(metric.selected_iterations),
-                    artifacts=tuple(sorted({
-                        dependency.table_name for dependency in dependencies
-                        if isinstance(dependency, ScopedRunTable)
-                    })),
-                    final_outputs=not (
-                        metric.selected_iterations and (
-                            metric.step_scoped or all(
-                                step < self.results.last_iteration for step in metric.selected_iterations
-                            )
-                        )
-                    ),
-                    mnl_flows=any(getattr(item, "table_name", None) == "mnl_od_mode_flows"
-                                  for item in metric.planned_outputs),
-                )
+            self._declare_lane_demand(metric, dependencies)
             if output == "plot":
                 return RenderedRequest(metric, lambda values: self._plot_metric_table(
                     values,
@@ -934,6 +920,7 @@ class GroupDayTripsResultMetrics:
 
         metric.compute_lane = compute_lane
         metric.finish_lanes = finish_lanes
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             if reference_kind == "external":
                 return RenderedRequest(metric, lambda values: self._render_scoped_plot(
@@ -1074,6 +1061,7 @@ class GroupDayTripsResultMetrics:
         metric.finish_lanes = lambda parts: calculation.combine_replications(
             pl.concat([part.values for part in parts])
         )
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             def render(values):
                 zones = values.group_by(["scenario", "sensitivity_case", "day_type", "step", "home_zone_id"]).agg(
@@ -1199,6 +1187,7 @@ class GroupDayTripsResultMetrics:
         metric.finish_lanes = lambda parts: calculation.combine_replications(
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             def render(values):
                 figure = self._render_scoped_plot(
@@ -1322,6 +1311,7 @@ class GroupDayTripsResultMetrics:
         metric.finish_lanes = lambda parts: calculation.combine_replications(
             pl.concat([part.values for part in parts], how="vertical_relaxed")
         )
+        self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
             def render(values):
                 figure = self._render_scoped_plot(
@@ -1412,6 +1402,7 @@ class GroupDayTripsResultMetrics:
 
         metric.compute_lane = compute_lane
         metric.finish_lanes = finish_lanes
+        self._declare_lane_demand(metric, [opportunities, *plan_steps, *demand_groups])
         if output == "plot":
             def plotted(values):
                 if not mask_outliers:
@@ -1853,77 +1844,29 @@ class GroupDayTripsResultMetrics:
         *,
         quantity: str,
         quantity_column: str | None,
-        metric_column: str,
         group_columns: list[str],
-        zone_column: str | None,
-        normalize_by: NormalizeBy | None,
-        normalize_scope: NormalizeScope | None,
         inner_zone_residents_only: bool,
         iterations: IterationSelector,
         home_zone_ids: DemandGroupSelector = None,
         csp: DemandGroupSelector = None,
         modes: DemandGroupSelector = None,
-        complete_groups: bool = True,
     ) -> pl.DataFrame:
-        """Return metric values before averaging replications."""
+        """Sum model trips or trip quantities before completing and normalizing the groups."""
+        scope = dict(
+            group_columns=group_columns,
+            inner_zone_residents_only=inner_zone_residents_only,
+            iterations=iterations,
+            home_zone_ids=home_zone_ids,
+            csp=csp,
+            modes=modes,
+        )
         if quantity == "trip_count":
-            value_column = "trip_count"
-            per_replication = self._trip_count_by_replication(
-                group_columns=group_columns,
-                inner_zone_residents_only=inner_zone_residents_only,
-                iterations=iterations,
-                value_column=value_column,
-                home_zone_ids=home_zone_ids,
-                csp=csp,
-                modes=modes,
-            )
+            values = self._trip_count_by_replication(value_column=quantity, **scope)
         else:
-            value_column = quantity
-            per_replication = self._weighted_quantity_by_replication(
-                quantity_column=quantity_column,
-                output_column=value_column,
-                group_columns=group_columns,
-                inner_zone_residents_only=inner_zone_residents_only,
-                iterations=iterations,
-                home_zone_ids=home_zone_ids,
-                csp=csp,
-                modes=modes,
+            values = self._weighted_quantity_by_replication(
+                quantity_column=quantity_column, output_column=quantity, **scope,
             )
-
-        if complete_groups:
-            per_replication = complete_missing_replication_groups(
-                per_replication.lazy(), group_columns=group_columns,
-                value_column=value_column, scope=self._replication_scope(iterations),
-            ).collect(engine="streaming")
-
-        if normalize_by == "person_count":
-            per_replication = self._with_person_count_normalization_by_replication(
-                per_replication,
-                normalize_scope=normalize_scope,
-                zone_column=zone_column,
-                group_columns=group_columns,
-                value_column=value_column,
-                output_column=metric_column,
-                inner_zone_residents_only=inner_zone_residents_only,
-                iterations=iterations,
-                home_zone_ids=home_zone_ids,
-                csp=csp,
-            )
-        elif normalize_by == "metric_total":
-            per_replication = self._with_metric_total_share_by_replication(
-                per_replication,
-                denominator_columns=self._denominator_columns(
-                    normalize_scope=normalize_scope,
-                    zone_column=zone_column,
-                ),
-                group_columns=group_columns,
-                value_column=value_column,
-                output_column=metric_column,
-            )
-        elif value_column != metric_column:
-            per_replication = per_replication.rename({value_column: metric_column})
-
-        return per_replication.select(SCOPE_COLUMNS + list(group_columns) + [metric_column])
+        return values.select(SCOPE_COLUMNS + group_columns + [quantity])
 
     def _trip_count_by_replication(
         self,
@@ -2168,53 +2111,6 @@ class GroupDayTripsResultMetrics:
     def _demand_group_columns(extra_columns: list[str]) -> list[str]:
         """Return scoped demand-group columns needed for joins or population."""
         return list(dict.fromkeys(SCOPE_COLUMNS + ["demand_group_id", "demand_subgroup_id", "n_persons"] + list(extra_columns)))
-
-    def _with_person_count_normalization_by_replication(
-        self,
-        values: pl.DataFrame,
-        *,
-        normalize_scope: NormalizeScope | None,
-        zone_column: str | None,
-        group_columns: list[str],
-        value_column: str,
-        output_column: str,
-        inner_zone_residents_only: bool,
-        iterations: IterationSelector,
-        home_zone_ids: DemandGroupSelector = None,
-        csp: DemandGroupSelector = None,
-    ) -> pl.DataFrame:
-        """Normalize one per-replication metric by population."""
-        if normalize_scope == "zone":
-            if zone_column is None:
-                raise ValueError('normalize_scope="zone" needs `by_zone`.')
-            values = values.with_columns(pl.col(zone_column).cast(pl.String))
-            population = self._population(
-                zone_column=zone_column,
-                by_replication=True,
-                inner_zone_residents_only=inner_zone_residents_only,
-                iterations=iterations,
-                home_zone_ids=home_zone_ids,
-                csp=csp,
-            )
-            join_columns = SCOPE_COLUMNS + [zone_column]
-        else:
-            population = self._population(
-                by_replication=True,
-                inner_zone_residents_only=inner_zone_residents_only,
-                iterations=iterations,
-                home_zone_ids=home_zone_ids,
-                csp=csp,
-            )
-            join_columns = SCOPE_COLUMNS
-
-        return (
-            values
-            .join(population, on=join_columns, how="left")
-            .with_columns(
-                pl.col(value_column).truediv(pl.col("n_persons").clip(1e-12)).alias(output_column)
-            )
-            .select(SCOPE_COLUMNS + list(group_columns) + [output_column])
-        )
 
     @staticmethod
     def _with_metric_total_share_by_replication(

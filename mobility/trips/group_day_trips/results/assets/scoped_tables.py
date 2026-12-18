@@ -93,9 +93,13 @@ class ScopedRunTable(InMemoryAsset):
         self.simulation_demand = (
             SimulationDemand(
                 steps=tuple(self.selected_iterations), artifacts=(table_name,),
-                final_outputs=table_name == "plan_steps" and self.uses_last_iteration,
+                final_outputs=table_name in {"plan_steps", "costs"} and self.uses_last_iteration,
+                mnl_flows=table_name == "mnl_od_mode_flows",
             )
-            if table_name in {"plan_steps", "transitions"} else None
+            if table_name in {
+                "plans", "plan_steps", "costs", "demand_groups", "opportunities",
+                "iteration_metrics", "transitions", "adaptive_search_diagnostics", "mnl_od_mode_flows",
+            } else None
         )
         self.last_iterations_by_run = [
             int(run_context.run.parameters.run.n_steps)

@@ -398,23 +398,6 @@ def execute_plan(plan, resolver=None):
         raise
 
 
-def _simulation_models(node):
-    """Find models referenced directly or through an existing result asset."""
-    if node.model is not None and node.kind not in {"transport_costs", "parameters", "survey_reference_population_coverage"}:
-        return [node.model]
-    if node.kind != "asset":
-        return []
-    asset = node.options["asset"]
-    graph = build_asset_graph(asset, include_node_data=False)
-    models = []
-    for dependency in graph:
-        if not isinstance(dependency, (Metric, ScopedRunTable)):
-            continue
-        model = getattr(getattr(dependency, "results", None), "model", None)
-        if model is not None and not any(model is item for item in models):
-            models.append(model)
-    return models
-
 
 def _conservative_preview(outputs, reason):
     """Describe a safe full cohort when inputs cannot be resolved read-only."""
@@ -431,20 +414,17 @@ def _conservative_preview(outputs, reason):
 
     for node in outputs.values():
         collect(node)
-    models = []
+    model_nodes = {}
     for node in nodes:
         if node.model is not None:
             node._validate_model()
-        for model in _simulation_models(node):
-            if not any(model is item for item in models):
-                models.append(model)
+        for model in node.simulation_models():
+            model_nodes.setdefault(id(model), (model, []))[1].append(node)
     lanes = []
-    for model in models:
+    for model, model_outputs in model_nodes.values():
         last_step = model.parameters.run.n_steps
         required_steps = set()
-        for node in nodes:
-            if not any(model is item for item in _simulation_models(node)):
-                continue
+        for node in model_outputs:
             selection = node.options.get("steps", "all")
             if selection == "all":
                 required_steps.update(range(1, last_step + 1))
@@ -467,8 +447,8 @@ def _conservative_preview(outputs, reason):
                 "computations": ["Use complete cohort execution until the required input is resolved"],
             })
     metadata = {}
-    if len(models) == 1:
-        model = models[0]
+    if len(model_nodes) == 1:
+        model, _ = next(iter(model_nodes.values()))
         metadata = {
             "run_count": len(model.expanded_scenarios) * len(model.replications),
             "replication_seeds": [
@@ -503,26 +483,11 @@ class Batch:
         for node in self.outputs.values():
             if not isinstance(node, Output):
                 raise TypeError("Batch values must be Mobility output declarations.")
-            for model in _simulation_models(node):
+            for model in node.simulation_models():
                 coordinator = getattr(model, "_coordinator", None)
                 if coordinator is not None:
                     coordinators[id(coordinator)] = coordinator
         return tuple(coordinators.values())
-
-    @staticmethod
-    def _coordinator_state(coordinators):
-        return [(item, dict(item.pools), item._run_contexts, item._bound_input_identity,
-                 getattr(item, "_bound_costs", None))
-                for item in coordinators]
-
-    @staticmethod
-    def _restore_coordinators(states):
-        for coordinator, pools, contexts, versions, costs in states:
-            coordinator.pools.clear()
-            coordinator.pools.update(pools)
-            coordinator._run_contexts = contexts
-            coordinator._bound_input_identity = versions
-            coordinator._bound_costs = costs
 
     @staticmethod
     def _bind_sources(coordinators):
@@ -544,7 +509,7 @@ class Batch:
         # A failed preview must not leave a partially constructed cohort to
         # be reused later when its inputs can actually be resolved.
         coordinators = self._coordinators()
-        states = self._coordinator_state(coordinators)
+        states = [(coordinator, coordinator.snapshot_state()) for coordinator in coordinators]
         source_versions = None
         preview_succeeded = False
         try:
@@ -557,8 +522,8 @@ class Batch:
         except PreviewRequiresExecution as exc:
             # Existing pools can still identify local inputs even when a
             # different dependency needs execution before an exact plan.
-            roots = [pool for _, pools, _, _, _ in states for pool in pools.values()
-                     if isinstance(pool, Asset)]
+            roots = [pool for coordinator, state in states
+                     for pool in coordinator.preview_existing_pools(state) if isinstance(pool, Asset)]
             with asset_planning_context(), asset_binding_context():
                 for coordinator in coordinators:
                     available = getattr(coordinator, "available_inputs", None)
@@ -573,11 +538,12 @@ class Batch:
             # A source-free preview can retain the ordinary lazy pools. A
             # source-bound preview must not commit a temporary rebind.
             replaced_existing_pool = any(
-                pools and coordinator._bound_input_identity != versions
-                for coordinator, pools, _, versions, _ in states
+                coordinator.preview_replaced_pool(state)
+                for coordinator, state in states
             )
             if not preview_succeeded or source_versions or replaced_existing_pool:
-                self._restore_coordinators(states)
+                for coordinator, state in states:
+                    coordinator.restore_state(state)
         labels = {id(node): name for name, node in plan.roots.items()}
         outputs = {}
         for name, node in plan.roots.items():
@@ -586,7 +552,8 @@ class Batch:
                 detail["simulation_steps"] = 0
             elif node.kind == "transport_costs":
                 detail.update({
-                    "scenario": node.options["scenario"],
+                    "scenario": node.options.get("scenarios", node.options.get("scenario")),
+                    "scenarios": node.options.get("scenarios", node.options.get("scenario")),
                     "step": node.options["steps"],
                     "simulation_steps": 0,
                 })
@@ -674,7 +641,7 @@ class Batch:
         # Binding requests can resolve inputs, so it must share the same
         # execution context and cleanup as the actual calculations.
         coordinators = self._coordinators()
-        states = self._coordinator_state(coordinators)
+        states = [(coordinator, coordinator.snapshot_state()) for coordinator in coordinators]
         try:
             with asset_resolution_context() as resolver, asset_binding_context():
                 source_versions = self._bind_sources(coordinators)
@@ -687,7 +654,8 @@ class Batch:
                         raise ValueError("Transition waterfalls require parameters.outputs.cache_step_events=True.")
                 result = execute_plan(plan, resolver=resolver)
         except BaseException:
-            self._restore_coordinators(states)
+            for coordinator, state in states:
+                coordinator.restore_state(state)
             raise
         self._source_versions = source_versions
         return result

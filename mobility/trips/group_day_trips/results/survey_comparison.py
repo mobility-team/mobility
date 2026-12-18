@@ -3,6 +3,7 @@
 import polars as pl
 
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import _weight_reference_observations
 
 from .assets.person_metrics import RESULT_COLUMNS, inner_zone_ids, with_analysis_dimensions
 
@@ -14,8 +15,8 @@ QUANTITIES = ["trip_count", "travel_distance", "travel_time"]
 class SurveyTripReference(InMemoryAsset):
     """Reduce weighted survey days once for all trip metrics of a given scope."""
 
-    def __init__(self, *, reference_steps, surveys, day_type, dimension, inner_zones=None):
-        self.reference_steps = reference_steps
+    def __init__(self, *, matches, surveys, day_type, dimension, inner_zones=None):
+        self.matches = matches
         self.surveys = tuple(surveys)
         self.day_type = day_type
         self.dimension = dimension
@@ -31,7 +32,7 @@ class SurveyTripReference(InMemoryAsset):
             for parameters in [survey.inputs["parameters"]]
         ]
         super().__init__({
-            "version": 2, "reference_steps": reference_steps, "surveys": self.surveys,
+            "version": 3, "matches": matches, "surveys": self.surveys,
             "day_type": day_type, "dimension": dimension, "inner_zones": inner_zones,
         })
 
@@ -52,52 +53,62 @@ class SurveyTripReference(InMemoryAsset):
         return pl.LazyFrame(schema={"country": pl.String, "csp": pl.String, "p_immobility": pl.Float64})
 
     def create_and_get_asset(self):
-        steps = self.reference_steps._get()
-        coverage = self.reference_steps.population_coverage
+        observations, groups, levels = self.matches._get()
         if self.inner_zones is not None:
             zones = inner_zone_ids(self.inner_zones).rename({"transport_zone_id": "home_zone_id"})
-            coverage = coverage.with_columns(pl.col("home_zone_id").cast(pl.String)).join(
+            groups = groups.with_columns(pl.col("home_zone_id").cast(pl.String)).join(
                 zones, on="home_zone_id", how="semi",
             )
-            steps = steps.with_columns(pl.col("home_zone_id").cast(pl.String)).join(
-                zones.lazy(), on="home_zone_id", how="semi",
-            )
+        coverage = groups.group_by(["home_zone_id", "support"]).agg(pl.col("n_persons").sum())
         population = float(coverage["n_persons"].sum() or 0)
         uncovered = float(coverage.filter(pl.col("support") == "uncovered")["n_persons"].sum() or 0)
 
         # Current survey preparation retains mobile diaries only. Its separate
         # immobility estimate adjusts the mobile weights to the population.
-        steps = steps.with_columns(pl.col("country", "csp").cast(pl.String))
-        steps = (
-            steps.filter(pl.col("activity_seq_id") != 0)
-            .join(self._immobility(), on=["country", "csp"], how="left")
-            .with_columns(
-                mobile_fraction=pl.when(pl.col("p_immobility").is_between(0.0, 1.0))
-                .then(1.0 - pl.col("p_immobility")),
+        immobility = self._immobility()
+        parts = []
+        for label, keys, options in levels:
+            selected = groups.filter(pl.col("support") == label)
+            if selected.is_empty():
+                continue
+            reference = _weight_reference_observations(observations, **options).lazy()
+            # Survey sequence IDs start at zero and all retained diaries are mobile.
+            reference = reference.rename({"travel_time": "time"})
+            reference = with_analysis_dimensions(reference, [self.dimension] if self.dimension else [])
+            dimensions = [self.dimension] if self.dimension and self.dimension not in keys else []
+            # Reduce each survey segment before joining population groups.
+            reduced = reference.group_by(keys + dimensions).agg(
+                trip_count=pl.col("p_plan").sum(),
+                travel_distance=(pl.col("distance") * pl.col("p_plan")).sum(),
+                travel_time=(pl.col("time") * pl.col("p_plan")).sum(),
             )
-        )
-        if "travel_time" in steps.collect_schema():
-            steps = steps.rename({"travel_time": "time"})
-        steps = with_analysis_dimensions(steps, [self.dimension] if self.dimension else [])
-        group = [self.dimension] if self.dimension else ["all_residents"]
-        if self.dimension is None:
-            steps = steps.with_columns(all_residents=pl.lit(True))
-        totals = (
-            steps.group_by(group)
-            .agg(
-                trip_count=(pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
-                travel_distance=(pl.col("distance") * pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
-                travel_time=(pl.col("time") * pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
+            weighted = (selected.lazy().join(reduced, on=keys, how="inner")
+                        .with_columns(pl.col("country", "csp").cast(pl.String))
+                        .join(immobility, on=["country", "csp"], how="left")
+                        .with_columns(mobile_fraction=pl.when(pl.col("p_immobility").is_between(0.0, 1.0))
+                                      .then(1.0 - pl.col("p_immobility"))))
+            if self.dimension is None:
+                weighted = weighted.with_columns(all_residents=pl.lit(True))
+            group = [self.dimension] if self.dimension else ["all_residents"]
+            parts.append(weighted.group_by(group).agg(
+                *[(pl.col(quantity) * pl.col("n_persons") * pl.col("mobile_fraction")).sum().alias(quantity)
+                  for quantity in QUANTITIES],
                 missing_immobility=pl.col("mobile_fraction").is_null().any(),
+            ).collect())
+        group = [self.dimension] if self.dimension else ["all_residents"]
+        if parts:
+            totals = pl.concat(parts).group_by(group).agg(
+                *[pl.col(quantity).sum() for quantity in QUANTITIES],
+                pl.col("missing_immobility").any(),
             )
-            .collect()
-        )
-        status = "available"
-        if uncovered > 1e-8 or population == 0:
-            status = "population_uncovered"
-        elif totals["missing_immobility"].any():
-            status = "immobility_unavailable"
+        else:
+            totals = pl.DataFrame(schema={group[0]: pl.Boolean if self.dimension is None else pl.String,
+                                           **{quantity: pl.Float64 for quantity in QUANTITIES},
+                                           "missing_immobility": pl.Boolean})
+        status = "population_uncovered" if uncovered > 1e-8 or population == 0 else (
+            "immobility_unavailable" if totals["missing_immobility"].any() else "available")
         return totals.select(group + QUANTITIES), population, status, status == "available" and not totals.is_empty()
+
 
 
 def survey_comparison_table(values, reference, quantity, metric_column, normalize_by):

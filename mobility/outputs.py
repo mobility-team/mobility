@@ -10,13 +10,28 @@ import polars as pl
 
 from mobility.activities.work.estimated_workplaces import EstimatedWorkplaces
 from mobility.runtime.assets.asset import Asset
-from mobility.runtime.scenarios import Scenario
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+from mobility.runtime.assets.graph import build_asset_graph
 from mobility.transport.costs.transport_costs import TransportCosts
 from mobility.surveys import SurveyPlanAssets
-from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import PopulationWeightedSurveyReferenceSteps
+from mobility.trips.group_day_trips.evaluation.population_weighted_plan_steps import SurveyReferenceMatches
 from mobility.trips.group_day_trips.results.assets.metric import Metric
 from mobility.trips.group_day_trips.results.assets.scoped_tables import ScopedRunTable
+from mobility.trips.group_day_trips.results.plots import select_scenarios
+
+
+_UNSET = object()
+
+
+def _scenario_selection(scenarios, scenario):
+    if scenario is not _UNSET:
+        if scenarios is not _UNSET:
+            raise ValueError("Use scenarios= alone. The scenario= argument is deprecated.")
+        warnings.warn("scenario= is deprecated. Use scenarios= instead.", FutureWarning, stacklevel=3)
+        scenarios = scenario
+    if isinstance(scenarios, list):
+        return tuple(scenarios)
+    return None if scenarios is _UNSET else scenarios
 
 
 @dataclass(frozen=True, eq=False)
@@ -26,6 +41,10 @@ class Output:
     kind: str
     model: Any = None
     options: dict | None = None
+
+    def simulation_models(self):
+        """Return models whose simulation coordinator this output uses."""
+        return ()
 
     def bind(self):
         """Return this output's planner request and direct transport assets."""
@@ -41,31 +60,22 @@ class Output:
 
     def _validate_model(self):
         self.model._validate_model_scope()
-        scenario = self.options.get("scenario")
-        if scenario is not None and scenario not in self.model.scenarios:
-            raise ValueError(f"Unknown configured scenario {scenario!r}.")
-        return scenario
+        scenarios = self.options.get("scenarios")
+        if scenarios is not None:
+            select_scenarios(self.model, scenarios)
+        return scenarios
 
 
-def _prepare_scenario_comparison(output, options):
-    """Validate the public comparison and warn for replaceable old calls."""
-    comparison = options.get("compare_with")
+def _warn_legacy_scenario_comparison(options):
+    """Warn when the older table call has a side-by-side replacement."""
     reference = options.get("reference")
-    if comparison is not None:
-        if reference is not None:
-            raise ValueError("Use either reference or compare_with, not both.")
-        if not isinstance(comparison, Scenario):
-            raise TypeError("compare_with must be a Scenario.")
-        if not comparison.enabled or comparison.name not in output.model.scenarios:
-            raise ValueError("compare_with must name an enabled scenario in this model.")
-    elif (isinstance(reference, tuple) and len(reference) == 2
+    if (options.get("compare_with") is None and isinstance(reference, tuple) and len(reference) == 2
           and reference[0] == "scenario" and options.get("output", "table") == "table"
           and not options.get("per_replication", False)
           and options.get("reference_view", "gap") == "gap"
           and options.get("change", "absolute") == "absolute"
           and options.get("normalize_by") != "person_count"
-          and not (options.get("normalize_by") == "metric_total" and options.get("normalize_scope") == "zone")
-          and not isinstance(options.get("scenarios"), (tuple, list))):
+          and not (options.get("normalize_by") == "metric_total" and options.get("normalize_scope") == "zone")):
         result_description = (
             "its change is reported in percentage points."
             if options.get("normalize_by") == "metric_total" else
@@ -79,78 +89,56 @@ def _prepare_scenario_comparison(output, options):
         )
 
 
-class MetricOutput(Output):
-    """A metric depending on a grouped day-trip simulation."""
-
-    def bind(self):
-        scenario = self._validate_model()
-        options = dict(self.options)
-        _prepare_scenario_comparison(self, options)
-        selected = options.pop("scenario")
-        if selected is not None:
-            if "scenarios" in options:
-                raise ValueError("Use either scenario or scenarios, not both.")
-            options["scenarios"] = selected
-        request = getattr(self.model._planner._metric_builder, self.kind)(**options)
-        return self.model._planner, request, ()
-
-
 class TableOutput(Output):
     """A transient table over selected members of a simulation cohort."""
 
+    def simulation_models(self):
+        return (self.model,)
+
     def bind(self):
-        scenario = self._validate_model()
+        scenarios = self._validate_model()
         options = dict(self.options)
-        options.pop("scenario")
+        options.pop("scenarios", None)
         columns = options.get("columns")
-        if scenario is not None and columns is not None and "scenario" not in columns:
+        if scenarios is not None and columns is not None and "scenario" not in columns:
             options["columns"] = [*columns, "scenario"]
         return self.model._planner, getattr(self.model._planner._table_builder, self.kind)(**options), ()
 
     def project(self, value):
         if self.kind == "plan_steps" and self.options.get("steps") == "last" and self.options.get("columns") is None:
             value = value.select(pl.exclude("demand_group_id", "demand_subgroup_id"))
-        scenario = self.options["scenario"]
-        if scenario is not None:
-            value = value.filter(pl.col("scenario") == scenario)
+        scenarios = self.options["scenarios"]
+        if scenarios is not None:
+            names = [scenarios] if isinstance(scenarios, str) else scenarios
+            value = value.filter(pl.col("scenario").is_in(names))
             if self.options.get("columns") is not None:
                 value = value.select(self.options["columns"])
         return value
 
 
-_TABLE_OUTPUTS = {
-    "plan_steps", "demand_groups", "costs", "transitions", "step_metrics",
-    "adaptive_search_diagnostics", "mnl_od_mode_flows",
-}
-
-
 class ConfiguredOutput(Output):
     """An output bound to the existing result builders for a model."""
 
+    def simulation_models(self):
+        return (self.model,)
+
     def bind(self):
-        scenario = self._validate_model()
+        scenarios = self._validate_model()
         options = dict(self.options)
-        if self.kind == "travel_distance":
-            _prepare_scenario_comparison(self, options)
-        options.pop("scenario")
-        if self.kind in _TABLE_OUTPUTS:
-            return TableOutput(self.kind, self.model, self.options).bind()
+        if self.kind in {"trip_count", "travel_distance", "travel_time"}:
+            _warn_legacy_scenario_comparison(options)
         name = "travel_cost_comparison" if self.kind == "travel_costs" else self.kind
         builder = getattr(self.model._planner._metric_builder, name)
-        if scenario is not None:
+        if scenarios is None:
+            options.pop("scenarios", None)
+        else:
             signature = inspect.signature(builder)
             if "scenarios" not in signature.parameters and not any(
                 parameter.kind is inspect.Parameter.VAR_KEYWORD
                 for parameter in signature.parameters.values()
             ):
                 raise ValueError(f"Scenario selection is not supported for {self.kind!r}.")
-            options["scenarios"] = scenario
         return self.model._planner, builder(**options), ()
-
-    def project(self, value):
-        if self.kind in _TABLE_OUTPUTS:
-            return TableOutput(self.kind, self.model, self.options).project(value)
-        return value
 
 
 class ParametersReportAsset(InMemoryAsset):
@@ -197,20 +185,19 @@ class SurveyReferencePopulationCoverageOutput(Output):
     def bind(self):
         self.model._validate_model_scope()
         surveys = self.model._prepare_surveys(self.model.population, self.model.surveys)
-        modes = [mode.bind_for_execution() if hasattr(mode, "bind_for_execution") else mode
-                 for mode in self.model.modes]
         survey_assets = SurveyPlanAssets(
-            surveys=surveys, activities=self.model.activities, modes=modes,
+            surveys=surveys, activities=self.model.activities, modes=self.model.modes,
         )
-        reference = PopulationWeightedSurveyReferenceSteps(
-            population=self.model.population, survey_plan_assets=survey_assets,
+        matches = SurveyReferenceMatches(
+            population=self.model.population,
+            reference_plan_assets=survey_assets.get_reference_plan_assets_by_survey(),
             is_weekday=self.model.day_type == "weekday",
-            exhaustive_fallback=True,
         )
-        return None, None, ((None, reference),)
+        return None, None, ((None, matches),)
 
     def resolve(self, assets):
-        coverage = assets[0][1].population_coverage
+        _, groups, _ = assets[0][1]._get()
+        coverage = groups.group_by(["home_zone_id", "support"]).agg(pl.col("n_persons").sum())
         return (
             coverage.group_by("home_zone_id")
             .agg(
@@ -231,12 +218,12 @@ class TransportCostsOutput(Output):
     """Free-flow costs, independent of simulation advancement."""
 
     def bind(self):
-        scenario = self._validate_model()
+        scenarios = self._validate_model()
         step = self.options["steps"]
         if not isinstance(step, int) or isinstance(step, bool) or step < 1:
             raise ValueError("Transport costs need a positive integer step.")
-        variants = [item for item in self.model.expanded_scenarios
-                    if scenario is None or item.name == scenario]
+        names = [scenarios] if isinstance(scenarios, str) else scenarios
+        variants = [item for item in self.model.expanded_scenarios if names is None or item.name in names]
         costs = getattr(self.model, "_transport_costs", None)
         if costs is None:
             costs = TransportCosts(self.model.modes)
@@ -256,6 +243,9 @@ class TransportCostsOutput(Output):
 class UsualWorkplaceComparisonOutput(Output):
     """Estimate workplaces after binding the selected model inputs."""
 
+    def simulation_models(self):
+        return (self.model,)
+
     def bind(self):
         self._validate_model()
         asset = EstimatedWorkplaces(self.model, self.options["home_local_admin_unit_ids"])
@@ -273,6 +263,16 @@ def usual_workplace_comparison(model, *, home_local_admin_unit_ids=None):
 
 class AssetOutput(Output):
     """An independently resolvable Mobility asset."""
+
+    def simulation_models(self):
+        models = []
+        graph = build_asset_graph(self.options["asset"], include_node_data=False)
+        for dependency in graph:
+            if isinstance(dependency, (Metric, ScopedRunTable)):
+                model = getattr(getattr(dependency, "results", None), "model", None)
+                if model is not None and not any(model is item for item in models):
+                    models.append(model)
+        return tuple(models)
 
     def bind(self):
         value = self.options["asset"]
@@ -304,41 +304,37 @@ def survey_reference_population_coverage(model):
 
 
 def _survey_comparison_options(options):
-    """Route survey comparisons through the survey metric reduction."""
-    comparison = options.get("compare_with")
-    if comparison == "survey":
-        if options.get("reference") is not None or "reference_view" in options:
-            raise ValueError("Use compare_with without the old reference or reference_view arguments.")
-        options.pop("compare_with")
-        options["_survey_comparison"] = True
-    elif comparison is None:
-        options.pop("compare_with", None)
+    """Reject explicit legacy view options on a survey comparison."""
+    if options.get("compare_with") == "survey" and (
+        options.get("reference") is not None or "reference_view" in options
+    ):
+        raise ValueError("Use compare_with without the old reference or reference_view arguments.")
     return options
 
 
-def trip_count(model, *, scenario=None, steps="last", **options):
+def trip_count(model, *, scenarios=_UNSET, scenario=_UNSET, steps="last", **options):
     """Count trips for a selected scenario and simulation step."""
-    return MetricOutput("trip_count", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
+    return ConfiguredOutput("trip_count", model, {"scenarios": _scenario_selection(scenarios, scenario), "steps": steps, **_survey_comparison_options(options)})
 
 
-def travel_time(model, *, scenario=None, steps="last", **options):
+def travel_time(model, *, scenarios=_UNSET, scenario=_UNSET, steps="last", **options):
     """Calculate travel time for a selected scenario and simulation step."""
-    return MetricOutput("travel_time", model, {"scenario": scenario, "steps": steps, **_survey_comparison_options(options)})
+    return ConfiguredOutput("travel_time", model, {"scenarios": _scenario_selection(scenarios, scenario), "steps": steps, **_survey_comparison_options(options)})
 
 
-def plan_steps(model, *, scenario=None, steps="last", columns=None):
+def plan_steps(model, *, scenarios=_UNSET, scenario=_UNSET, steps="last", columns=None):
     """Return a disk-backed table of plan steps."""
-    return TableOutput("plan_steps", model, {"scenario": scenario, "steps": steps, "columns": columns})
+    return TableOutput("plan_steps", model, {"scenarios": _scenario_selection(scenarios, scenario), "steps": steps, "columns": columns})
 
 
-def transitions(model, *, scenario=None, steps="last", columns=None):
+def transitions(model, *, scenarios=_UNSET, scenario=_UNSET, steps="last", columns=None):
     """Return a disk-backed table of recorded step transitions."""
-    return TableOutput("transitions", model, {"scenario": scenario, "steps": steps, "columns": columns})
+    return TableOutput("transitions", model, {"scenarios": _scenario_selection(scenarios, scenario), "steps": steps, "columns": columns})
 
 
-def transport_costs(model, *, scenario=None, steps=1):
+def transport_costs(model, *, scenarios=_UNSET, scenario=_UNSET, steps=1):
     """Calculate free-flow transport costs without advancing the simulation."""
-    return TransportCostsOutput("transport_costs", model, {"scenario": scenario, "steps": steps})
+    return TransportCostsOutput("transport_costs", model, {"scenarios": _scenario_selection(scenarios, scenario), "steps": steps})
 
 
 def asset(value):
@@ -353,141 +349,141 @@ def parameters(model, *, recursive=True):
     return ParametersOutput("parameters", model, {"recursive": recursive})
 
 
-def travel_distance(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
+def travel_distance(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate represented travel distance."""
-    return ConfiguredOutput('travel_distance', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **_survey_comparison_options(options)}})
+    return ConfiguredOutput('travel_distance', model, {'scenarios': _scenario_selection(scenarios, scenario), 'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **_survey_comparison_options(options)})
 
 
-def cost(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
+def cost(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate represented generalized travel cost."""
-    return ConfiguredOutput('cost', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
+    return ConfiguredOutput('cost', model, {'scenarios': _scenario_selection(scenarios, scenario), 'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options})
 
 
-def ghg_emissions(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenario=None, **options):
+def ghg_emissions(model, *, by_variable=None, by_zone=None, output='table', show_sensitivity=False, per_replication=False, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate represented greenhouse gas emissions."""
-    return ConfiguredOutput('ghg_emissions', model, {'scenario': scenario, **{'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options}})
+    return ConfiguredOutput('ghg_emissions', model, {'scenarios': _scenario_selection(scenarios, scenario), 'by_variable': by_variable, 'by_zone': by_zone, 'output': output, 'show_sensitivity': show_sensitivity, 'per_replication': per_replication, **options})
 
 
-def demand_groups(model, *, steps='last', columns=None, scenario=None):
+def demand_groups(model, *, steps='last', columns=None, scenarios=_UNSET, scenario=_UNSET):
     """Return the transient demand groups table."""
-    return ConfiguredOutput('demand_groups', model, {'scenario': scenario, **{'steps': steps, 'columns': columns}})
+    return TableOutput('demand_groups', model, {'scenarios': _scenario_selection(scenarios, scenario), 'steps': steps, 'columns': columns})
 
 
-def costs(model, *, steps='last', columns=None, scenario=None):
+def costs(model, *, steps='last', columns=None, scenarios=_UNSET, scenario=_UNSET):
     """Return the transient travel costs table."""
-    return ConfiguredOutput('costs', model, {'scenario': scenario, **{'steps': steps, 'columns': columns}})
+    return TableOutput('costs', model, {'scenarios': _scenario_selection(scenarios, scenario), 'steps': steps, 'columns': columns})
 
 
-def step_metrics(model, *, steps='last', columns=None, scenario=None):
+def step_metrics(model, *, steps='last', columns=None, scenarios=_UNSET, scenario=_UNSET):
     """Return simulation step diagnostics."""
-    return ConfiguredOutput('step_metrics', model, {'scenario': scenario, **{'steps': steps, 'columns': columns}})
+    return TableOutput('step_metrics', model, {'scenarios': _scenario_selection(scenarios, scenario), 'steps': steps, 'columns': columns})
 
 
-def adaptive_search_diagnostics(model, *, columns=None, scenario=None):
+def adaptive_search_diagnostics(model, *, columns=None, scenarios=_UNSET, scenario=_UNSET):
     """Return adaptive search diagnostics."""
-    return ConfiguredOutput('adaptive_search_diagnostics', model, {'scenario': scenario, **{'columns': columns}})
+    return TableOutput('adaptive_search_diagnostics', model, {'scenarios': _scenario_selection(scenarios, scenario), 'columns': columns})
 
 
-def mnl_od_mode_flows(model, *, scenario=None):
+def mnl_od_mode_flows(model, *, scenarios=_UNSET, scenario=_UNSET):
     """Return the final inner mode-choice flow estimate."""
-    return ConfiguredOutput('mnl_od_mode_flows', model, {'scenario': scenario, **{}})
+    return TableOutput('mnl_od_mode_flows', model, {'scenarios': _scenario_selection(scenarios, scenario)})
 
 
-def immobility(model, *, scenario=None, **options):
+def immobility(model, *, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate the share of people who do not travel."""
-    return ConfiguredOutput('immobility', model, {'scenario': scenario, **options})
+    return ConfiguredOutput('immobility', model, {'scenarios': _scenario_selection(scenarios, scenario), **options})
 
 
-def trip_count_by_demand_group(model, *, scenario=None, **options):
+def trip_count_by_demand_group(model, *, scenarios=_UNSET, scenario=_UNSET, **options):
     """Count represented trips by demand group."""
-    return ConfiguredOutput('trip_count_by_demand_group', model, {'scenario': scenario, **options})
+    return ConfiguredOutput('trip_count_by_demand_group', model, {'scenarios': _scenario_selection(scenarios, scenario), **options})
 
 
-def demand_group_metric(model, metric='travel_distance', *, scenario=None, **options):
+def demand_group_metric(model, metric='travel_distance', *, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate a weighted travel metric for each residential demand group."""
-    return ConfiguredOutput('demand_group_metric', model, {'scenario': scenario, **{'metric': metric, **options}})
+    return ConfiguredOutput('demand_group_metric', model, {'scenarios': _scenario_selection(scenarios, scenario), 'metric': metric, **options})
 
 
-def zone_map(model, metric='trip_count', *, scenario=None, **options):
+def zone_map(model, metric='trip_count', *, scenarios=_UNSET, scenario=_UNSET, **options):
     """Map a selected metric, optionally against a scenario or model."""
-    return ConfiguredOutput('zone_map', model, {'scenario': scenario, **{'metric': metric, **options}})
+    return ConfiguredOutput('zone_map', model, {'scenarios': _scenario_selection(scenarios, scenario), 'metric': metric, **options})
 
 
-def od_flows(model, *, scenario=None, **options):
+def od_flows(model, *, scenarios=_UNSET, scenario=_UNSET, **options):
     """Count or map represented origin–destination flows."""
-    return ConfiguredOutput('od_flows', model, {'scenario': scenario, **options})
+    return ConfiguredOutput('od_flows', model, {'scenarios': _scenario_selection(scenarios, scenario), **options})
 
 
-def travel_indicators(model, *, by_variable=None, normalize=True, steps='last', output='table', scenario=None, **options):
+def travel_indicators(model, *, by_variable=None, normalize=True, steps='last', output='table', scenarios=_UNSET, scenario=_UNSET, **options):
     """Compare trip counts, travel time and distance with survey values."""
-    return ConfiguredOutput('travel_indicators', model, {'scenario': scenario, **{'by_variable': by_variable, 'normalize': normalize, 'steps': steps, 'output': output, **options}})
+    return ConfiguredOutput('travel_indicators', model, {'scenarios': _scenario_selection(scenarios, scenario), 'by_variable': by_variable, 'normalize': normalize, 'steps': steps, 'output': output, **options})
 
 
-def activity_duration_distribution(model, *, output='table', show_sensitivity=False, scenario=None, **options):
+def activity_duration_distribution(model, *, output='table', show_sensitivity=False, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate or plot the distribution of activity durations."""
-    return ConfiguredOutput('activity_duration_distribution', model, {'scenario': scenario, **{'output': output, 'show_sensitivity': show_sensitivity, **options}})
+    return ConfiguredOutput('activity_duration_distribution', model, {'scenarios': _scenario_selection(scenarios, scenario), 'output': output, 'show_sensitivity': show_sensitivity, **options})
 
 
-def activity_time_series(model, *, output='table', show_sensitivity=False, scenario=None, **options):
+def activity_time_series(model, *, output='table', show_sensitivity=False, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate or plot activity occupancy over the day."""
-    return ConfiguredOutput('activity_time_series', model, {'scenario': scenario, **{'output': output, 'show_sensitivity': show_sensitivity, **options}})
+    return ConfiguredOutput('activity_time_series', model, {'scenarios': _scenario_selection(scenarios, scenario), 'output': output, 'show_sensitivity': show_sensitivity, **options})
 
 
-def opportunity_occupation(model, *, output='table', show_sensitivity=False, scenario=None, **options):
+def opportunity_occupation(model, *, output='table', show_sensitivity=False, scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate or plot occupation of activity opportunities."""
-    return ConfiguredOutput('opportunity_occupation', model, {'scenario': scenario, **{'output': output, 'show_sensitivity': show_sensitivity, **options}})
+    return ConfiguredOutput('opportunity_occupation', model, {'scenarios': _scenario_selection(scenarios, scenario), 'output': output, 'show_sensitivity': show_sensitivity, **options})
 
 
-def transition_waterfall(model, *, quantity='distance', steps='all', top_n=5, demand_group_ids=None, view='summary', scenario=None):
+def transition_waterfall(model, *, quantity='distance', steps='all', top_n=5, demand_group_ids=None, view='summary', scenarios=_UNSET, scenario=_UNSET):
     """Describe a transition waterfall table or plot for each run."""
-    return ConfiguredOutput('transition_waterfall', model, {'scenario': scenario, **{'quantity': quantity, 'steps': steps, 'top_n': top_n, 'demand_group_ids': demand_group_ids, 'view': view}})
+    return ConfiguredOutput('transition_waterfall', model, {'scenarios': _scenario_selection(scenarios, scenario), 'quantity': quantity, 'steps': steps, 'top_n': top_n, 'demand_group_ids': demand_group_ids, 'view': view})
 
 
-def calibration_loss(model, *, view='summary', steps='last', group_columns=None, epsilon=None, observed_plan_steps=None, scenario=None):
+def calibration_loss(model, *, view='summary', steps='last', group_columns=None, epsilon=None, observed_plan_steps=None, scenarios=_UNSET, scenario=_UNSET):
     """Describe a calibration loss diagnostic."""
-    return ConfiguredOutput('calibration_loss', model, {'scenario': scenario, **{'view': view, 'steps': steps, 'group_columns': group_columns, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps}})
+    return ConfiguredOutput('calibration_loss', model, {'scenarios': _scenario_selection(scenarios, scenario), 'view': view, 'steps': steps, 'group_columns': group_columns, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps})
 
 
-def trip_pattern_entropy(model, *, view='summary', steps='last', epsilon=None, observed_plan_steps=None, scenario=None):
+def trip_pattern_entropy(model, *, view='summary', steps='last', epsilon=None, observed_plan_steps=None, scenarios=_UNSET, scenario=_UNSET):
     """Describe a trip-pattern entropy diagnostic."""
-    return ConfiguredOutput('trip_pattern_entropy', model, {'scenario': scenario, **{'view': view, 'steps': steps, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps}})
+    return ConfiguredOutput('trip_pattern_entropy', model, {'scenarios': _scenario_selection(scenarios, scenario), 'view': view, 'steps': steps, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps})
 
 
-def trip_count_distribution(model, *, view='comparison', steps='last', epsilon=None, observed_plan_steps=None, scenario=None):
+def trip_count_distribution(model, *, view='comparison', steps='last', epsilon=None, observed_plan_steps=None, scenarios=_UNSET, scenario=_UNSET):
     """Describe a trip-count distribution diagnostic."""
-    return ConfiguredOutput('trip_count_distribution', model, {'scenario': scenario, **{'view': view, 'steps': steps, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps}})
+    return ConfiguredOutput('trip_count_distribution', model, {'scenarios': _scenario_selection(scenarios, scenario), 'view': view, 'steps': steps, 'epsilon': epsilon, 'observed_plan_steps': observed_plan_steps})
 
 
-def routing(model, routes, *, destination=None, overwrite=False, scenario=None):
+def routing(model, routes, *, destination=None, overwrite=False, scenarios=_UNSET, scenario=_UNSET):
     """Describe route geometries and an optional GeoPackage export."""
-    return ConfiguredOutput('routing', model, {'scenario': scenario, **{'routes': routes, 'destination': destination, 'overwrite': overwrite}})
+    return ConfiguredOutput('routing', model, {'scenarios': _scenario_selection(scenarios, scenario), 'routes': routes, 'destination': destination, 'overwrite': overwrite})
 
 
-def public_transport_network(model, *, destination=None, overwrite=False, scenario=None):
+def public_transport_network(model, *, destination=None, overwrite=False, scenarios=_UNSET, scenario=_UNSET):
     """Describe public-transport network geometry and an optional export."""
-    return ConfiguredOutput('public_transport_network', model, {'scenario': scenario, **{'destination': destination, 'overwrite': overwrite}})
+    return ConfiguredOutput('public_transport_network', model, {'scenarios': _scenario_selection(scenarios, scenario), 'destination': destination, 'overwrite': overwrite})
 
 
-def car_traffic(model, *, steps='last', destination=None, overwrite=False, scenario=None):
+def car_traffic(model, *, steps='last', destination=None, overwrite=False, scenarios=_UNSET, scenario=_UNSET):
     """Describe congestion geometry for selected steps and optional exports."""
-    return ConfiguredOutput('car_traffic', model, {'scenario': scenario, **{'steps': steps, 'destination': destination, 'overwrite': overwrite}})
+    return ConfiguredOutput('car_traffic', model, {'scenarios': _scenario_selection(scenarios, scenario), 'steps': steps, 'destination': destination, 'overwrite': overwrite})
 
 
-def travel_costs(model, ref_costs, *, variable='time', steps='last', output='table', destination=None, overwrite=False, width=760, height=560, scenario=None):
+def travel_costs(model, ref_costs, *, variable='time', steps='last', output='table', destination=None, overwrite=False, width=760, height=560, scenarios=_UNSET, scenario=_UNSET):
     """Compare modeled travel costs with reference observations."""
-    return ConfiguredOutput('travel_costs', model, {'scenario': scenario, **{'ref_costs': ref_costs, 'variable': variable, 'steps': steps, 'output': output, 'destination': destination, 'overwrite': overwrite, 'width': width, 'height': height}})
+    return ConfiguredOutput('travel_costs', model, {'scenarios': _scenario_selection(scenarios, scenario), 'ref_costs': ref_costs, 'variable': variable, 'steps': steps, 'output': output, 'destination': destination, 'overwrite': overwrite, 'width': width, 'height': height})
 
 
-def modal_share_delta_animation(model, *, reference, modes, steps='all', by_zone='home_zone', duration_ms=500, value_type='modal_share_delta', inner_zones_only=False, color_range=None, labels=True, width=1200, height=850, max_labels=30, simplify_tolerance=50.0, destination=None, overwrite=False, scenarios=None, show_sensitivity=False, scenario=None):
+def modal_share_delta_animation(model, *, reference, modes, steps='all', by_zone='home_zone', duration_ms=500, value_type='modal_share_delta', inner_zones_only=False, color_range=None, labels=True, width=1200, height=850, max_labels=30, simplify_tolerance=50.0, destination=None, overwrite=False, scenarios=_UNSET, show_sensitivity=False, scenario=_UNSET):
     """Describe animated maps of per-step mode-share or trip-count changes."""
-    return ConfiguredOutput('modal_share_delta_animation', model, {'scenario': scenario, **{'reference': reference, 'modes': modes, 'steps': steps, 'by_zone': by_zone, 'duration_ms': duration_ms, 'value_type': value_type, 'inner_zones_only': inner_zones_only, 'color_range': color_range, 'labels': labels, 'width': width, 'height': height, 'max_labels': max_labels, 'simplify_tolerance': simplify_tolerance, 'destination': destination, 'overwrite': overwrite, 'scenarios': scenarios, 'show_sensitivity': show_sensitivity}})
+    return ConfiguredOutput('modal_share_delta_animation', model, {'scenarios': _scenario_selection(scenarios, scenario), 'reference': reference, 'modes': modes, 'steps': steps, 'by_zone': by_zone, 'duration_ms': duration_ms, 'value_type': value_type, 'inner_zones_only': inner_zones_only, 'color_range': color_range, 'labels': labels, 'width': width, 'height': height, 'max_labels': max_labels, 'simplify_tolerance': simplify_tolerance, 'destination': destination, 'overwrite': overwrite, 'show_sensitivity': show_sensitivity})
 
 
-def mean_utility(model, *, by_zone='home_zone', output='table', scenario=None, **options):
+def mean_utility(model, *, by_zone='home_zone', output='table', scenarios=_UNSET, scenario=_UNSET, **options):
     """Calculate the population-weighted mean plan utility."""
-    return ConfiguredOutput('mean_utility', model, {'scenario': scenario, **{'by_zone': by_zone, 'output': output, **options}})
+    return ConfiguredOutput('mean_utility', model, {'scenarios': _scenario_selection(scenarios, scenario), 'by_zone': by_zone, 'output': output, **options})
 
 
-def modal_share_evolution(model, *, reference=None, steps='all', modes=None, aggregate_public_transport=True, inner_zones_only=False, chart_type=None, output='table', destination=None, overwrite=False, width=980, height=560, scenarios=None, show_sensitivity=False, scenario=None):
+def modal_share_evolution(model, *, reference=None, steps='all', modes=None, aggregate_public_transport=True, inner_zones_only=False, chart_type=None, output='table', destination=None, overwrite=False, width=980, height=560, scenarios=_UNSET, show_sensitivity=False, scenario=_UNSET):
     """Describe mode shares or paired changes over simulation steps."""
-    return ConfiguredOutput('modal_share_evolution', model, {'scenario': scenario, **{'reference': reference, 'steps': steps, 'modes': modes, 'aggregate_public_transport': aggregate_public_transport, 'inner_zones_only': inner_zones_only, 'chart_type': chart_type, 'output': output, 'destination': destination, 'overwrite': overwrite, 'width': width, 'height': height, 'scenarios': scenarios, 'show_sensitivity': show_sensitivity}})
+    return ConfiguredOutput('modal_share_evolution', model, {'scenarios': _scenario_selection(scenarios, scenario), 'reference': reference, 'steps': steps, 'modes': modes, 'aggregate_public_transport': aggregate_public_transport, 'inner_zones_only': inner_zones_only, 'chart_type': chart_type, 'output': output, 'destination': destination, 'overwrite': overwrite, 'width': width, 'height': height, 'show_sensitivity': show_sensitivity})

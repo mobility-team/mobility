@@ -6,14 +6,7 @@ import pandas as pd
 
 from mobility.activities.work.swiss_workbook import load_swiss_workplace_workbook
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
-from mobility.activities.work.usual_workplaces import ARRONDISSEMENTS
-
-from mobility.activities.work.workplace_plans import SCOPE, longest_work_stops
-
-def _commune(code):
-    if not isinstance(code, str):
-        return None
-    return "fr-" + ARRONDISSEMENTS.get(code[3:], code[3:]) if code.startswith("fr-") else code
+from mobility.activities.work.workplace_plans import SCOPE, average_complete_replications
 
 
 def swiss_reference(frame, homes):
@@ -56,14 +49,11 @@ class SwissWorkplaceReference(InMemoryAsset):
         return swiss_reference(load_swiss_workplace_workbook(folder), self.homes)
 
 
-def estimate_swiss_workplaces(plan_steps, demand_groups, zones, reference, homes):
+def estimate_swiss_workplaces(prepared, demand_groups, reference, homes):
     """Compare model domestic shares to published per-origin BFS categories."""
     published, cantons = reference
-    zone_codes = zones.set_index("transport_zone_id")["local_admin_unit_id"].map(_commune)
-    zone_codes.index = zone_codes.index.astype(str)
-    work = longest_work_stops(plan_steps)
-    work["home"] = work["home_zone_id"].astype(str).map(zone_codes)
-    work["destination"] = work["to"].astype(str).map(zone_codes)
+    work, zone_codes = prepared
+    work = work.copy()
     work = work[work["home"].isin(homes)]
     results = []
     coverage_rows = []
@@ -138,8 +128,13 @@ def estimate_swiss_workplaces(plan_steps, demand_groups, zones, reference, homes
         return {"pairs": pairs, "per_replication": pairs, "coverage": coverage, "reference": {"pairs": published, "metadata": {"source": "BFS AVS-STATPOP-STATENT", "year": 2020, "role": "reference", "boundary": "2020-10-18", "unit": "people"}}}
     per_replication = pairs.copy()
     groups = ["scenario", "sensitivity_case", "day_type", "home", "workplace"]
-    averaged = pairs.groupby(groups, dropna=False).agg(reference_people=("reference_people", "first"), model_people=("model_people", "mean"), reference_share=("reference_share", "first"), model_share=("model_share", "mean"), n_replications=("model_people", "count"), share_replications=("model_share", "count"), total_replications=("replication", "size"), comparable=("comparable", "all")).reset_index()
-    averaged.loc[averaged["n_replications"] != averaged["total_replications"], "model_people"] = float("nan")
-    averaged.loc[averaged["share_replications"] != averaged["total_replications"], "model_share"] = float("nan")
+    averaged = average_complete_replications(pairs, groups, ["model_people", "model_share"])
+    details = pairs.groupby(groups, dropna=False).agg(
+        reference_people=("reference_people", "first"), reference_share=("reference_share", "first"),
+        comparable=("comparable", "all"),
+    ).reset_index()
+    averaged = averaged.merge(details, on=groups).rename(columns={
+        "model_people_replications": "n_replications", "model_share_replications": "share_replications",
+    })
     averaged["gap"] = (averaged["model_people"] - averaged["reference_people"]).where(averaged["comparable"])
     return {"pairs": averaged.drop(columns=["total_replications", "share_replications", "comparable"]), "per_replication": per_replication, "coverage": coverage, "reference": {"pairs": published, "metadata": {"source": "BFS AVS-STATPOP-STATENT", "year": 2020, "role": "reference", "boundary": "2020-10-18", "unit": "people"}}}
