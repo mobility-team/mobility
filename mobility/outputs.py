@@ -9,6 +9,7 @@ import pandas as pd
 import polars as pl
 
 from mobility.activities.work.estimated_workplaces import EstimatedWorkplaces
+from mobility.activities.studies.destination_comparison import StudyDestinationComparison
 from mobility.runtime.assets.asset import Asset
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.runtime.assets.graph import build_asset_graph
@@ -260,6 +261,28 @@ def usual_workplace_comparison(model, *, home_local_admin_unit_ids=None):
     return UsualWorkplaceComparisonOutput(
         "usual_workplace_comparison", model, {"home_local_admin_unit_ids": None if home_local_admin_unit_ids is None else tuple(home_local_admin_unit_ids)}
     )
+
+class StudyDestinationComparisonOutput(Output):
+    """Compare study destinations after the model runs."""
+
+    def simulation_models(self):
+        return (self.model,)
+
+    def bind(self):
+        self._validate_model()
+        return None, None, ((None, StudyDestinationComparison(self.model, self.options["home_local_admin_unit_ids"])),)
+
+    def resolve(self, assets):
+        return assets[0][1]._get()
+
+
+def study_destination_comparison(model, *, home_local_admin_unit_ids=None):
+    """Compare modeled study-stop shares with MOBSCO enrolled-resident shares."""
+    return StudyDestinationComparisonOutput(
+        "study_destination_comparison", model,
+        {"home_local_admin_unit_ids": None if home_local_admin_unit_ids is None else tuple(home_local_admin_unit_ids)},
+    )
+
 
 class AssetOutput(Output):
     """An independently resolvable Mobility asset."""
