@@ -17,9 +17,9 @@ def _require_local_inputs(event, arguments):
     if event == "socket.connect":
         address = arguments[1]
         if isinstance(address, tuple) and address[0] not in ("127.0.0.1", "::1"):
-            raise RuntimeError(f"Network connection to {address[0]} requires a pinned local benchmark input.")
+            raise RuntimeError(f"Network connection to {address[0]} requires a local benchmark input.")
     elif event == "socket.getaddrinfo" and arguments[0] not in (None, "localhost", "127.0.0.1", "::1"):
-        raise RuntimeError(f"Network lookup for {arguments[0]} requires a pinned local benchmark input.")
+        raise RuntimeError(f"Network lookup for {arguments[0]} requires a local benchmark input.")
 
 
 def main():

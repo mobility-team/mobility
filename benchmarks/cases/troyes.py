@@ -14,19 +14,13 @@ STEPS = 2
 POPULATION_SEED = 2026
 SIMULATION_SEED = 1877
 SERVICE_DATE = "2026-12-01"
-GTFS_FILENAME = "tcat-2026-11-23.zip"
-GTFS_SHA256 = "b432a120e40c4382c78377d68fe44feb828bcb7a3bca2c8858931c79d0900957"
-GTFS_ARCHIVE = (
-    "https://transport-data-gouv-fr-resource-history-prod.cellar-c2.services.clever-cloud.com/"
-    "79847/79847.20261123.091216.664240.zip"
-)
-REQUIRED_INPUTS = {f"inputs/{GTFS_FILENAME}": GTFS_SHA256}
+GTFS_FILENAME = "tcat.zip"
 
 
 def _model(inputs_dir: Path):
     timetable = inputs_dir / GTFS_FILENAME
     if not timetable.is_file():
-        raise FileNotFoundError(f"Missing TCAT archive {timetable}. Stage the pinned archive from {GTFS_ARCHIVE}.")
+        raise FileNotFoundError(f"Missing TCAT archive {timetable}. Fetch the Troyes input snapshot first.")
 
     np.random.seed(POPULATION_SEED)
     zones = mobility.TransportZones(CENTER, radius=RADIUS_KM)
@@ -76,7 +70,7 @@ def build_case(inputs_dir: Path):
         "resolved_model_parameters": model.parameters.model_dump(mode="json"),
         "sources": [
             EMP_SOURCE,
-            {"name": "TCAT", "period": SERVICE_DATE, "archive": GTFS_ARCHIVE, "sha256": GTFS_SHA256, "role": "input"},
+            {"name": "TCAT", "period": SERVICE_DATE, "role": "input"},
         ],
         "tables": survey_table_metadata(),
     }

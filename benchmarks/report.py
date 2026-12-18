@@ -1,4 +1,4 @@
-﻿"""Save numeric benchmark outputs and compare two completed runs."""
+"""Save numeric benchmark outputs and compare two completed runs."""
 
 import argparse
 import json
@@ -111,13 +111,74 @@ def _compare_table(baseline, candidate, name, metadata):
     return pl.concat(comparisons)
 
 
+def _changed_entries(before, after):
+    for key in sorted(before.keys() | after.keys()):
+        if key not in before or key not in after or before[key] != after[key]:
+            yield key
+
+
+def _manifest_value(value):
+    value = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return value.replace("|", "&#124;").replace("\n", " ")
+
+
+def _run_changes(before, after):
+    settings_before, settings_after = before["settings"], after["settings"]
+    sources_before, sources_after = before["sources"], after["sources"]
+    setting_changes = list(_changed_entries(settings_before, settings_after))
+    source_changes = list(_changed_entries(sources_before, sources_after))
+    input_bytes_changed = any(
+        sources_before.get(path, {}).get("sha256") != sources_after.get(path, {}).get("sha256")
+        for path in source_changes
+    )
+    if before["commit"] == after["commit"]:
+        revision_line = f"Both runs recorded code revision `{before['commit']}`."
+    else:
+        revision_line = f"Code revision changed from `{before['commit']}` to `{after['commit']}`."
+    lines = ["", "## Changes between runs", "", revision_line]
+    has_local_changes = before.get("worktree_changes") or after.get("worktree_changes")
+    if has_local_changes:
+        lines += ["", "One or both run manifests record local checkout changes."]
+    if not setting_changes and not source_changes:
+        return lines + ["", "Input snapshots and case settings match."]
+
+    if setting_changes:
+        lines += ["", "### Case settings", "", "| Setting | Baseline | Candidate |", "| --- | --- | --- |"]
+        for key in setting_changes:
+            baseline = _manifest_value(settings_before[key]) if key in settings_before else "Absent"
+            candidate = _manifest_value(settings_after[key]) if key in settings_after else "Absent"
+            lines.append(f"| {_manifest_value(key)} | {baseline} | {candidate} |")
+    if source_changes:
+        lines += [
+            "", "### Input files", "",
+            "| File | Baseline source | Candidate source | Baseline SHA-256 | Candidate SHA-256 |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for path in source_changes:
+            baseline = sources_before.get(path, {})
+            candidate = sources_after.get(path, {})
+            cells = [
+                path, baseline.get("source", "Absent"), candidate.get("source", "Absent"),
+                baseline.get("sha256", "Absent"), candidate.get("sha256", "Absent"),
+            ]
+            lines.append("| " + " | ".join(_manifest_value(cell) for cell in cells) + " |")
+    if source_changes and not input_bytes_changed:
+        lines += ["", "The source records changed and the input file checksums match."]
+    if (input_bytes_changed or setting_changes) and (before["commit"] != after["commit"] or has_local_changes):
+        lines += [
+            "", "The observed timing and model differences include changes to both code and study inputs or settings."
+            " This pair measures their combined effect. Isolating either effect requires holding the other fixed.",
+        ]
+    return lines
+
+
 def compare_runs(baseline: Path, candidate: Path, output: Path) -> None:
     """Write joined comparison tables and a short Markdown report."""
     if output.resolve() in {baseline.resolve(), candidate.resolve()}:
         raise ValueError("Choose a separate output directory for the comparison.")
     before = json.loads((baseline / "run.json").read_text(encoding="utf-8"))
     after = json.loads((candidate / "run.json").read_text(encoding="utf-8"))
-    for field in ("case", "cache", "settings", "sources", "tables"):
+    for field in ("case", "cache", "tables"):
         if before[field] != after[field]:
             raise ValueError(f"Cannot compare runs because their {field} differ. Check the two run manifests.")
 
@@ -134,15 +195,20 @@ def compare_runs(baseline: Path, candidate: Path, output: Path) -> None:
         f"# Benchmark comparison for {before['case']}",
         "",
         f"Cache mode **{before['cache']}**",
-        "",
-        f"- Baseline `{before['commit']}` took {before_seconds:.3f} s.",
-        f"- Candidate `{after['commit']}` took {after_seconds:.3f} s.",
     ]
+    lines.extend(_run_changes(before, after))
+    lines += [
+        "", "## Runtime and storage", "",
+        f"- Baseline took {before_seconds:.3f} s.",
+        f"- Candidate took {after_seconds:.3f} s.",
+    ]
+    elapsed_difference = f"{after_seconds - before_seconds:+.3f} s"
+    if before["environment"] == after["environment"] and before_seconds > 0:
+        elapsed_change = (after_seconds / before_seconds - 1) * 100
+        elapsed_difference += f" ({elapsed_change:+.1f}%)"
+    lines += ["", f"Observed elapsed time difference was {elapsed_difference}."]
     if before["environment"] != after["environment"]:
         lines += ["", "The runtime environments differ. Treat the candidate as a new timing baseline."]
-    elif before_seconds > 0:
-        elapsed_change = (after_seconds / before_seconds - 1) * 100
-        lines += ["", f"Elapsed time changed by {elapsed_change:+.1f}%."]
 
     memory_key = "trace_python_peak_rss_bytes"
     if memory_key in before or memory_key in after:
