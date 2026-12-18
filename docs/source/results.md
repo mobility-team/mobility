@@ -18,23 +18,27 @@ day_trips = mobility.PopulationGroupDayTrips(
 )
 
 trips = mobility.outputs.trip_count(
-    day_trips, scenario="project", steps=1, by_variable="mode",
+    day_trips, scenarios="project", steps=1, by_variable="mode",
 )
 batch = mobility.batch(
     trips=trips,
-    time=mobility.outputs.travel_time(day_trips, scenario="project", steps=2),
-    costs=mobility.outputs.transport_costs(day_trips, scenario="project", steps=1),
-    rows=mobility.outputs.plan_steps(day_trips, scenario="project", steps=1),
+    time=mobility.outputs.travel_time(day_trips, scenarios="project", steps=2),
+    costs=mobility.outputs.transport_costs(day_trips, scenarios="project", steps=1),
+    rows=mobility.outputs.plan_steps(day_trips, scenarios="project", steps=1),
 )
 plan = batch.explain()
 results = batch.compute()
 results["rows"].close()  # Close a raw table after its last use.
 ```
 
-The model's scenarios define the simulation cohort. An output's `scenario`
-selects rows to return; it does not remove other scenarios from the pooled
-simulation. A batch containing only free-flow transport costs does not advance
-the simulation. Use `mobility.outputs.asset(asset)` to include another Mobility
+The model's scenarios define the simulation cohort. For outputs that support
+scenario selection, use `scenarios="project"` for one scenario or
+`scenarios=["project", "alternative"]` for several. The default, `None`, uses
+the output's usual selection. This filters the returned results while the
+pooled simulation still runs the configured cohort. Replace `scenario=` with
+`scenarios=` when updating older calls. A batch containing only free-flow
+transport costs does not advance the simulation. Use
+`mobility.outputs.asset(asset)` to include another Mobility
 asset in the batch. Calculate additional summaries from the returned results.
 Raw `plan_steps` and `transitions` tables own temporary files until closed.
 Use `mobility.outputs.transitions(day_trips, steps=1)` to select recorded
@@ -178,7 +182,7 @@ Compare a policy with an enabled reference scenario from the same model:
 ```python
 comparison = mobility.batch(
     trips=mobility.outputs.trip_count(
-        day_trips, scenario="project", by_variable="mode",
+        day_trips, scenarios="project", by_variable="mode",
         compare_with=mobility.Scenario(name="default"),
     ),
 ).compute()["trips"]
@@ -205,8 +209,8 @@ points, with no relative-change statistic. For example, 20% to 25% is a
 change of +5 percentage points.
 
 `compare_with` supports summary tables for `trip_count`, `travel_distance`
-and `travel_time`. Select one scenario with `scenario`, or omit it to include
-all scenarios, including the reference. It supports totals and metric-total
+and `travel_time`. Select one or more scenarios with `scenarios`, or omit it to
+include all scenarios, including the reference. It supports totals and metric-total
 shares for the study area; person normalization and zone-normalized shares
 are not yet supported. Plots, per-replication tables and explicit reference
 sensitivity cases still use the tuple reference API described below.
@@ -475,6 +479,12 @@ Each weighted plan contributes its longest work stop, with the earliest step
 breaking ties. The result assumes workers with a work stop represent all
 employed residents; it is not a persistent workplace assignment. Counts are
 scaled separately for each replication before averaging.
+
+The result has the same `pairs`, `per_replication`, and `coverage` columns for
+French, Swiss, and mixed selections, including when a table has no rows.
+`country` identifies the home country. `count_basis` is `employed_residents`
+for France and `domestic_reference` for Switzerland. The `reference` dictionary
+has an `fr` and/or `ch` entry for the selected countries.
 
 For France, the estimate applies the work-plan distribution to INSEE's 2019
 employed-resident count and compares it with MOBPRO 2019. Paris, Lyon and

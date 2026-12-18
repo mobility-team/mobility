@@ -1,3 +1,4 @@
+from mobility.activities.work.workplace_plans import prepare_work_stops
 import pandas as pd
 import pytest
 
@@ -23,7 +24,7 @@ def test_swiss_published_pools_and_suppression():
     common = {**scope, "demand_subgroup_id": 0, "activity_seq_id": 1, "time_seq_id": 1, "dest_seq_id": 1, "mode_seq_id": 1, "home_zone_id": "home", "activity": "work", "duration": 8., "seq_step_index": 1, "n_persons": 1.}
     plans = pd.DataFrame([{**common, "demand_group_id": i, "to": zone} for i, zone in enumerate(["home", "b", "c", "foreign", "unknown", "lost"])])
     zones = pd.DataFrame({"transport_zone_id": ["home", "b", "c", "foreign", "unknown"], "local_admin_unit_id": ["ch-1", "ch-2", "ch-3", "fr-87085", "ch-9999"]})
-    result = estimate_swiss_workplaces(plans, pd.DataFrame([scope]), zones, reference, ["ch-1"])
+    result = estimate_swiss_workplaces(prepare_work_stops(plans, zones), pd.DataFrame([scope]), reference, ["ch-1"])
     coverage = result["coverage"].iloc[0]
     assert coverage["reference_total"] == 100
     assert coverage["foreign_weight"] == 1
@@ -45,7 +46,7 @@ def test_suppressed_top_level_pool_leaves_total_unknown():
     scope = {"scenario": "base", "sensitivity_case": "base", "day_type": "weekday", "replication": 1}
     row = {**scope, "demand_group_id": 1, "demand_subgroup_id": 0, "activity_seq_id": 1, "time_seq_id": 1, "dest_seq_id": 1, "mode_seq_id": 1, "home_zone_id": "home", "activity": "work", "to": "home", "n_persons": 1., "duration": 8., "seq_step_index": 1}
     zones = pd.DataFrame({"transport_zone_id": ["home"], "local_admin_unit_id": ["ch-1"]})
-    result = estimate_swiss_workplaces(pd.DataFrame([row]), pd.DataFrame([scope]), zones, reference, ["ch-1"])
+    result = estimate_swiss_workplaces(prepare_work_stops(pd.DataFrame([row]), zones), pd.DataFrame([scope]), reference, ["ch-1"])
     assert result["coverage"].iloc[0]["status"] == "missing_reference_total"
     assert result["pairs"]["gap"].isna().all()
     assert result["pairs"].set_index("workplace").loc["ch-1", "model_share"] == 1
@@ -88,6 +89,26 @@ def test_mixed_public_batch_uses_both_reference_sources(monkeypatch, tmp_path):
     assert pairs.loc["fr-87085", "model_people"] == 600
     assert pairs.loc["ch-1", "model_people"] == 100
     assert result["coverage"].set_index("home").loc["fr-12345", "status"] == "missing_home_zones"
+    assert set(result["pairs"]["country"]) == {"fr", "ch"}
+    assert set(result["pairs"]["count_basis"]) == {"employed_residents", "domestic_reference"}
+    assert set(result["reference"]) == {"fr", "ch"}
+    french = mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=["fr-87085"])
+    swiss = mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=["ch-1"])
+    separate = mobility.batch(french=french, swiss=swiss).compute()
+    for name in ("pairs", "per_replication", "coverage"):
+        assert list(separate["french"][name].columns) == list(result[name].columns)
+        assert list(separate["swiss"][name].columns) == list(result[name].columns)
+    assert set(separate["french"]["reference"]) == {"fr"}
+    assert set(separate["swiss"]["reference"]) == {"ch"}
+    # A home absent from the source still returns the same empty pair schema.
+    empty_reference = swiss_reference(workbook([]), ["ch-2"])
+    monkeypatch.setattr(estimated_workplaces, "SwissWorkplaceReference", lambda homes: Fixture(empty_reference, "empty swiss"))
+    empty = mobility.batch(comparison=mobility.outputs.usual_workplace_comparison(
+        model, home_local_admin_unit_ids=["ch-2"]
+    )).compute()["comparison"]
+    assert empty["pairs"].empty
+    assert list(empty["pairs"].columns) == list(result["pairs"].columns)
+    assert empty["coverage"].iloc[0]["status"] == "missing_home_zones"
     zones.data.loc[0, "weight"] = 0.5
     with pytest.raises(ValueError, match="part of a commune"):
         mobility.batch(comparison=output).compute()
@@ -104,3 +125,16 @@ def test_legacy_swiss_flows_keep_rescaling_and_car_label(monkeypatch, tmp_path):
     assert flows["ref_flow_volume"].sum() == 200
     assert set(flows["mode"]) == {"car"}
     assert set(flows["local_admin_unit_id_to"]) == {"ch-1", "ch-2"}
+
+
+def test_workplace_means_require_every_replication():
+    from mobility.activities.work.workplace_plans import average_complete_replications
+
+    rows = pd.DataFrame({"home": ["fr-1", "fr-1", "ch-1", "ch-1"],
+                         "model_people": [10.0, 20.0, 10.0, float("nan")],
+                         "model_share": [0.2, 0.4, 0.1, 0.3]})
+    means = average_complete_replications(rows, ["home"], ["model_people", "model_share"]).set_index("home")
+    assert means.loc["fr-1", "model_people"] == 15.0
+    assert pd.isna(means.loc["ch-1", "model_people"])
+    assert means.loc["ch-1", "model_people_replications"] == 1
+    assert means.loc["ch-1", "model_share"] == pytest.approx(0.2)

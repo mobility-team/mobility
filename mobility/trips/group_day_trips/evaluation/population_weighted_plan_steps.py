@@ -8,6 +8,7 @@ import polars as pl
 
 from mobility.runtime.assets.file_asset import FileAsset
 from mobility.runtime.assets.cache_policy import CachePolicy
+from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.surveys import SurveyPlanAssets
 
 
@@ -208,6 +209,41 @@ class PopulationWeightedPlanSteps(FileAsset):
         return self.get_cached_asset()
 
 
+class SurveyReferenceMatches(InMemoryAsset):
+    """Match population groups to survey segments once, without expanding trips."""
+
+    def __init__(self, population, reference_plan_assets, is_weekday):
+        self.population = population
+        self.reference_plan_assets = reference_plan_assets
+        self.is_weekday = is_weekday
+        super().__init__({"version": 1, "population": population,
+                          "reference_plan_assets": reference_plan_assets, "is_weekday": is_weekday})
+
+    def create_and_get_asset(self):
+        observations = pl.concat([
+            item["plan_steps"]._get().filter(pl.col("is_weekday") == self.is_weekday)
+            .with_columns(country=pl.lit(item["survey"].inputs["parameters"].country),
+                          survey_name=pl.lit(item["survey"].inputs["parameters"].survey_name))
+            for item in self.reference_plan_assets
+        ], how="diagonal_relaxed").filter(pl.col("pondki").is_finite() & (pl.col("pondki") > 0))
+        levels = [
+            ("exact", ["country", "city_category", "csp", "n_cars"], {}),
+            ("fallback", ["country", "csp", "n_cars"], {"pool_city_categories": True}),
+            ("fallback_car_ownership", ["country", "n_cars"],
+             {"pool_city_categories": True, "pool_csp": True}),
+            ("fallback_country", ["country"],
+             {"pool_city_categories": True, "pool_csp": True, "pool_car_ownership": True}),
+        ]
+        remaining = _get_demand_groups(self.population)
+        matches = []
+        for label, keys, _ in levels:
+            segments = observations.select(keys).unique()
+            matches.append(remaining.join(segments, on=keys, how="semi").with_columns(support=pl.lit(label)))
+            remaining = remaining.join(segments, on=keys, how="anti")
+        matches.append(remaining.with_columns(support=pl.lit("uncovered")))
+        return observations, pl.concat(matches), levels
+
+
 class PopulationWeightedSurveyReferenceSteps(FileAsset):
     """Expand individual survey-day steps to demand groups for reference metrics."""
     cache_policy = CachePolicy.PERSISTENT
@@ -226,6 +262,7 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
         self.reference_plan_assets = survey_plan_assets.get_reference_plan_assets_by_survey()
         self.is_weekday = is_weekday
         self.exhaustive_fallback = exhaustive_fallback
+        self.matches = SurveyReferenceMatches(population, self.reference_plan_assets, is_weekday) if exhaustive_fallback else None
         project_folder = pathlib.Path(os.environ["MOBILITY_PROJECT_DATA_FOLDER"])
         cache_path = (
             project_folder
@@ -238,6 +275,7 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
                 "population": population,
                 "reference_plan_assets": self.reference_plan_assets,
                 "is_weekday": is_weekday,
+                **({"matches": self.matches} if exhaustive_fallback else {}),
             },
             cache_path,
         )
@@ -254,6 +292,12 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
             exhaustive_fallback=True,
         )
 
+    def full_population_matches(self):
+        """Match all population groups without building expanded survey steps."""
+        if self.matches is not None:
+            return self.matches
+        return SurveyReferenceMatches(self.population, self.reference_plan_assets, self.is_weekday)
+
     def get_cached_asset(self) -> pl.LazyFrame:
         """Return the cached respondent-day reference steps."""
         return pl.scan_parquet(self.cache_path)
@@ -265,12 +309,14 @@ class PopulationWeightedSurveyReferenceSteps(FileAsset):
     @property
     def unsupported_demand_mass(self) -> float:
         """Return the population weight in demand groups without survey support."""
-        self._get()
         return float(self.population_coverage.filter(pl.col("support") == "uncovered")["n_persons"].sum() or 0.0)
 
     @property
     def population_coverage(self) -> pl.DataFrame:
         """Return population weights with exact, pooled, and no survey support."""
+        if self.matches is not None:
+            _, groups, _ = self.matches._get()
+            return groups.group_by(["home_zone_id", "support"]).agg(pl.col("n_persons").sum()).sort(["home_zone_id", "support"])
         self._get()
         return pl.read_parquet(self.unsupported_demand_cache_path)
 

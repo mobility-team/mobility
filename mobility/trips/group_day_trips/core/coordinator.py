@@ -36,6 +36,26 @@ class GroupDayTripsCoordinator:
         self._fixed_inputs = self._input_state()
         self._scope_validated = ContextVar("group_day_trips_scope_validated", default=False)
 
+    def snapshot_state(self):
+        """Save lazy execution state before binding a batch."""
+        return (dict(self.pools), self._run_contexts,
+                self._bound_input_identity, self._bound_costs)
+
+    def restore_state(self, state):
+        """Restore the state after a failed execution or temporary preview."""
+        pools, self._run_contexts, self._bound_input_identity, self._bound_costs = state
+        self.pools.clear()
+        self.pools.update(pools)
+
+    def preview_existing_pools(self, state):
+        """Return previously built pools for source discovery after a failed preview."""
+        return tuple(state[0].values())
+
+    def preview_replaced_pool(self, state):
+        """Whether binding replaced an existing pool during preview."""
+        pools, _, identity, _ = state
+        return bool(pools) and self._bound_input_identity != identity
+
     def _input_state(self):
         """Record model inputs and their current dependency values."""
         roots = [self.model.population, *self.model.modes, *self.model.activities, *self.model.surveys, self.model.parameters]

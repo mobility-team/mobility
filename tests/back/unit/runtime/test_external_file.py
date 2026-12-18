@@ -39,7 +39,7 @@ def test_unresolved_preview_still_reports_known_changed_inputs(tmp_path, monkeyp
     import importlib
     from types import SimpleNamespace
 
-    from mobility.outputs import Output
+    from mobility.outputs import ConfiguredOutput
     from mobility.runtime.assets.in_memory_asset import InMemoryAsset
     from mobility.runtime.assets.planning import PreviewRequiresExecution
 
@@ -54,8 +54,14 @@ def test_unresolved_preview_still_reports_known_changed_inputs(tmp_path, monkeyp
 
     coordinator = SimpleNamespace(pools={0: pool}, _run_contexts=None,
                                   _bound_input_identity=("old",), bind_inputs=needs_execution)
+    from mobility.trips.group_day_trips.core.coordinator import GroupDayTripsCoordinator
+    coordinator._bound_costs = None
+    coordinator.snapshot_state = lambda: GroupDayTripsCoordinator.snapshot_state(coordinator)
+    coordinator.restore_state = lambda state: GroupDayTripsCoordinator.restore_state(coordinator, state)
+    coordinator.preview_replaced_pool = lambda state: GroupDayTripsCoordinator.preview_replaced_pool(coordinator, state)
+    coordinator.preview_existing_pools = lambda state: GroupDayTripsCoordinator.preview_existing_pools(coordinator, state)
     model = SimpleNamespace(_coordinator=coordinator)
-    batch = batch_module.Batch(result=Output("trip_count", model))
+    batch = batch_module.Batch(result=ConfiguredOutput("trip_count", model))
     batch._source_versions = {str(path): original.snapshot}
     monkeypatch.setattr(batch_module, "_conservative_preview", lambda outputs, reason: {"fallback_reason": reason})
     path.write_bytes(b"changed contents")
@@ -69,7 +75,7 @@ def test_failed_batch_restores_previous_pool_and_source_baseline(monkeypatch):
     import importlib
     from types import SimpleNamespace
 
-    from mobility.outputs import Output
+    from mobility.outputs import ConfiguredOutput
 
     batch_module = importlib.import_module("mobility.batch")
     old_pool = object()
@@ -85,8 +91,14 @@ def test_failed_batch_restores_previous_pool_and_source_baseline(monkeypatch):
         return ()
 
     coordinator.bind_inputs = bind_inputs
+    from mobility.trips.group_day_trips.core.coordinator import GroupDayTripsCoordinator
+    coordinator._bound_costs = None
+    coordinator.snapshot_state = lambda: GroupDayTripsCoordinator.snapshot_state(coordinator)
+    coordinator.restore_state = lambda state: GroupDayTripsCoordinator.restore_state(coordinator, state)
+    coordinator.preview_replaced_pool = lambda state: GroupDayTripsCoordinator.preview_replaced_pool(coordinator, state)
+    coordinator.preview_existing_pools = lambda state: GroupDayTripsCoordinator.preview_existing_pools(coordinator, state)
     model = SimpleNamespace(_coordinator=coordinator)
-    batch = batch_module.Batch(result=Output("trip_count", model))
+    batch = batch_module.Batch(result=ConfiguredOutput("trip_count", model))
     batch._source_versions = {"input": "old"}
 
     def fail(*args, **kwargs):

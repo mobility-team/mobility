@@ -359,6 +359,12 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
         day_type="weekday", _validate_model_scope=lambda: None,
         _prepare_surveys=lambda population, surveys: surveys,
     )
+    def unexpected_execution(*args, **kwargs):
+        raise AssertionError("Coverage must not bind routing or expand survey steps")
+
+    for mode in modes:
+        monkeypatch.setattr(mode, "bind_for_execution", unexpected_execution, raising=False)
+    monkeypatch.setattr(PopulationWeightedSurveyReferenceSteps, "create_and_get_asset", unexpected_execution)
     batch = mobility.batch(coverage=mobility.outputs.survey_reference_population_coverage(model))
     assert batch.explain()["simulation"] == "No simulation is required for these outputs."
     assert batch.compute()["coverage"].to_dict(as_series=False) == {
@@ -381,6 +387,66 @@ def test_reference_mode_share_keeps_original_weights_for_identical_timed_plans(t
         .sort("mode")
     )
     assert [round(value, 6) for value in expanded_mode_weights["share"]] == [0.6, 0.4]
+
+    # Reducing survey segments before matching must give the same values as
+    # the expanded reference, including each fallback and analysis split.
+    from mobility.trips.group_day_trips.results.survey_comparison import SurveyTripReference
+    survey._cached["p_immobility"] = pd.DataFrame(
+        {"immobility_weekday": [0.2, 0.4]}, index=pd.Index(["A", "B"], name="csp")
+    )
+    from mobility.trips.group_day_trips.results.assets.person_metrics import with_analysis_dimensions
+    from polars.testing import assert_frame_equal
+    from mobility.runtime.assets.in_memory_asset import InMemoryAsset
+    from mobility.runtime.assets.resolver import asset_resolution_context
+
+    observations, groups, levels = weighted_reference.matches._get()
+
+    class FixtureMatches(InMemoryAsset):
+        def __init__(self, covered_only=False):
+            self.covered_only = covered_only
+            super().__init__({"covered_only": covered_only})
+
+        def create_and_get_asset(self):
+            selected = groups.filter(pl.col("support") != "uncovered") if self.covered_only else groups
+            return observations, selected, levels
+
+    fixture_matches = FixtureMatches()
+
+    for dimension in (None, "mode", "activity", "distance_bin", "time_bin"):
+        steps = population_weighted_steps.lazy()
+        steps = steps.rename({"travel_time": "time"}).with_columns(
+            mobile_fraction=pl.when(pl.col("csp") == "A").then(0.8).otherwise(0.6)
+        )
+        steps = with_analysis_dimensions(steps, [dimension] if dimension else [])
+        if dimension is None:
+            steps = steps.with_columns(all_residents=pl.lit(True))
+        key = dimension or "all_residents"
+        expected = steps.group_by(key).agg(
+            trip_count=(pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
+            travel_distance=(pl.col("distance") * pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
+            travel_time=(pl.col("time") * pl.col("n_persons") * pl.col("mobile_fraction")).sum(),
+        ).collect()
+        actual = resolve_for_test(SurveyTripReference(
+            matches=fixture_matches, surveys=[survey], day_type="weekday", dimension=dimension,
+        ))
+        assert actual[1:3] == (220.0, "population_uncovered")
+        assert_frame_equal(actual[0].sort(key), expected.sort(key), check_exact=False)
+
+    # Missing rates remain unavailable; a rate of one gives valid zero trips.
+    matches = FixtureMatches(covered_only=True)
+    survey._cached["p_immobility"] = pd.DataFrame(
+        {"immobility_weekday": [1.0, None]}, index=pd.Index(["A", "B"], name="csp")
+    )
+    with asset_resolution_context():
+        missing = resolve_for_test(SurveyTripReference(matches=matches, surveys=[survey],
+                                                        day_type="weekday", dimension=None))
+    assert missing[2] == "immobility_unavailable", missing
+    survey._cached["p_immobility"]["immobility_weekday"] = 1.0
+    with asset_resolution_context():
+        zero = resolve_for_test(SurveyTripReference(matches=matches, surveys=[survey],
+                                                     day_type="weekday", dimension=None))
+    assert zero[2] == "available"
+    assert zero[0]["trip_count"].item() == 0.0
 
 
 def test_pooled_reference_weights_count_each_day_once_across_cities():

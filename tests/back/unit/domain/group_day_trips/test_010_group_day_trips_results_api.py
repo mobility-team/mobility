@@ -5546,6 +5546,7 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
     monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path / "project"))
     factory = _run_factory(tmp_path / "runs")
     survey_modes = ["car", "public_transport"]
+    match_calls = []
 
     def build_lane(setup, parameters, day_type, scenarios, replication):
         run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
@@ -5561,7 +5562,27 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
             "support": ["exact", "uncovered" if uncovered else "fallback_country"],
             "n_persons": [2.0, 1.0],
         })
-        reference.full_population_reference = lambda: reference
+        class FakeMatches(InMemoryAsset):
+            def __init__(self):
+                super().__init__({"uncovered": uncovered})
+
+            def create_and_get_asset(self):
+                match_calls.append(1)
+                observations = reference.frame.with_columns(
+                    survey_name=pl.lit("test-survey"),
+                    individual_id=pl.Series([1, 2]), day_id=pl.Series([1, 2]),
+                    pondki=pl.lit(1.0),
+                )
+                groups = reference.population_coverage.with_columns(
+                    country=pl.lit("fr"), city_category=pl.lit("city"),
+                    csp=pl.Series(["worker", "retired"]), n_cars=pl.Series(["1", "0"]),
+                )
+                keys = ["country", "city_category", "csp", "n_cars"]
+                levels = [("exact", keys, {}), ("fallback_country", keys, {})]
+                return observations, groups, levels
+
+        reference.matches = FakeMatches()
+        reference.full_population_matches = lambda: reference.matches
         if stay_home:
             for step, frame in run._iteration_plan_steps.items():
                 run._iteration_plan_steps[step] = frame.with_columns(pl.lit(0).alias("activity_seq_id"))
@@ -5587,11 +5608,13 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
     assert batch.explain()["outputs"]["count"]["reference_sources"][0]["name"] == "test-survey"
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
+    assert len(match_calls) == 1
     rate = result["count"].row(0, named=True)
     assert rate["trip_count_per_person"] == pytest.approx(0.0 if stay_home else 1.0)
     assert rate["reference_status"] == ("population_uncovered" if uncovered else "available")
-    shares = result["shares"].filter(pl.col("mode") == "public_transport").row(0, named=True)
-    assert not shares["model_mode_configured"]
+    shares = result["shares"].filter(pl.col("mode") == ("car" if uncovered else "public_transport")).row(0, named=True)
+    if not uncovered:
+        assert not shares["model_mode_configured"]
     assert "relative_gap" not in shares
     if uncovered:
         assert rate["trip_count_per_person_reference"] is None
@@ -5789,7 +5812,7 @@ def test_side_by_side_share_changes_use_percentage_points(tmp_path):
     results = _results(tmp_path, scenarios=["default", "test"])
     values = resolve_for_test(results.metrics.trip_count(
         by_variable="mode", scenarios="test", normalize_by="metric_total",
-        normalize_scope="study_area", compare_with=Scenario(name="default"),
+        compare_with=Scenario(name="default"),
     ))
     assert "relative_gap" not in values.columns
     assert "gap" not in values.columns
@@ -5839,8 +5862,11 @@ def test_public_scenario_comparison_warning_and_binding(tmp_path):
         with pytest.warns(FutureWarning, match="percentage points"):
             factory(model, reference=("scenario", "default"), by_variable="mode",
                     normalize_by="metric_total", normalize_scope="study_area").bind()
-        _, metric, _ = factory(model, scenario="test", compare_with=Scenario(name="default")).bind()
+        with pytest.warns(FutureWarning, match="Use scenarios="):
+            _, metric, _ = factory(model, scenario="test", compare_with=Scenario(name="default")).bind()
         assert resolve_for_test(metric).height == 1
+        with pytest.raises(ValueError, match="Use scenarios= alone"):
+            factory(model, scenario="test", scenarios=None)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             factory(model, reference=("scenario", "default"), per_replication=True).bind()
@@ -5863,15 +5889,18 @@ def test_public_batch_resolves_side_by_side_comparison(tmp_path, monkeypatch):
     monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
     model = PopulationGroupDayTrips(
         population=object(), modes=[], activities=[], surveys=[],
-        scenarios=[Scenario(name="default"), Scenario(name="test")],
+        scenarios=[Scenario(name="default"), Scenario(name="test"), Scenario(name="alternative")],
     )
-    result = batch_for_model(model, {
+    results = batch_for_model(model, {
         "comparison": day_trip_outputs.travel_distance(
-            scenario="test", by_variable="mode", compare_with=Scenario(name="default"),
+            scenarios=["test", "alternative"], by_variable="mode", compare_with=Scenario(name="default"),
         ),
-    }).compute()["comparison"]
-    assert set(result["scenario"]) == {"test"}
-    assert "relative_gap" in result.columns
+        "steps": day_trip_outputs.plan_steps(scenarios=["test", "alternative"]),
+    }).compute()
+    assert set(results["comparison"]["scenario"]) == {"test", "alternative"}
+    assert "relative_gap" in results["comparison"].columns
+    with results["steps"] as steps:
+        assert set(steps.collect()["scenario"]) == {"test", "alternative"}
 
 
 def test_french_workplace_output_runs_after_final_plan_table(tmp_path, monkeypatch):
