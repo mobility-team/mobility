@@ -124,7 +124,7 @@ class FrenchStudyFlows(FileAsset):
             / "insee"
             / "study_flows_fr.parquet"
         )
-        super().__init__({}, cache_path)
+        super().__init__({"version": 2}, cache_path)
 
     def get_cached_asset(self) -> pd.DataFrame:
         logging.info("French home-study flows already prepared. Reusing %s.", self.cache_path)
@@ -186,7 +186,7 @@ class FrenchStudyFlows(FileAsset):
 
         flows = flows.groupby(
             ["local_admin_unit_id_from", "local_admin_unit_id_to", "school_type"],
-            as_index=False,
+            as_index=False, dropna=False,
         )["n_students"].sum()
         flows["local_admin_unit_id_from"] = "fr-" + flows["local_admin_unit_id_from"]
         flows["local_admin_unit_id_to"] = "fr-" + flows["local_admin_unit_id_to"]

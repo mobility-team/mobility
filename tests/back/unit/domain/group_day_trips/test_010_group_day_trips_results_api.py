@@ -5603,15 +5603,39 @@ def test_survey_comparison_batch_uses_full_population(tmp_path, monkeypatch, unc
                                           normalize_by="metric_total"),
         distance=mobility.outputs.travel_distance(model, compare_with="survey"),
         time=mobility.outputs.travel_time(model, compare_with="survey"),
+        share_plot=mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode",
+                                               normalize_by="metric_total", output="plot"),
+        share_markdown=mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode",
+                                                   normalize_by="metric_total", output="markdown"),
+
+        fit=mobility.outputs.fit_summary({
+            "rate": mobility.outputs.trip_count(model, compare_with="survey", normalize_by="person_count"),
+            "shares": mobility.outputs.trip_count(model, compare_with="survey", by_variable="mode", normalize_by="metric_total"),
+        }),
     )
     before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
     assert batch.explain()["outputs"]["count"]["reference_sources"][0]["name"] == "test-survey"
     assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
     result = batch.compute()
     assert len(match_calls) == 1
+    fit_rate = result["fit"].filter(pl.col("component") == "rate").row(0, named=True)
+    assert fit_rate["source_role"] == "input"
+    assert fit_rate["coverage"] == pytest.approx(2 / 3 if uncovered else 1.0)
+    assert fit_rate["available"] is (not uncovered)
+    assert fit_rate["reference_status"] == ("population_uncovered" if uncovered else "available")
+    assert fit_rate["reference_sources"][0]["name"] == "test-survey"
+    fit_share = result["fit"].filter((pl.col("component") == "shares") & (pl.col("mode") == ("car" if uncovered else "public_transport"))).row(0, named=True)
+    assert fit_share["difference_unit"] == "percentage points"
+    assert fit_share["available"] is (not uncovered and not stay_home)
     rate = result["count"].row(0, named=True)
     assert rate["trip_count_per_person"] == pytest.approx(0.0 if stay_home else 1.0)
     assert rate["reference_status"] == ("population_uncovered" if uncovered else "available")
+    figure = result["share_plot"]
+    assert list(figure.data[0].y) == result["shares"]["trip_count_share"].to_list()
+    assert list(figure.data[1].y) == result["shares"]["trip_count_share_reference"].to_list()
+    assert figure.layout.yaxis.tickformat == ".0%"
+    assert "gap_pp" in result["share_markdown"]
+    assert "immobility_unavailable" not in result["share_markdown"] or uncovered
     shares = result["shares"].filter(pl.col("mode") == ("car" if uncovered else "public_transport")).row(0, named=True)
     if not uncovered:
         assert not shares["model_mode_configured"]
@@ -5977,3 +6001,219 @@ def test_live_metric_builders_declare_tables_and_final_requirements(tmp_path):
             assert demand.steps == ((1,) if selector == 1 else (2,))
             assert "plan_steps" in demand.artifacts
             assert SimulationRunner._final_requirements([metric], 2) == (expected_final, False)
+
+
+def test_immobility_survey_comparison_public_batch(tmp_path, monkeypatch):
+    """The public comparison uses country and CSP rates without resolving on preview."""
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[_FakeSurvey()])
+    model_batch = batch_for_model(model, {"comparison": day_trip_outputs.immobility(compare_with="survey")})
+    original_survey_read = _FakeSurvey.create_and_get_asset
+    def reject_survey_read(self):
+        raise AssertionError("Preview must not read survey data")
+    monkeypatch.setattr(_FakeSurvey, "create_and_get_asset", reject_survey_read)
+    model_batch.explain()
+    monkeypatch.setattr(_FakeSurvey, "create_and_get_asset", original_survey_read)
+    values = model_batch.compute()["comparison"].sort("csp")
+    assert values["p_immobility_reference"].to_list() == pytest.approx([0.1, 0.2])
+    assert values["gap_pp"].to_list() == pytest.approx([-10.0, -20.0])
+    assert values["reference_status"].to_list() == ["available", "available"]
+    assert values["reference_sources"].to_list() == [[
+        {"name": "test-survey", "country": "fr", "period": None, "role": "input"}
+    ]] * 2
+    with pytest.raises(ValueError, match="summary tables"):
+        model._planner._metric_builder.immobility(compare_with="survey", output="plot")
+    with pytest.raises(ValueError, match="either reference or compare_with"):
+        model._planner._metric_builder.immobility(compare_with="survey", reference="external")
+
+
+def test_immobility_survey_comparison_missing_rates_are_null(tmp_path):
+    """A country/CSP without a survey estimate must not look like a zero rate."""
+    results = _results(tmp_path)
+    results.surveys.clear()
+    values = resolve_for_test(results.metrics.immobility(compare_with="survey"))
+    assert values["p_immobility_reference"].null_count() == values.height
+    assert values["gap_pp"].null_count() == values.height
+    assert set(values["reference_status"]) == {"immobility_unavailable"}
+
+
+def test_immobility_survey_reference_selects_day_and_rejects_invalid_rate():
+    from mobility.trips.group_day_trips.results.assets.final_state_metrics import SurveyImmobilityReference
+
+    survey = _FakeSurvey()
+    weekend = SurveyImmobilityReference(surveys=[survey], is_weekday=False, allow_missing=True)
+    assert resolve_for_test(weekend).sort("csp")["p_immobility_ref"].to_list() == pytest.approx([0.2, 0.3])
+    class InvalidSurvey(_FakeSurvey):
+        def create_and_get_asset(self):
+            return {"p_immobility": pd.DataFrame(
+                {"immobility_weekday": [1.5]}, index=pd.Index(["worker"], name="csp")
+            )}
+    invalid = SurveyImmobilityReference(surveys=[InvalidSurvey()], is_weekday=True, allow_missing=True)
+    assert resolve_for_test(invalid)["p_immobility_ref"].null_count() == 1
+
+
+def test_scenario_comparison_formats_use_the_same_table(tmp_path):
+    results = _results(tmp_path, scenarios=["default", "test"])
+    options = dict(by_variable="mode", scenarios="test", normalize_by="metric_total",
+                   compare_with=Scenario(name="default"))
+    table = resolve_for_test(results.metrics.trip_count(**options))
+    plotted = results.metrics.trip_count(**options, output="plot")
+    figure = plotted.render(resolve_for_test(plotted.metric))
+    assert list(figure.data[0].y) == table["trip_count_share"].to_list()
+    assert list(figure.data[1].y) == table["trip_count_share_reference"].to_list()
+    assert figure.layout.yaxis.tickformat == ".0%"
+    markdown = results.metrics.trip_count(**options, output="markdown")
+    text = markdown.render(resolve_for_test(markdown.metric))
+    assert "gap_pp" in text and "scenario:default" in text
+    for gap in table["gap_pp"].to_list():
+        assert str(gap) in text
+    with pytest.raises(ValueError, match="one step"):
+        results.metrics.trip_count(**options, output="plot", steps="all")
+    with pytest.raises(ValueError, match="no zone grouping"):
+        results.metrics.trip_count(**options, output="plot", by_zone="home_zone")
+
+
+def test_comparison_formats_preserve_missing_values():
+    from mobility.trips.group_day_trips.results.comparison_formats import comparison_markdown, comparison_plot
+    values = pl.DataFrame({"scenario": ["test"], "sensitivity_case": ["base"],
+                           "day_type": ["weekday"], "step": [2], "mode": ["car"],
+                           "trip_count_share": [0.4], "trip_count_share_reference": [None],
+                           "gap_pp": [None], "reference_status": ["immobility_unavailable"]})
+    figure = comparison_plot(values, metric="trip_count_share", dimension="mode", reference="Survey",
+                             normalize_by="metric_total", width=760, height=460)
+    assert list(figure.data[1].y) == [None]
+    text = comparison_markdown(values)
+    assert "\u2014" in text and "immobility_unavailable" in text
+
+def test_fit_summary_shares_named_comparisons_in_one_batch(tmp_path, monkeypatch):
+    import mobility
+
+    for method in ("_prepare_modes", "_prepare_activities", "_prepare_surveys", "_validate_surveys"):
+        monkeypatch.setattr(PopulationGroupDayTrips, method, lambda *args: args[-1])
+    factory = _run_factory(tmp_path)
+    def build(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={item.scenario_id: factory(day_type.value, scenario=item.name, replication=replication)
+                                     for item in scenarios})
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[],
+                                    scenarios=[Scenario(name="default"), Scenario(name="test")])
+    comparisons = {
+        "distance": mobility.outputs.travel_distance(model, scenarios=["test"], by_variable="mode", compare_with=Scenario(name="default")),
+        "trips": mobility.outputs.trip_count(model, scenarios=["test"], by_variable="mode", compare_with=Scenario(name="default")),
+    }
+    batch = mobility.batch(fit=mobility.outputs.fit_summary(comparisons))
+    before = {path.relative_to(tmp_path) for path in tmp_path.rglob("*")}
+    batch.explain()
+    assert {path.relative_to(tmp_path) for path in tmp_path.rglob("*")} == before
+    result = batch.compute()["fit"]
+    assert set(result["component"]) == {"distance", "trips"}
+    assert set(result["source_role"]) == {"scenario_baseline"}
+    assert set(result["scenario"]) == {"test"}
+    assert result["available"].all()
+    assert result["coverage"].null_count() == result.height
+    assert set(result["value_unit"]) == {"person-km", "represented trips"}
+
+
+def test_fit_summary_rejects_ambiguous_inputs():
+    import mobility
+    model = object()
+    with pytest.raises(ValueError, match="compare_with"):
+        mobility.outputs.fit_summary({"trips": mobility.outputs.trip_count(model)})
+    with pytest.raises(ValueError, match="same model"):
+        mobility.outputs.fit_summary({
+            "one": mobility.outputs.trip_count(model, compare_with=Scenario(name="base")),
+            "two": mobility.outputs.trip_count(object(), compare_with=Scenario(name="base")),
+        })
+
+
+def test_activity_duration_survey_comparison_public_batch(tmp_path, monkeypatch):
+    import mobility
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_modes", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_activities", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_prepare_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(PopulationGroupDayTrips, "_validate_surveys", lambda *args: args[-1])
+    monkeypatch.setattr(_FakeLazyFrameAsset, "full_population_reference", lambda self: self, raising=False)
+    monkeypatch.setattr(_FakeLazyFrameAsset, "population_coverage", property(lambda self: pl.DataFrame({
+        "home_zone_id": ["z1", "z2"], "support": ["exact", "fallback"], "n_persons": [2., 1.],
+    })), raising=False)
+    factory = _run_factory(tmp_path)
+
+    def build_pooled_run(setup, parameters, day_type, scenarios, replication):
+        run = factory(day_type.value, scenario=scenarios[0].name, replication=replication)
+        return SimpleNamespace(runs={scenarios[0].scenario_id: run})
+
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_pooled_run)
+    model = PopulationGroupDayTrips(population=object(), modes=[], activities=[], surveys=[])
+    batch = batch_for_model(model, {
+        "duration": day_trip_outputs.activity_duration_distribution(compare_with="survey", bin_width_minutes=60),
+    })
+    original = _FakeLazyFrameAsset.create_and_get_asset
+    monkeypatch.setattr(_FakeLazyFrameAsset, "create_and_get_asset", lambda self: pytest.fail("preview read data"))
+    batch.explain()
+    monkeypatch.setattr(_FakeLazyFrameAsset, "create_and_get_asset", original)
+    result = batch.compute()["duration"]
+    assert {"probability", "probability_reference", "gap_pp", "reference_status", "reference_sources"} <= set(result.columns)
+    available = result.filter(pl.col("reference_status") == "available")
+    assert available.height > 0
+    assert available["gap_pp"].to_list() == pytest.approx(
+        (100 * (available["probability"] - available["probability_reference"])).to_list()
+    )
+    with pytest.raises(ValueError, match="summary tables"):
+        model._planner._metric_builder.activity_duration_distribution(compare_with="survey", output="plot")
+    with pytest.raises(ValueError, match="without the old reference"):
+        mobility.outputs.activity_duration_distribution(model, compare_with="survey", reference="external")
+
+
+def test_fit_summary_rejects_new_comparison_views_and_other_metrics():
+    import mobility
+    model = object()
+    for output in ("plot", "markdown"):
+        with pytest.raises(ValueError, match="summary table"):
+            mobility.outputs.fit_summary({"trips": mobility.outputs.trip_count(
+                model, compare_with="survey", output=output,
+            )})
+    for output in (mobility.outputs.immobility, mobility.outputs.activity_duration_distribution):
+        with pytest.raises(ValueError, match="trip count, distance or time"):
+            mobility.outputs.fit_summary({"other": output(model, compare_with="survey")})
+
+
+def test_comparison_plot_rejects_multiple_sensitivity_cases_during_planning(tmp_path, monkeypatch):
+    import mobility
+    from mobility.transport.modes.core.transport_mode import TransportMode
+
+    for method in ("_prepare_modes", "_prepare_activities", "_prepare_surveys", "_validate_surveys"):
+        monkeypatch.setattr(PopulationGroupDayTrips, method, lambda *args: args[-1])
+    cost = PathGeneralizedCost(
+        InMemoryAsset({}), GeneralizedCostParameters(
+            cost_constant=SensitivityValue.relative(3.0, [-0.2, 0.2]),
+        ), "car",
+    )
+    mode = TransportMode(name="car", travel_costs=cost.inputs["travel_costs"],
+                         generalized_cost=cost, ghg_intensity=0.0)
+    factory = _run_factory(tmp_path)
+    def build_lane(setup, parameters, day_type, scenarios, replication):
+        return SimpleNamespace(runs={
+            scenario.scenario_id: factory(day_type.value, scenario=scenario.name,
+                                          sensitivity_case=scenario.sensitivity_case, replication=replication)
+            for scenario in scenarios
+        })
+    monkeypatch.setattr(group_day_trips, "_build_pooled_run", build_lane)
+    model = PopulationGroupDayTrips(population=object(), modes=[mode], activities=[], surveys=[],
+                                    scenarios=[Scenario(name="default"), Scenario(name="test")])
+    for reference in ("survey", Scenario(name="default")):
+        batch = mobility.batch(plot=mobility.outputs.trip_count(
+            model, scenarios="test", by_variable="mode", compare_with=reference, output="plot",
+        ))
+        for action in (batch.explain, batch.compute):
+            with pytest.raises(ValueError, match="one sensitivity case.*output='table'"):
+                action()

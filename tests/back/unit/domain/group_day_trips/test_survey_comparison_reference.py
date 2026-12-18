@@ -54,10 +54,10 @@ def test_cross_border_uses_each_country_immobility_estimate(categorical_csp):
         "n_persons": [100.0, 40.0], "distance": [2.0, 5.0], "travel_time": [1.0, 2.0],
     })
     coverage = {"home_zone_id": [1, 2], "support": ["exact", "fallback_country"], "n_persons": [100.0, 40.0]}
-    totals, population, status, estimated = reference(
+    totals, population, status, estimated, fraction = reference(
         rows, coverage, [Survey("fr", 0.2), Survey("ch", 0.5)], categorical_csp=categorical_csp,
     )
-    assert (population, status, estimated) == (140.0, "available", True)
+    assert (population, status, estimated, fraction) == (140.0, "available", True, 1.0)
     assert totals["trip_count"].item() == pytest.approx(100.0)
     assert totals["travel_distance"].item() == pytest.approx(260.0)
 
@@ -72,7 +72,8 @@ def test_unavailable_survey_inputs_are_not_zero(missing_days):
         rows = rows.head(0)
     coverage = {"home_zone_id": [1], "support": ["uncovered" if missing_days else "exact"], "n_persons": [10.0]}
     result = reference(rows, coverage, [Survey("fr", None)])
-    _, population, status, _ = result
+    _, population, status, _, fraction = result
+    assert fraction == (0.0 if missing_days else 1.0)
     assert population == 10.0
     assert status == ("population_uncovered" if missing_days else "immobility_unavailable")
     comparison = SimpleNamespace(dimension=None, sources=[], _get=lambda: result)

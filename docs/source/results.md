@@ -156,6 +156,26 @@ that difference divided by the survey value, or null when the survey value is
 zero. For `normalize_by="metric_total"`, both shares are fractions and
 `gap_pp` is their difference in percentage points.
 
+Both survey and scenario comparisons also accept `output="plot"` and
+`output="markdown"`. For example:
+
+```python
+share_plot = mobility.batch(
+    shares=mobility.outputs.trip_count(
+        day_trips, scenarios="project", by_variable="mode",
+        normalize_by="metric_total", compare_with="survey", output="plot",
+    ),
+).compute()["shares"]
+```
+
+![Illustrative comparison of modeled and survey trip shares by mode](images/comparison-formats-example.png)
+
+The plot uses the same modeled and reference values as the table. Hover over a
+model bar to see its difference; share differences are in percentage points.
+Plot one scenario, sensitivity case, day type and step at a time; zone grouping
+is not supported. Markdown includes the table columns and source information,
+and uses an em dash for missing values. A missing plot value has no bar.
+
 The coverage table is numeric and has one row per home zone. Mobility first
 tries the same urban-area category, socio-professional category and household
 car ownership. It then pools across urban-area categories, across both urban-area
@@ -208,11 +228,11 @@ give the paired mean change and its sample standard deviation in percentage
 points, with no relative-change statistic. For example, 20% to 25% is a
 change of +5 percentage points.
 
-`compare_with` supports summary tables for `trip_count`, `travel_distance`
+`compare_with` supports summary tables, plots and Markdown for `trip_count`, `travel_distance`
 and `travel_time`. Select one or more scenarios with `scenarios`, or omit it to
 include all scenarios, including the reference. It supports totals and metric-total
 shares for the study area; person normalization and zone-normalized shares
-are not yet supported. Plots, per-replication tables and explicit reference
+are not yet supported. Per-replication tables, zone maps and explicit reference
 sensitivity cases still use the tuple reference API described below.
 
 The older `reference=("scenario", "default")` tables keep their existing
@@ -417,6 +437,44 @@ modeled inner-zone population. Set `normalize=False` for totals, or omit
 `by_variable` for a country-level table. `output="plot"` provides a grouped
 comparison for one step; an explicit `destination` exports the figure.
 
+Compare activity duration bins with the input survey:
+
+```python
+duration = mobility.batch(
+    duration=mobility.outputs.activity_duration_distribution(
+        day_trips, compare_with="survey", bin_width_minutes=60,
+    ),
+).compute()["duration"]
+```
+
+Rows represent an activity and a duration bin in hours for each scenario,
+sensitivity case, day type and step. Bins are left-inclusive and right-exclusive;
+the default width is 15 minutes. `probability` is the weighted share of visits
+to that activity in the bin, averaged across replications with at least one
+such visit. It is not a share of people. `probability_reference` uses the same
+bin definition for weighted eligible survey diaries. A model share of 0.25 and
+survey share of 0.10 gives `gap_pp=15.0` percentage points.
+
+The survey uses eligible mobile diaries for the selected weekday or weekend,
+with at least two retained trips and at most ten retained steps before midnight.
+It weights respondent days by their survey weights and represented population groups.
+Matching starts with country, urban category, socio-professional category and
+car ownership, then pools categories within the country as needed. This duration
+reference does not add the separate immobility estimate used by trip metrics;
+stay-at-home residents are therefore not represented in the same way as in a
+full-population comparison. The overnight final home stay is excluded; daytime
+home stops remain. This is a comparison with an input survey, not an independent
+validation. `reference_sources` identifies the inputs.
+
+When a population group has no survey support, reference values and gaps are
+null with `reference_status="population_uncovered"`. If an activity has no
+survey visits, its reference is null with `reference_status="activity_unavailable"`;
+a missing bin within an observed activity has zero share. `model_status`
+likewise identifies an activity with no modeled visits. Set
+`inner_zone_residents_only=True` to restrict the resident population on both
+sides. The new comparison supports summary tables only; the existing
+`reference="external"` table and plot remain available.
+
 For activity durations and time series, set `inner_zone_residents_only=True`
 to compare only residents of inner zones in both the model and survey. The
 survey comparison can also be requested for selected earlier steps. Use
@@ -431,6 +489,27 @@ entropy and trip-count diagnostics use raw ordered plan steps. A DataFrame is
 snapshotted and identified by its content, so an observed-only calculation does
 not need to run the simulation. Recorded `view="history"` and expected-only
 views do not accept this option.
+
+Compare the fraction of inner-zone residents who made no trips with the survey:
+
+```python
+comparison = mobility.batch(
+    immobility=mobility.outputs.immobility(day_trips, compare_with="survey"),
+)
+comparison.explain()  # Plan the work without running the simulation or reading survey values.
+immobility = comparison.compute()["immobility"]
+```
+
+Each row represents a scenario, sensitivity case, day type, step, country and
+socio-professional category (CSP). `p_immobility` is the weighted fraction of
+represented residents with no trips, averaged across replications. The survey
+reference uses the country, CSP and weekday or weekend estimate. `gap_pp` is
+the model fraction minus the survey fraction in percentage points: 0.30 versus
+0.20 gives 10.0 pp. `n_persons` is the modeled represented population in the
+row; it is the denominator of the modeled fraction. Missing or invalid survey
+rates have `reference_status="immobility_unavailable"` and null reference and
+gap values. The survey estimate is not a local measurement for each zone.
+This comparison currently returns summary tables; plots are not supported.
 
 `mobility.outputs.immobility(day_trips, reference="external", steps="all")` compares each step
 with the survey. Use `output="plot"` with one selected step for a comparison
@@ -512,3 +591,80 @@ necessary reference or model coverage is missing. For 600 French employed
 residents, model shares of 70% within the commune and 30% elsewhere produce
 estimates of 420 and 180 people. Existing work flows and daily OD flows remain
 available for their separate uses.
+
+## Study destinations in France
+
+Compare final daily study stops with usual study destinations of French residents:
+
+```python
+studies = mobility.batch(
+    comparison=mobility.outputs.study_destination_comparison(
+        day_trips, home_local_admin_unit_ids=["fr-87085"]
+    ),
+).compute()["comparison"]
+print(studies["pairs"])
+print(studies["coverage"])
+```
+
+Omit `home_local_admin_unit_ids` to use complete French communes in the inner
+zones. Explicit selections must also be complete; cutouts are rejected. The
+comparison selects each weighted plan's longest study stop, breaking ties by
+the earliest step. It includes destinations in the home commune and outside it.
+`pairs` gives shares by home and destination, averaged over replications, and
+`gap_pp` gives the difference in percentage points. For example, 70% of modeled
+study-stop weight and 60% of reference weight in the home commune give +10
+percentage points. `per_replication` retains each replication.
+
+The model denominator is weighted residents with a study stop on the simulated
+day. The reference denominator is weighted enrolled residents in INSEE MOBSCO
+2020. The comparison assumes modeled visitors represent their usual destination
+distribution. The two populations are not matched by age, school type, or
+attendance on a particular day: the simulation does not retain those attributes
+in its study destinations. No counts are scaled between these populations.
+MOBSCO's age categories are not school types. Study opportunities and flows use
+related data, so the comparison is not fully independent. See the [INSEE MOBSCO
+2020 variable definitions](https://www.insee.fr/fr/statistiques/fichier/7637665/contenu_RP2020_mobsco.pdf).
+
+Check `coverage` for missing homes, no study distribution, and unresolved model
+or reference destinations. `excluded_homes` reports modeled weight with unknown
+homes or homes outside the selection. A gap is unavailable if the relevant
+model or reference destinations are incomplete. A missing reference is not zero;
+model shares remain visible when the reference is missing. `destination_in_model`
+identifies destinations represented by the transport zones. For destinations
+outside those zones, the published reference share remains visible but the model
+share and gap are unavailable. `reference_outside_model` in `coverage` gives
+the reference weight in those destinations. A represented destination with no
+modeled visits can have a model share of zero.
+
+## Combine comparison results
+
+Use named comparison declarations to review several fit components in one batch:
+
+```python
+fit = mobility.batch(
+    summary=mobility.outputs.fit_summary({
+        "mode_share": mobility.outputs.trip_count(
+            day_trips, by_variable="mode", normalize_by="metric_total",
+            compare_with="survey",
+        ),
+        "scenario_distance": mobility.outputs.travel_distance(
+            day_trips, by_variable="mode", compare_with=mobility.Scenario(name="default"),
+        ),
+    }),
+).compute()["summary"]
+print(fit)
+```
+
+Each row keeps the comparison's scenario, step, and grouping columns, alongside
+`component`, `metric`, `model_value`, `reference_value`, `difference`, units,
+`source_role`, and `available`. Share differences use percentage points. For
+example, a modeled share of 0.7 and a reference share of 0.6 give a difference
+of 10 percentage points. A survey's `coverage` is the fraction of represented
+people with a survey match in that comparison's scope. It does not measure
+whether the survey is representative or whether immobility estimates exist.
+Scenario baselines do not have that survey coverage measure, so it is null.
+Survey source details and reference status are retained when available. Survey
+inputs are not independent validation data. No overall score or weights are
+computed. All declarations must use the same model and be summary tables for
+trip count, travel distance, or travel time with `compare_with="survey"` or an
+enabled `Scenario`. Missing or unavailable reference values stay unavailable.

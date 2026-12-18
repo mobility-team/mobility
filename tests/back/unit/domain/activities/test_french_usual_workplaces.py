@@ -1,4 +1,4 @@
-from mobility.activities.work.workplace_plans import prepare_work_stops
+from mobility.activities.work.workplace_plans import prepare_activity_stops
 import pandas as pd
 import pytest
 
@@ -74,7 +74,7 @@ def test_estimated_workplaces_count_each_weighted_allocation_once():
     zones = pd.DataFrame({"transport_zone_id": ["home", "outside"], "local_admin_unit_id": ["fr-87085", "fr-87001"]})
     employment = pd.DataFrame({"active_pop": [600.]}, index=["fr-87085"])
     reference = {"pairs": pd.DataFrame({"home": ["fr-87085"], "workplace": ["fr-87085"], "reference_people": [400.]}), "coverage": pd.DataFrame({"home": ["fr-87085"], "reference_people": [600.], "unresolved_people": [0.]})}
-    result = estimate_workplaces(prepare_work_stops(plans, zones), pd.DataFrame([scope]), employment, reference, ["fr-87085"])
+    result = estimate_workplaces(prepare_activity_stops(plans, zones, "work"), pd.DataFrame([scope]), employment, reference, ["fr-87085"])
     pairs = result["pairs"].set_index("workplace")
     assert pairs.loc["fr-87085", "model_people"] == 420
     assert pairs.loc["fr-87001", "model_people"] == 180
@@ -98,7 +98,7 @@ def test_replications_are_scaled_before_averaging_and_ties_are_stable():
     employment = pd.DataFrame({"active_pop": [600.]}, index=["fr-87085"])
     reference = {"pairs": pd.DataFrame({"home": ["fr-87085"], "workplace": ["fr-87085"], "reference_people": [400.]}), "coverage": pd.DataFrame({"home": ["fr-87085"], "reference_people": [600.], "unresolved_people": [0.]})}
     scopes = plans[["scenario", "sensitivity_case", "day_type", "replication"]].drop_duplicates()
-    result = estimate_workplaces(prepare_work_stops(plans, zones), scopes, employment, reference, ["fr-87085"])
+    result = estimate_workplaces(prepare_activity_stops(plans, zones, "work"), scopes, employment, reference, ["fr-87085"])
     pairs = result["pairs"].set_index("workplace")
     assert pairs.loc["fr-87085", "model_people"] == 300
     assert pairs.loc["fr-87001", "model_people"] == 300
@@ -114,12 +114,12 @@ def test_unresolved_destinations_do_not_become_zero_pairs():
     zones = pd.DataFrame({"transport_zone_id": ["home"], "local_admin_unit_id": ["fr-87085"]})
     employment = pd.DataFrame({"active_pop": [600.]}, index=["fr-87085"])
     reference = {"pairs": pd.DataFrame({"home": ["fr-87085"], "workplace": ["fr-87085"], "reference_people": [400.]}), "coverage": pd.DataFrame({"home": ["fr-87085"], "reference_people": [600.], "unresolved_people": [0.]})}
-    result = estimate_workplaces(prepare_work_stops(plans, zones), pd.DataFrame([scope]), employment, reference, ["fr-87085"])
+    result = estimate_workplaces(prepare_activity_stops(plans, zones, "work"), pd.DataFrame([scope]), employment, reference, ["fr-87085"])
     assert result["coverage"].iloc[0]["unresolved_people"] == 600
     assert pd.isna(result["pairs"].iloc[0]["model_people"])
     assert result["pairs"].iloc[0]["n_replications"] == 0
     plans.loc[0, "activity"] = "home"
-    result = estimate_workplaces(prepare_work_stops(plans, zones), pd.DataFrame([scope]), employment, reference, ["fr-87085"])
+    result = estimate_workplaces(prepare_activity_stops(plans, zones, "work"), pd.DataFrame([scope]), employment, reference, ["fr-87085"])
     assert result["coverage"].iloc[0]["status"] == "no_work_distribution"
     assert pd.isna(result["pairs"].iloc[0]["model_people"])
 

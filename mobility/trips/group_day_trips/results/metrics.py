@@ -22,11 +22,13 @@ from .assets.final_state_metrics import (
 from .assets.metric import Metric, MetricLaneResult
 from .artifacts import ArtifactExport
 from .rendered_request import RenderedRequest
+from .comparison_formats import comparison_markdown, comparison_plot
 from .waterfall import transition_waterfall
 from .diagnostics import diagnostic
 from .network_outputs import network_output
 from .travel_cost_comparison import travel_cost_comparison
 from .survey_comparison import SurveyTripReference, survey_comparison_table
+from .survey_metadata import survey_sources
 from .animation import modal_share_delta_animation
 from .modal_share_evolution import modal_share_evolution
 from .assets.person_metrics import (
@@ -279,8 +281,8 @@ class GroupDayTripsResultMetrics:
                 raise TypeError("compare_with must be a Scenario.")
             if not compare_with.enabled or compare_with.name not in self.results.scenarios:
                 raise ValueError("compare_with must name an enabled scenario in this model.")
-            if output != "table" or per_replication or reference_view != "gap" or change != "absolute":
-                raise ValueError("compare_with currently supports summary tables only.")
+            if output not in {"table", "plot", "markdown"} or per_replication or reference_view != "gap" or change != "absolute":
+                raise ValueError("compare_with requires summary tables, plots or Markdown.")
             if normalize_by == "person_count" or (normalize_by == "metric_total" and normalize_scope == "zone"):
                 raise ValueError("compare_with does not yet support this normalization scope.")
             if normalize_by is not None and normalize_scope is None:
@@ -294,19 +296,44 @@ class GroupDayTripsResultMetrics:
             raise ValueError("Relative change requires reference_view='gap'.")
         if change == "relative" and name == "trip_count" and normalize_by == "metric_total":
             raise ValueError("Modal shares use percentage-point differences.")
+        if compare_with is not None and output == "plot":
+            if by_zone is not None or len(self.results.selected_iterations(steps)) != 1:
+                raise ValueError("Comparison plots require one step and no zone grouping.")
+            if scenarios is None and len(self.results.scenarios) != 1:
+                raise ValueError("Comparison plots require one scenario.")
+            if scenarios is not None and not isinstance(scenarios, str) and len(scenarios) != 1:
+                raise ValueError("Comparison plots require one scenario.")
+            selected_scenario = (self.results.scenarios[0] if scenarios is None else
+                                 scenarios if isinstance(scenarios, str) else scenarios[0])
+            cases = {item.sensitivity_case_id for item in self.results.expanded_scenarios
+                     if item.name == selected_scenario}
+            if len(cases) > 1:
+                raise ValueError(
+                    "Comparison plots require one sensitivity case. Use output='table' "
+                    "and filter sensitivity_case before plotting."
+                )
         if isinstance(reference, tuple) and len(reference) in (2, 3) and reference[0] == "scenario":
             from .model_comparison import model_comparison
-            return model_comparison(
+            comparison = model_comparison(
                 self, name, reference=reference, side_by_side=side_by_side,
                 change=change, by_zone=by_zone, by_variable=by_variable, normalize_by=normalize_by,
                 normalize_scope=normalize_scope, reference_view=reference_view,
                 inner_zone_residents_only=inner_zone_residents_only, steps=steps,
-                home_zone_ids=home_zone_ids, csp=csp, modes=modes, output=output,
+                home_zone_ids=home_zone_ids, csp=csp, modes=modes, output="table" if side_by_side else output,
                 show_sensitivity=show_sensitivity, per_replication=per_replication,
                 scenarios=scenarios, width=width, height=height, labels=labels,
                 n_largest=n_largest, min_value=min_value, min_share=min_share,
                 max_line_width=max_line_width, min_line_width=min_line_width,
             )
+            if side_by_side and output != "table":
+                metric_column = self._metric_column(METRIC_SPECS[name].quantity, normalize_by)
+                render = comparison_markdown if output == "markdown" else lambda values: comparison_plot(
+                    values, metric=metric_column, dimension=by_variable,
+                    reference=f"Scenario: {compare_with.name}", normalize_by=normalize_by,
+                    width=width, height=height,
+                )
+                return RenderedRequest(comparison, render, result_type=output)
+            return comparison
         if change == "relative":
             raise ValueError("Relative change requires a scenario reference.")
         if name == "mean_utility":
@@ -322,11 +349,14 @@ class GroupDayTripsResultMetrics:
                 max_line_width=max_line_width, min_line_width=min_line_width,
                 require_completed_steps=_require_completed_steps,
             )
-        validate_output(output)
+        if not survey_comparison:
+            validate_output(output)
+        elif output not in {"table", "plot", "markdown"}:
+            raise ValueError("Survey comparisons require a table, plot or Markdown.")
         if per_replication and (reference is not None or output != "table"):
             raise ValueError("Per-replication metrics currently require a table without a reference.")
         separate_replications = per_replication
-        if output == "plot" and not self.results.has_multiple_iterations(steps):
+        if output == "plot" and not survey_comparison and not self.results.has_multiple_iterations(steps):
             zone_columns = self._zone_columns(by_zone)
             if not zone_columns and by_variable is None:
                 raise ValueError('output="plot" needs `by_zone` or `by_variable`.')
@@ -344,8 +374,8 @@ class GroupDayTripsResultMetrics:
                 + "."
             )
         if survey_comparison:
-            if output != "table" or per_replication or reference_view != "gap":
-                raise ValueError("Survey comparisons currently support summary tables.")
+            if per_replication or reference_view != "gap":
+                raise ValueError("Survey comparisons require summary values.")
             if normalize_by is not None and normalize_scope is None:
                 normalize_scope = "study_area"
         self._validate_metric_arguments(
@@ -491,7 +521,7 @@ class GroupDayTripsResultMetrics:
                 per_replication = pl.concat([part.values for part in parts], how="vertical_relaxed")
                 scope = pl.concat([part.scope for part in parts]).lazy()
                 if survey_reference is not None and by_variable is not None:
-                    survey_totals, _, _, _ = survey_reference._get()
+                    survey_totals, _, _, _, _ = survey_reference._get()
                     # Reference-only categories are part of the comparison's
                     # domain, even if a simulation produced no trips in them.
                     survey_groups = (
@@ -571,6 +601,14 @@ class GroupDayTripsResultMetrics:
             metric.compute_lane = compute_lane
             metric.finish_lanes = finish_lanes
             self._declare_lane_demand(metric, dependencies)
+            if survey_reference is not None and output in {"plot", "markdown"}:
+                render = comparison_markdown if output == "markdown" else lambda values: comparison_plot(
+                    values, metric=metric_column, dimension=by_variable, reference="Survey",
+                    normalize_by=normalize_by, width=width, height=height,
+                )
+                return RenderedRequest(metric, render, result_type=output, explain_metadata={
+                    "reference_sources": survey_reference.sources,
+                })
             if output == "plot":
                 return RenderedRequest(metric, lambda values: self._plot_metric_table(
                     values,
@@ -850,6 +888,7 @@ class GroupDayTripsResultMetrics:
         self,
         *,
         reference: MetricReference = None,
+        compare_with=None,
         steps: IterationSelector = "last",
         output: MetricOutput = "table",
         show_sensitivity: bool = False,
@@ -858,6 +897,12 @@ class GroupDayTripsResultMetrics:
     ) -> Metric | RenderedRequest:
         """Declare immobility by country and socio-professional category."""
         validate_output(output)
+        if compare_with is not None and compare_with != "survey":
+            raise ValueError("Immobility compare_with only supports 'survey'.")
+        if compare_with is not None and reference is not None:
+            raise ValueError("Use either reference or compare_with, not both.")
+        if compare_with is not None and output != "table":
+            raise ValueError("Immobility compare_with currently supports summary tables only.")
         reference_kind = self._reference_kind(reference)
         if reference_kind == "scenario":
             raise ValueError("Scenario references are not available for immobility yet.")
@@ -869,15 +914,18 @@ class GroupDayTripsResultMetrics:
             SurveyImmobilityReference(
                 surveys=self.results.surveys,
                 is_weekday=self.results.is_weekday,
+                allow_missing=compare_with == "survey",
             )
-            if reference_kind == "external"
+            if reference_kind == "external" or compare_with == "survey"
             else None
         )
+        sources = survey_sources(self.results.surveys) if compare_with == "survey" else None
         calculation = Immobility(
             plan_steps=plan_steps,
             demand_groups=demand_groups,
             transport_zones=self.results.transport_zones,
             survey_immobility=survey_immobility,
+            survey_comparison=compare_with == "survey",
         )
 
         def compute_iteration(iteration: int) -> pl.DataFrame:
@@ -892,6 +940,7 @@ class GroupDayTripsResultMetrics:
                 ),
                 transport_zones=self.results.transport_zones,
                 survey_immobility=survey_immobility,
+                survey_comparison=compare_with == "survey",
             )
             return iteration_calculation._get()
 
@@ -899,7 +948,7 @@ class GroupDayTripsResultMetrics:
             name="immobility",
             dependencies=[calculation],
             planned_outputs=self._planned_outputs(plan_steps + demand_groups),
-            query={"reference": reference, "iterations": steps},
+            query={"reference": reference, "compare_with": compare_with, "iterations": steps},
             compute=calculation._get,
             compute_iteration=compute_iteration,
         )
@@ -915,7 +964,10 @@ class GroupDayTripsResultMetrics:
         def finish_lanes(parts):
             values = calculation.combine_replications(pl.concat([part.values for part in parts]))
             if survey_immobility is not None:
-                values = calculation._with_survey_reference(values, survey_immobility._get())
+                values = calculation._with_survey_reference(
+                    values, survey_immobility._get(), comparison=compare_with == "survey",
+                    sources=sources,
+                )
             return values
 
         metric.compute_lane = compute_lane
@@ -1088,6 +1140,7 @@ class GroupDayTripsResultMetrics:
         self,
         *,
         reference: MetricReference = None,
+        compare_with=None,
         steps: IterationSelector = "last",
         bin_width_minutes: int = 15,
         inner_zone_residents_only: bool = False,
@@ -1099,12 +1152,18 @@ class GroupDayTripsResultMetrics:
         overwrite: bool = False,
     ) -> Metric | RenderedRequest:
         """Declare activity duration distributions as a table or plot."""
+        if compare_with is not None and compare_with != "survey":
+            raise ValueError("Activity duration compare_with only supports 'survey'.")
+        if compare_with is not None and reference is not None:
+            raise ValueError("Use either reference or compare_with, not both.")
+        if compare_with is not None and output != "table":
+            raise ValueError("Activity duration survey comparisons currently support summary tables only.")
         validate_output(output)
         if destination is not None and (output != "plot" or not isinstance(destination, (str, Path))):
             raise ValueError("destination requires a plot and must be a path.")
         if type(overwrite) is not bool:
             raise TypeError("overwrite must be a boolean.")
-        reference_kind = self._reference_kind(reference)
+        reference_kind = "external" if compare_with == "survey" else self._reference_kind(reference)
         if reference_kind == "scenario":
             raise ValueError("Scenario references are not available for activity duration distributions yet.")
         if output == "plot" and self.results.has_multiple_iterations(steps):
@@ -1115,16 +1174,20 @@ class GroupDayTripsResultMetrics:
         plan_steps = self._tables_by_step("plan_steps", iterations=steps)
         demand_groups = self._tables_by_step("demand_groups", iterations=steps) if inner_zone_residents_only else []
         inner_transport_zones = self.results.transport_zones if inner_zone_residents_only else None
+        survey_steps = self.results.survey_reference_plan_steps if reference_kind == "external" else None
+        if compare_with == "survey":
+            survey_steps = survey_steps.full_population_reference()
         calculation = ActivityDurationDistribution(
             plan_steps=plan_steps,
             demand_groups=demand_groups,
             inner_transport_zones=inner_transport_zones,
-            reference_plan_steps=self.results.survey_reference_plan_steps if reference_kind == "external" else None,
+            reference_plan_steps=survey_steps if reference_kind == "external" else None,
             scenario_cases=[(item.name, item.sensitivity_case_id) for item in self.results.expanded_scenarios],
             day_type=self.results.day_type,
             iterations=self.results.selected_iterations(steps),
             replications=self.results.replications,
             bin_width_minutes=bin_width_minutes,
+            comparison=compare_with == "survey",
         )
 
         def compute_iteration(iteration: int) -> pl.DataFrame:
@@ -1138,7 +1201,7 @@ class GroupDayTripsResultMetrics:
                 ) if inner_zone_residents_only else [],
                 inner_transport_zones=inner_transport_zones,
                 reference_plan_steps=(
-                    self.results.survey_reference_plan_steps
+                    survey_steps
                     if reference_kind == "external"
                     else None
                 ),
@@ -1147,6 +1210,7 @@ class GroupDayTripsResultMetrics:
                 iterations=[iteration],
                 replications=self.results.replications,
                 bin_width_minutes=bin_width_minutes,
+                comparison=compare_with == "survey",
             )
             return iteration_calculation._get()
 
@@ -1156,6 +1220,7 @@ class GroupDayTripsResultMetrics:
             planned_outputs=self._planned_outputs(plan_steps + demand_groups),
             query={
                 "reference": reference,
+                "compare_with": compare_with,
                 "iterations": steps,
                 "bin_width_minutes": bin_width_minutes,
                 "inner_zone_residents_only": inner_zone_residents_only,
@@ -1176,6 +1241,7 @@ class GroupDayTripsResultMetrics:
                 replications=list(dict.fromkeys(context.replication for context in contexts)),
                 bin_width_minutes=bin_width_minutes,
                 inner_transport_zones=inner_transport_zones,
+                comparison=compare_with == "survey",
             )
             values = lane_calculation.iteration_by_replication(
                 iteration, self._table("plan_steps", iterations=selected_step),
@@ -1184,8 +1250,10 @@ class GroupDayTripsResultMetrics:
             return MetricLaneResult(values)
 
         metric.compute_lane = compute_lane
-        metric.finish_lanes = lambda parts: calculation.combine_replications(
-            pl.concat([part.values for part in parts], how="vertical_relaxed")
+        metric.finish_lanes = lambda parts: (
+            calculation.comparison_table(pl.concat([part.values for part in parts], how="vertical_relaxed"))
+            if compare_with == "survey" else
+            calculation.combine_replications(pl.concat([part.values for part in parts], how="vertical_relaxed"))
         )
         self._declare_lane_demand(metric, plan_steps + demand_groups)
         if output == "plot":
