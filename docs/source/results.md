@@ -432,6 +432,27 @@ snapshotted and identified by its content, so an observed-only calculation does
 not need to run the simulation. Recorded `view="history"` and expected-only
 views do not accept this option.
 
+Compare the fraction of inner-zone residents who made no trips with the survey:
+
+```python
+comparison = mobility.batch(
+    immobility=mobility.outputs.immobility(day_trips, compare_with="survey"),
+)
+comparison.explain()  # Plan the work without running the simulation or reading survey values.
+immobility = comparison.compute()["immobility"]
+```
+
+Each row represents a scenario, sensitivity case, day type, step, country and
+socio-professional category (CSP). `p_immobility` is the weighted fraction of
+represented residents with no trips, averaged across replications. The survey
+reference uses the country, CSP and weekday or weekend estimate. `gap_pp` is
+the model fraction minus the survey fraction in percentage points: 0.30 versus
+0.20 gives 10.0 pp. `n_persons` is the modeled represented population in the
+row; it is the denominator of the modeled fraction. Missing or invalid survey
+rates have `reference_status="immobility_unavailable"` and null reference and
+gap values. The survey estimate is not a local measurement for each zone.
+This comparison currently returns summary tables; plots are not supported.
+
 `mobility.outputs.immobility(day_trips, reference="external", steps="all")` compares each step
 with the survey. Use `output="plot"` with one selected step for a comparison
 by country and socio-professional category. For demand-group trip counts,

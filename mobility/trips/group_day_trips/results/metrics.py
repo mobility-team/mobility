@@ -850,6 +850,7 @@ class GroupDayTripsResultMetrics:
         self,
         *,
         reference: MetricReference = None,
+        compare_with=None,
         steps: IterationSelector = "last",
         output: MetricOutput = "table",
         show_sensitivity: bool = False,
@@ -858,6 +859,12 @@ class GroupDayTripsResultMetrics:
     ) -> Metric | RenderedRequest:
         """Declare immobility by country and socio-professional category."""
         validate_output(output)
+        if compare_with is not None and compare_with != "survey":
+            raise ValueError("Immobility compare_with only supports 'survey'.")
+        if compare_with is not None and reference is not None:
+            raise ValueError("Use either reference or compare_with, not both.")
+        if compare_with is not None and output != "table":
+            raise ValueError("Immobility compare_with currently supports summary tables only.")
         reference_kind = self._reference_kind(reference)
         if reference_kind == "scenario":
             raise ValueError("Scenario references are not available for immobility yet.")
@@ -869,8 +876,9 @@ class GroupDayTripsResultMetrics:
             SurveyImmobilityReference(
                 surveys=self.results.surveys,
                 is_weekday=self.results.is_weekday,
+                allow_missing=compare_with == "survey",
             )
-            if reference_kind == "external"
+            if reference_kind == "external" or compare_with == "survey"
             else None
         )
         calculation = Immobility(
@@ -878,6 +886,7 @@ class GroupDayTripsResultMetrics:
             demand_groups=demand_groups,
             transport_zones=self.results.transport_zones,
             survey_immobility=survey_immobility,
+            survey_comparison=compare_with == "survey",
         )
 
         def compute_iteration(iteration: int) -> pl.DataFrame:
@@ -892,6 +901,7 @@ class GroupDayTripsResultMetrics:
                 ),
                 transport_zones=self.results.transport_zones,
                 survey_immobility=survey_immobility,
+                survey_comparison=compare_with == "survey",
             )
             return iteration_calculation._get()
 
@@ -899,7 +909,7 @@ class GroupDayTripsResultMetrics:
             name="immobility",
             dependencies=[calculation],
             planned_outputs=self._planned_outputs(plan_steps + demand_groups),
-            query={"reference": reference, "iterations": steps},
+            query={"reference": reference, "compare_with": compare_with, "iterations": steps},
             compute=calculation._get,
             compute_iteration=compute_iteration,
         )
@@ -915,7 +925,9 @@ class GroupDayTripsResultMetrics:
         def finish_lanes(parts):
             values = calculation.combine_replications(pl.concat([part.values for part in parts]))
             if survey_immobility is not None:
-                values = calculation._with_survey_reference(values, survey_immobility._get())
+                values = calculation._with_survey_reference(
+                    values, survey_immobility._get(), comparison=compare_with == "survey"
+                )
             return values
 
         metric.compute_lane = compute_lane
