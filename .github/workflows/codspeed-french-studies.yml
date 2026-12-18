@@ -46,7 +46,14 @@ jobs:
           Rscript -e "for (package in c('mizu', 'cppRoutingCCH', 'sf', 'arrow', 'duckdb')) stopifnot(requireNamespace(package, quietly = TRUE))"
 
       - name: Fetch and record the study inputs
-        run: /opt/venv-ci/bin/python -m benchmarks.fetch_inputs --case gueret --output "$MOBILITY_BENCHMARK_INPUTS"
+        shell: bash
+        run: |
+          # Use the same seed release as test-suite.yml. Mobility captures the rest of the study inputs.
+          bundle="$RUNNER_TEMP/mobility-ci-inputs-v6.zip"
+          curl --fail --location --retry 3 --output "$bundle" https://github.com/mobility-team/mobility/releases/download/ci-inputs-v6/mobility-ci-inputs-v6.zip
+          printf '%s  %s\n' '411542b1e09992e920aa92355d7f05225f0c0d96706de634ba9108d1ff59e4fa' "$bundle" | sha256sum --check
+          TMPDIR="$RUNNER_TEMP" /opt/venv-ci/bin/python -m benchmarks.fetch_inputs \
+            --case gueret --output "$MOBILITY_BENCHMARK_INPUTS" --ci-bundle "$bundle"
 
       - name: Benchmark the study
         uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5
