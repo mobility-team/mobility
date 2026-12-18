@@ -45,7 +45,7 @@ jobs:
           Rscript -e "options(repos = c(mobilityteam = 'https://mobility-team.r-universe.dev', CRAN = Sys.getenv('RSPM'))); pak::pkg_install('deps::.')"
           Rscript -e "for (package in c('mizu', 'cppRoutingCCH', 'sf', 'arrow', 'duckdb')) stopifnot(requireNamespace(package, quietly = TRUE))"
 
-      - name: Fetch and verify pinned inputs
+      - name: Fetch and record the study inputs
         run: /opt/venv-ci/bin/python -m benchmarks.fetch_inputs --case gueret --output "$MOBILITY_BENCHMARK_INPUTS"
 
       - name: Benchmark the study
