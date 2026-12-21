@@ -5,7 +5,7 @@ from pathlib import Path
 import mobility
 import numpy as np
 
-from .french import EMP_SOURCE, prepare_french_inputs, survey_outputs, survey_table_metadata
+from .french import EMP_SOURCE, survey_outputs, survey_table_metadata
 
 CENTER = "fr-23096"
 RADIUS_KM = 12.0
@@ -74,10 +74,3 @@ def build_case(_inputs_dir: Path):
         "sources": [EMP_SOURCE, WORKPLACE_SOURCE],
         "tables": tables,
     }
-
-
-def prepare_inputs(_inputs_dir: Path):
-    prepare_french_inputs(
-        _model(),
-        workplace_reference=mobility.outputs.asset(mobility.FrenchUsualWorkplaces([CENTER])),
-    )

@@ -1,4 +1,4 @@
-"""Prepare inputs or compute one study in a new Python process."""
+"""Compute one study in a new Python process."""
 
 import argparse
 import json
@@ -26,7 +26,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", choices=CASES)
     parser.add_argument("inputs", type=Path)
-    parser.add_argument("phase", choices=("prepare", "compute"))
     parser.add_argument("output", type=Path)
     arguments = parser.parse_args()
 
@@ -38,12 +37,7 @@ def main():
         track_project_cache=False,
         logging_level="WARNING",
     )
-    case = CASES[arguments.case]
-    if arguments.phase == "prepare":
-        case.prepare_inputs(arguments.inputs)
-        return
-
-    batch, metadata = case.build_case(arguments.inputs)
+    batch, metadata = CASES[arguments.case].build_case(arguments.inputs)
     arguments.output.mkdir(parents=True, exist_ok=True)
     write_tables(arguments.output, batch.compute())
     (arguments.output / "case.json").write_text(

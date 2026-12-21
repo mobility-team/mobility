@@ -1,4 +1,4 @@
-"""Run one French study with a controlled starting cache."""
+"""Run one French study from captured source files and an empty project cache."""
 
 import argparse
 from dataclasses import dataclass
@@ -14,9 +14,6 @@ import time
 
 from benchmarks.cache import stage_inputs
 from benchmarks.cases import CASES
-
-
-CACHE_MODES = ("cold", "fresh", "warm")
 
 
 @dataclass(frozen=True)
@@ -71,12 +68,10 @@ def _peak_rss(path):
         return max((json.loads(line)["rss_peak_bytes"] for line in trace), default=None)
 
 
-def prepare_case(case, cache, output, bundle):
+def prepare_case(case, output, bundle):
     """Stage the starting state for one repetition outside its timer."""
     if case not in CASES:
         raise ValueError(f"Unknown benchmark case {case!r}. Choose from {', '.join(CASES)}.")
-    if cache not in CACHE_MODES:
-        raise ValueError(f"Unknown benchmark cache mode {cache!r}. Choose from {', '.join(CACHE_MODES)}.")
     output = output.resolve()
     output.mkdir(parents=True)
     work = output / ".work"
@@ -87,22 +82,15 @@ def prepare_case(case, cache, output, bundle):
     child_env = os.environ | {
         "MOBILITY_PACKAGE_DATA_FOLDER": str(work / "package"),
         "MOBILITY_PROJECT_DATA_FOLDER": str(work / "project"),
+        "MOBILITY_SIMULATION_TRACE": str(output / "trace.jsonl"),
     }
-    child_env.pop("MOBILITY_SIMULATION_TRACE", None)
-    worker = [sys.executable, "-m", "benchmarks._worker", case, str(work / "inputs")]
-
-    if cache == "fresh":
-        subprocess.run([*worker, "prepare", str(work)], env=child_env, check=True)
-    elif cache == "warm":
-        subprocess.run([*worker, "compute", str(work / "prime")], env=child_env, check=True)
-
-    measure_env = child_env | {"MOBILITY_SIMULATION_TRACE": str(output / "trace.jsonl")}
+    worker = [sys.executable, "-m", "benchmarks._worker", case, str(work / "inputs"), str(output)]
     return PreparedRun(
-        output, [*worker, "compute", str(output)], measure_env, {
+        output, worker, child_env, {
             "commit": commit,
             "worktree_changes": worktree_changes,
             "case": case,
-            "cache": cache,
+            "cache": "cold",
             "sources": sources,
             "environment": environment,
         },
@@ -133,26 +121,25 @@ def finish_case(run, elapsed_seconds):
     return summary
 
 
-def run_case(case, cache, output, bundle):
+def run_case(case, output, bundle):
     """Stage private input folders, then time a new Python process."""
-    run = prepare_case(case, cache, output, bundle)
+    run = prepare_case(case, output, bundle)
     return finish_case(run, measure_case(run))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", required=True, help="Name from benchmarks.cases.CASES")
-    parser.add_argument("--cache", choices=CACHE_MODES, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New run directory")
     arguments = parser.parse_args()
     bundle = os.environ.get("MOBILITY_BENCHMARK_INPUTS")
     if not bundle:
         parser.error("Set MOBILITY_BENCHMARK_INPUTS to the directory containing the input snapshot.")
     try:
-        summary = run_case(arguments.case, arguments.cache, arguments.output, Path(bundle))
+        summary = run_case(arguments.case, arguments.output, Path(bundle))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Benchmark failed: {error}\n")
-    print(f"{arguments.case} ({arguments.cache}): {summary['elapsed_seconds']:.3f} s")
+    print(f"{arguments.case} (cold): {summary['elapsed_seconds']:.3f} s")
 
 
 if __name__ == "__main__":

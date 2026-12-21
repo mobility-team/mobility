@@ -22,8 +22,7 @@ def stage_inputs(bundle: Path, case_name: str, run_dir: Path) -> dict:
     """Copy the snapshot files for a case into three new, isolated data folders.
 
     Bundle paths start with ``package``, ``project`` or ``inputs`` and are
-    relative to both the source bundle and the run directory. The caller adds
-    prepared assets for fresh runs and primes completed results for warm runs.
+    relative to both the source bundle and the run directory.
     """
     bundle = bundle.resolve()
     run_dir = run_dir.resolve()
