@@ -7,7 +7,7 @@ import geopandas as gpd
 import pandas as pd
 
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 
 
 class FrenchStudyOpportunities(FileAsset):
@@ -19,7 +19,11 @@ class FrenchStudyOpportunities(FileAsset):
             / "insee"
             / "study_opportunities_fr.parquet"
         )
-        super().__init__({}, cache_path)
+        folder = cache_path.parent / "schools"
+        super().__init__({
+            "schools": DownloadedFile("https://www.data.gouv.fr/api/1/datasets/r/6ebc938c-af7a-4faa-b10b-7b2757b50404", folder / "fr-en-annuaire-education.csv"),
+            "higher_education": DownloadedFile("https://www.data.gouv.fr/fr/datasets/r/b10fd6c8-6bc9-41fc-bdfd-e0ac898c674a", folder / "fr-esr-atlas_regional-effectifs-d-etudiants-inscrits-detail_etablissements.csv"),
+        }, cache_path)
 
     def filter_by_local_admin_unit_id(self, local_admin_unit_ids):
         """Keep rows in the selected local admin units."""
@@ -35,12 +39,7 @@ class FrenchStudyOpportunities(FileAsset):
         return schools
 
     def create_and_get_asset(self):
-        data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee" / "schools"
-        data_folder.mkdir(parents=True, exist_ok=True)
-
-        url = "https://www.data.gouv.fr/api/1/datasets/r/6ebc938c-af7a-4faa-b10b-7b2757b50404"
-        csv_path = data_folder / "fr-en-annuaire-education.csv"
-        download_file(url, csv_path)
+        csv_path = self.inputs["schools"]._get()
 
         schools = pd.read_csv(
             csv_path,
@@ -75,9 +74,7 @@ class FrenchStudyOpportunities(FileAsset):
             as_index=False,
         )["n_students"].sum()
 
-        url = "https://www.data.gouv.fr/fr/datasets/r/b10fd6c8-6bc9-41fc-bdfd-e0ac898c674a"
-        csv_path = data_folder / "fr-esr-atlas_regional-effectifs-d-etudiants-inscrits-detail_etablissements.csv"
-        download_file(url, csv_path)
+        csv_path = self.inputs["higher_education"]._get()
 
         higher = pd.read_csv(
             csv_path,
@@ -124,7 +121,8 @@ class FrenchStudyFlows(FileAsset):
             / "insee"
             / "study_flows_fr.parquet"
         )
-        super().__init__({"version": 2}, cache_path)
+        archive = DownloadedFile("https://www.insee.fr/fr/statistiques/fichier/7637665/RP2020_mobsco_csv.zip", cache_path.parent / "schools" / "RP2020_mobsco_csv.zip")
+        super().__init__({"version": 2, "archive": archive}, cache_path)
 
     def get_cached_asset(self) -> pd.DataFrame:
         logging.info("French home-study flows already prepared. Reusing %s.", self.cache_path)
@@ -142,14 +140,9 @@ class FrenchStudyFlows(FileAsset):
         ].copy()
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee" / "schools"
-        data_folder.mkdir(parents=True, exist_ok=True)
-
-        url = "https://www.insee.fr/fr/statistiques/fichier/7637665/RP2020_mobsco_csv.zip"
-        zip_path = data_folder / "RP2020_mobsco_csv.zip"
+        zip_path = self.inputs["archive"]._get()
+        data_folder = zip_path.parent
         csv_path = data_folder / "FD_MOBSCO_2020.csv"
-
-        download_file(url, zip_path)
 
         with zipfile.ZipFile(zip_path, "r") as zip_ref:
             zip_ref.extractall(data_folder)

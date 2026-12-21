@@ -1,7 +1,5 @@
-import os
 import pathlib
 import logging
-import sys
 import zipfile
 import pandas as pd
 import numpy as np
@@ -55,6 +53,9 @@ class EMPMobilitySurvey(MobilitySurvey):
         super().__init__(parameters=parameters)
 
 
+    def get_additional_inputs(self):
+        return {"url": "https://www.data.gouv.fr/fr/datasets/r/4a97ce1d-4e7f-43fd-bac3-60a9cc2bc1b5"}
+
     def create_and_get_asset(self) -> dict[str, pd.DataFrame]:
         """
         Prepares mobility survey data by downloading, processing, and caching it, then returns the cached data.
@@ -65,11 +66,8 @@ class EMPMobilitySurvey(MobilitySurvey):
 
         logging.info("Preparing EMP survey data...")
 
-        dataset_path =  (
-            pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) /
-            "mobility_surveys" / "EMP-2019" / "emp-2019.zip"
-        )
-
+        folder = self.cache_path["short_trips"].with_suffix("")
+        dataset_path = folder / "emp-2019.zip"
         self.download_survey_data(dataset_path)
         self.parse_survey_data(dataset_path)
         if self.inputs["parameters"].correct_zero_durations:
@@ -89,21 +87,9 @@ class EMPMobilitySurvey(MobilitySurvey):
             None
         """
 
-        url = "https://www.data.gouv.fr/fr/datasets/r/4a97ce1d-4e7f-43fd-bac3-60a9cc2bc1b5"
-        download_file(url, dataset_path)
-
-        # A restored raw archive may be available before its CSVs have been extracted.
+        download_file(self.inputs["url"], dataset_path)
         with zipfile.ZipFile(dataset_path) as archive:
-            files = [dataset_path.parent / member for member in archive.namelist() if not member.endswith("/")]
-            if any(not file.is_file() for file in files):
-                archive.extractall(dataset_path.parent)
-        # Record the original CSVs that the survey parser will read.
-        for file in files:
-            sys.audit("mobility.download_file", url, file)
-
-        return None
-
-
+            archive.extractall(dataset_path.parent)
 
     def parse_survey_data(self, dataset_path: pathlib.Path) -> None:
         """

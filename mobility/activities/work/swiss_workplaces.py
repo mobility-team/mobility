@@ -4,7 +4,7 @@ import os
 import pathlib
 import pandas as pd
 
-from mobility.activities.work.swiss_workbook import load_swiss_workplace_workbook
+from mobility.activities.work.swiss_workbook import load_swiss_workplace_workbook, swiss_workplace_workbook
 from mobility.runtime.assets.in_memory_asset import InMemoryAsset
 from mobility.activities.work.workplace_plans import SCOPE, average_complete_replications
 
@@ -42,11 +42,11 @@ class SwissWorkplaceReference(InMemoryAsset):
     """Published 2020 domestic counts and destination disclosure categories."""
 
     def __init__(self, homes):
-        super().__init__({"homes": tuple(homes), "version": 1})
+        folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs"
+        super().__init__({"homes": tuple(homes), "version": 1, "workbook": swiss_workplace_workbook(folder)})
 
     def create_and_get_asset(self):
-        folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs"
-        return swiss_reference(load_swiss_workplace_workbook(folder), self.homes)
+        return swiss_reference(load_swiss_workplace_workbook(self.inputs["workbook"]._get()), self.homes)
 
 
 def estimate_swiss_workplaces(prepared, demand_groups, reference, homes):

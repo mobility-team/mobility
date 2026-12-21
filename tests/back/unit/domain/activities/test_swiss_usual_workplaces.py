@@ -121,6 +121,7 @@ def test_legacy_swiss_flows_keep_rescaling_and_car_label(monkeypatch, tmp_path):
     monkeypatch.setattr(switzerland, "load_swiss_workplace_workbook", lambda folder: raw)
     asset = switzerland.SwissWorkFlows()
     asset.opportunities = type("Opportunities", (), {"filter_by_local_admin_unit_id": lambda self, ids: (None, pd.DataFrame({"active_pop": [200.]}, index=pd.Index(["ch-1"], name="local_admin_unit_id")))})()
+    monkeypatch.setattr(asset.inputs["workbook"], "_get", lambda: tmp_path / "workbook.xlsx")
     flows = asset.create_and_get_asset()
     assert flows["ref_flow_volume"].sum() == 200
     assert set(flows["mode"]) == {"car"}

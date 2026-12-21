@@ -139,6 +139,9 @@ def restore(bundle_path, destination):
         candidate = Path(temp) / asset.cache_path.name
         candidate.write_bytes(contents[asset.cache_path.name])
         validate_regions(candidate)
+        if ADMIN_EXPRESS_NAME in contents:
+            archive_path = AdminExpressDataset().archive_path.relative_to(temp)
+            contents[archive_path.as_posix()] = contents.pop(ADMIN_EXPRESS_NAME)
         destination.mkdir(parents=True, exist_ok=True)
         for name, data in contents.items():
             (destination / name).parent.mkdir(parents=True, exist_ok=True)

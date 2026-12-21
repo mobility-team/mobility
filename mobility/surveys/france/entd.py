@@ -1,4 +1,3 @@
-import os
 import pathlib
 import logging
 import zipfile
@@ -62,6 +61,9 @@ class ENTDMobilitySurvey(MobilitySurvey):
         super().__init__(parameters=parameters)
 
 
+    def get_additional_inputs(self):
+        return {"url": "https://www.data.gouv.fr/fr/datasets/r/896647f1-35b3-4dbe-8967-5a956cb99b95"}
+
     def create_and_get_asset(self) -> dict[str, pd.DataFrame]:
         """
         Prepares mobility survey data by downloading, processing, and caching it, then returns the cached data.
@@ -72,11 +74,8 @@ class ENTDMobilitySurvey(MobilitySurvey):
 
         logging.info("Preparing ENTD survey data...")
 
-        dataset_path = (
-            pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) /
-            "mobility_surveys" / "ENTD-2008" / "entd-2008.zip"
-        )
-
+        folder = self.cache_path["short_trips"].with_suffix("")
+        dataset_path = folder / "entd-2008.zip"
         self.download_survey_data(dataset_path)
         self.parse_survey_data(dataset_path)
 
@@ -94,19 +93,9 @@ class ENTDMobilitySurvey(MobilitySurvey):
             None
         """
 
-        if dataset_path.exists() is False:
-
-            download_file(
-                "https://www.data.gouv.fr/fr/datasets/r/896647f1-35b3-4dbe-8967-5a956cb99b95",
-                dataset_path
-            )
-
-            with zipfile.ZipFile(dataset_path, "r") as zip_ref:
-                zip_ref.extractall(dataset_path.parent)
-
-        return None
-
-
+        download_file(self.inputs["url"], dataset_path)
+        with zipfile.ZipFile(dataset_path) as archive:
+            archive.extractall(dataset_path.parent)
 
     def parse_survey_data(self, dataset_path: pathlib.Path) -> None:
         """

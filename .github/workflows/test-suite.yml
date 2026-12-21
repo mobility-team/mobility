@@ -15,7 +15,7 @@ jobs:
       image: ghcr.io/mobility-team/mobility-ci:ubuntu-24.04-r-4.4.1-py3.12
 
     steps:
-    - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 
     - name: Select Python dependencies
       run: |
@@ -58,9 +58,9 @@ jobs:
     - name: Restore CI input bundle
       shell: bash
       run: |
-        curl --fail --location --retry 3 --output /tmp/mobility-ci-inputs-v6.zip https://github.com/mobility-team/mobility/releases/download/ci-inputs-v6/mobility-ci-inputs-v6.zip
-        echo "411542b1e09992e920aa92355d7f05225f0c0d96706de634ba9108d1ff59e4fa  /tmp/mobility-ci-inputs-v6.zip" | sha256sum --check
-        python .github/scripts/ci_input_bundle.py restore /tmp/mobility-ci-inputs-v6.zip "${HOME}/.mobility/data"
+        curl --fail --location --retry 3 --output /tmp/mobility-ci-inputs-v7.zip https://github.com/mobility-team/mobility/releases/download/ci-inputs-v7/mobility-ci-inputs-v7.zip
+        echo "24050c2997e79a2b7c4b28adafd949a6fb49cbcbb9550b6a7843689d33b86128  /tmp/mobility-ci-inputs-v7.zip" | sha256sum --check
+        python .github/scripts/ci_input_bundle.py restore /tmp/mobility-ci-inputs-v7.zip "${HOME}/.mobility/data"
 
     - name: Lint with flake8
       if: ${{ inputs.suite == 'unit' }}
