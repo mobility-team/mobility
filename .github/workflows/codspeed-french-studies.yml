@@ -49,9 +49,9 @@ jobs:
         shell: bash
         run: |
           # Use the same seed release as test-suite.yml. Mobility captures the rest of the study inputs.
-          bundle="$RUNNER_TEMP/mobility-ci-inputs-v6.zip"
-          curl --fail --location --retry 3 --output "$bundle" https://github.com/mobility-team/mobility/releases/download/ci-inputs-v6/mobility-ci-inputs-v6.zip
-          printf '%s  %s\n' '411542b1e09992e920aa92355d7f05225f0c0d96706de634ba9108d1ff59e4fa' "$bundle" | sha256sum --check
+          bundle="$RUNNER_TEMP/mobility-ci-inputs-v7.zip"
+          curl --fail --location --retry 3 --output "$bundle" https://github.com/mobility-team/mobility/releases/download/ci-inputs-v7/mobility-ci-inputs-v7.zip
+          printf '%s  %s\n' '24050c2997e79a2b7c4b28adafd949a6fb49cbcbb9550b6a7843689d33b86128' "$bundle" | sha256sum --check
           TMPDIR="$RUNNER_TEMP" /opt/venv-ci/bin/python -m benchmarks.fetch_inputs \
             --case gueret --output "$MOBILITY_BENCHMARK_INPUTS" --ci-bundle "$bundle"
 
