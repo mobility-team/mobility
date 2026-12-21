@@ -37,7 +37,7 @@ class AdminExpressDataset(FileAsset):
 
     @property
     def archive_path(self) -> pathlib.Path:
-        return pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "ign" / "admin-express" / self.archive_name
+        return self.cache_path.parent / self.inputs_hash / self.archive_name
 
     @property
     def extracted_path(self) -> pathlib.Path:
@@ -71,7 +71,7 @@ class AdminExpressDataset(FileAsset):
 
     def create_and_get_asset(self) -> pathlib.Path:
         logging.info("Downloading and extracting ADMIN EXPRESS.")
-        download_file(self.url, self.archive_path)
+        download_file(self.inputs["url"], self.archive_path)
 
         with py7zr.SevenZipFile(self.archive_path, "r") as archive:
             archive.extractall(self.archive_path.parent)
@@ -105,7 +105,7 @@ class SwissTopoBoundariesDataset(FileAsset):
 
     @property
     def archive_path(self) -> pathlib.Path:
-        return pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "swisstopo" / self.archive_name
+        return self.cache_path.parent / self.inputs_hash / self.archive_name
 
     @property
     def gpkg_path(self) -> pathlib.Path:
@@ -121,7 +121,7 @@ class SwissTopoBoundariesDataset(FileAsset):
 
     def create_and_get_asset(self) -> pathlib.Path:
         logging.info("Downloading and extracting swisstopo boundaries.")
-        download_file(self.url, self.archive_path)
+        download_file(self.inputs["url"], self.archive_path)
 
         with zipfile.ZipFile(self.archive_path, "r") as archive:
             archive.extractall(self.archive_path.parent)

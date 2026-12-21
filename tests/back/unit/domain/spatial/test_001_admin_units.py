@@ -185,7 +185,9 @@ def test_001_swiss_local_admin_unit_categories_use_bfs_type_codes(tmp_path, monk
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
 
     def fake_download_file(url, file_path):
-        return pathlib.Path(file_path)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.touch()
+        return file_path
 
     def fake_read_excel(file_path, skiprows, skipfooter):
         return pd.DataFrame(
@@ -206,7 +208,7 @@ def test_001_swiss_local_admin_unit_categories_use_bfs_type_codes(tmp_path, monk
             }
         )
 
-    monkeypatch.setattr("mobility.spatial.switzerland.download_file", fake_download_file)
+    monkeypatch.setattr("mobility.runtime.assets.downloaded_file.download_file", fake_download_file)
     monkeypatch.setattr("mobility.spatial.switzerland.pd.read_excel", fake_read_excel)
 
     categories = resolve_for_test(SwissLocalAdminUnitsCategories())

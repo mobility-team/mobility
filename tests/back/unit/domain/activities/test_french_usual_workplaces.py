@@ -26,7 +26,7 @@ def test_reference_keeps_residents_and_reconciles_destination_codes():
 def test_reference_batch_without_simulation(monkeypatch, tmp_path):
     import zipfile
     import mobility
-    from mobility.activities.work import mobpro
+    from mobility.runtime.assets import downloaded_file
     from mobility.activities.work.countries.france import FrenchWorkFlows
 
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
@@ -38,7 +38,7 @@ def test_reference_batch_without_simulation(monkeypatch, tmp_path):
         if path.exists():
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        downloaded.append(path.name)
+        downloaded.append(url)
         if str(path).endswith(".zip"):
             with zipfile.ZipFile(path, "w") as archive:
                 archive.writestr("FD_MOBPRO_2019.csv",
@@ -46,7 +46,7 @@ def test_reference_batch_without_simulation(monkeypatch, tmp_path):
         else:
             pd.DataFrame({"insee_id": ["99140"], "bfs_id": ["6621"]}).to_excel(path, index=False)
 
-    monkeypatch.setattr(mobpro, "download_file", fake_download)
+    monkeypatch.setattr(downloaded_file, "download_file", fake_download)
     results = mobility.batch(
         reference=mobility.outputs.asset(FrenchUsualWorkplaces(["fr-87085", "fr-12345"])),
         by_mode=mobility.outputs.asset(FrenchWorkFlows()),
@@ -59,7 +59,7 @@ def test_reference_batch_without_simulation(monkeypatch, tmp_path):
     assert results["by_mode"][["mode", "ref_flow_volume"]].iloc[0].to_dict() == {
         "mode": "car", "ref_flow_volume": 2.5,
     }
-    assert downloaded == ["rp2019-mobpro-csv.zip", "insee_bfs_mapping.xlsx"]
+    assert sorted(downloaded) == sorted(source.inputs["url"] for source in FrenchWorkFlows().inputs.values())
 
 def test_estimated_workplaces_count_each_weighted_allocation_once():
     from mobility.activities.work.estimated_workplaces import estimate_workplaces

@@ -5,9 +5,10 @@ import pathlib
 import numpy as np
 import pandas as pd
 
-from mobility.activities.work.swiss_workbook import load_swiss_workplace_workbook
+from mobility.activities.work.swiss_workbook import load_swiss_workplace_workbook, swiss_workplace_workbook
+from mobility.population.swiss_municipalities import swiss_municipalities_workbook
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 
 
 class SwissWorkOpportunities(FileAsset):
@@ -26,7 +27,12 @@ class SwissWorkOpportunities(FileAsset):
                 / "jobs_ch.parquet"
             ),
         }
-        super().__init__({}, cache_path)
+        folder = cache_path["jobs"].parent
+        mutations = DownloadedFile(
+            "https://www.data.gouv.fr/fr/datasets/r/9f51fe8f-3e07-40cf-8c75-00bdfa01ceaf",
+            folder / "bfs_mutations_communes.csv",
+        )
+        super().__init__({"workbook": swiss_municipalities_workbook(folder), "mutations": mutations}, cache_path)
 
     def get_cached_asset(self):
         logging.info("Swiss jobs and active population already prepared. Reusing %s.", self.cache_path)
@@ -43,9 +49,7 @@ class SwissWorkOpportunities(FileAsset):
         return jobs.loc[selected_ids], active_population.loc[selected_ids]
 
     def create_and_get_asset(self):
-        url = "https://www.data.gouv.fr/fr/datasets/r/5529f7f8-7a00-4890-b453-0d215c7a5726"
-        file_path = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs" / "je-f-21.03.01.xlsx"
-        download_file(url, file_path)
+        file_path = self.inputs["workbook"]._get()
 
         jobs_act = pd.read_excel(file_path)
         jobs_act = jobs_act.iloc[8:2180, [0, 2, 6, 7, 8, 22]]
@@ -75,9 +79,7 @@ class SwissWorkOpportunities(FileAsset):
             jobs_act["n_jobs_total"],
         )
 
-        url = "https://www.data.gouv.fr/fr/datasets/r/9f51fe8f-3e07-40cf-8c75-00bdfa01ceaf"
-        mutation_path = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs" / "bfs_mutations_communes.csv"
-        download_file(url, mutation_path)
+        mutation_path = self.inputs["mutations"]._get()
 
         bfs_mutations = pd.read_csv(mutation_path)
         bfs_mutations = bfs_mutations.iloc[:, [0, 5, 7, 8]]
@@ -135,8 +137,10 @@ class SwissWorkFlows(FileAsset):
             / "bfs"
             / "work_flows_ch.parquet"
         )
-        super().__init__({}, cache_path)
-        self.opportunities = SwissWorkOpportunities()
+        super().__init__({
+            "workbook": swiss_workplace_workbook(cache_path.parent),
+            "opportunities": SwissWorkOpportunities(),
+        }, cache_path)
 
     def get_cached_asset(self) -> pd.DataFrame:
         logging.info("Swiss home-work flows already prepared. Reusing %s.", self.cache_path)
@@ -154,8 +158,7 @@ class SwissWorkFlows(FileAsset):
         ].copy()
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs"
-        flows = load_swiss_workplace_workbook(data_folder)
+        flows = load_swiss_workplace_workbook(self.inputs["workbook"]._get())
         flows = flows.iloc[:, [2, 6, 10]]
         flows.columns = ["local_admin_unit_id_from", "local_admin_unit_id_to", "ref_flow_volume"]
         flows["local_admin_unit_id_from"] = "ch-" + flows["local_admin_unit_id_from"].astype(int).astype(str)

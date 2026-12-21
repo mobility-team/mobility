@@ -6,10 +6,9 @@ import subprocess
 
 import geopandas as gpd
 import pandas as pd
-import requests
 
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 from mobility.spatial.local_admin_units import LocalAdminUnits
 from mobility.spatial.osm import OSMData
 from mobility.spatial.study_area import StudyArea
@@ -25,6 +24,16 @@ class SwissStudyOpportunities(FileAsset):
             / "bfs"
             / "study_opportunities_ch.parquet"
         )
+        urls = {
+            "oblig": "https://www.data.gouv.fr/api/1/datasets/r/fd96016f-eb0b-4a51-9158-9d063c2a566f",
+            "heu": "https://www.data.gouv.fr/api/1/datasets/r/6dd5621e-581c-4c4e-838d-f4796ac69afc",
+            "hes": "https://www.data.gouv.fr/api/1/datasets/r/a0321bb2-cb2a-498d-8d13-976fff4b8e14",
+            "hep": "https://www.data.gouv.fr/api/1/datasets/r/714e5796-5722-4d56-b4fe-2778deb8b324",
+        }
+        inputs["student_sources"] = {
+            key: DownloadedFile(url, cache_path.parent / "schools" / f"ch-{key}.csv")
+            for key, url in urls.items()
+        }
         super().__init__(inputs, cache_path)
 
     def filter_by_local_admin_unit_id(self, local_admin_unit_ids):
@@ -87,25 +96,12 @@ class SwissStudyOpportunities(FileAsset):
         return schools
 
     def get_swiss_student_totals(self, year_oblig="2023/24", year_sup="2024/25"):
-        data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs" / "schools"
-        data_folder.mkdir(parents=True, exist_ok=True)
+        files = {key: source._get() for key, source in self.inputs["student_sources"].items()}
 
-        urls = {
-            "oblig": "https://www.data.gouv.fr/api/1/datasets/r/fd96016f-eb0b-4a51-9158-9d063c2a566f",
-            "heu": "https://www.data.gouv.fr/api/1/datasets/r/6dd5621e-581c-4c4e-838d-f4796ac69afc",
-            "hes": "https://www.data.gouv.fr/api/1/datasets/r/a0321bb2-cb2a-498d-8d13-976fff4b8e14",
-            "hep": "https://www.data.gouv.fr/api/1/datasets/r/714e5796-5722-4d56-b4fe-2778deb8b324",
-        }
-        for key, url in urls.items():
-            path = data_folder / f"ch-{key}.csv"
-            response = requests.get(url, timeout=120)
-            response.raise_for_status()
-            path.write_bytes(response.content)
-
-        df_obl = pd.read_csv(data_folder / "ch-oblig.csv", encoding="utf-8")
-        df_heu = pd.read_csv(data_folder / "ch-heu.csv", encoding="utf-8")
-        df_hes = pd.read_csv(data_folder / "ch-hes.csv", encoding="utf-8")
-        df_hep = pd.read_csv(data_folder / "ch-hep.csv", encoding="utf-8")
+        df_obl = pd.read_csv(files["oblig"], encoding="utf-8")
+        df_heu = pd.read_csv(files["heu"], encoding="utf-8")
+        df_hes = pd.read_csv(files["hes"], encoding="utf-8")
+        df_hep = pd.read_csv(files["hep"], encoding="utf-8")
 
         s_oblig = df_obl.loc[df_obl["Année"].astype(str) == year_oblig, "VALUE"].sum()
         s_sup = (

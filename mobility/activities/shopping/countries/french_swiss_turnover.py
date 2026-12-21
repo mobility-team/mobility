@@ -3,24 +3,26 @@ import pathlib
 
 import pandas as pd
 
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 
 
 class FrenchSwissShoppingTurnover:
     """Turnover and classification tables used by current French and Swiss shopping data."""
 
+    def __init__(self):
+        folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
+        self.source = DownloadedFile(
+            "https://www.insee.fr/fr/statistiques/fichier/7651349/DD_esane21ep_caracteristiques_taille.xlsx",
+            folder / "dd-esane22ep-caracteristiques-taille.xlsx",
+        )
+
     def prepare_shops_turnover_ratio(self) -> pd.DataFrame:
         """
         Prepares turnover ratios based on business type and company category.
         """
-        insee_data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
-        url_facilities_turnover = "https://www.insee.fr/fr/statistiques/fichier/7651349/DD_esane21ep_caracteristiques_taille.xlsx"
-        facilities_turnover_path = insee_data_folder / "dd-esane22ep-caracteristiques-taille.xlsx"
-        download_file(url_facilities_turnover, facilities_turnover_path)
-
         # Read turnover ratios from Excel file
         facilities_turnover_ratio = pd.read_excel(
-            facilities_turnover_path, skiprows=11, usecols=[1, 2, 3, 4, 6, 9]
+            self.source._get(), skiprows=11, usecols=[1, 2, 3, 4, 6, 9]
         )
         facilities_turnover_ratio.columns = [
             'naf_id', 'activity', 'size', 'n_companies', 'n_employees', 'turnover'

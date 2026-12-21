@@ -22,7 +22,7 @@ class ShoppingOpportunities(FileAsset):
         shopping_by_country = available_shopping_data()
         selected_countries = countries or list(shopping_by_country)
         country_data = {
-            country: shopping_by_country[country]
+            country: shopping_by_country[country].opportunities
             for country in selected_countries
             if country in shopping_by_country
         }
@@ -30,6 +30,7 @@ class ShoppingOpportunities(FileAsset):
         inputs = {
             "countries": countries,
             "local_admin_unit_ids": local_admin_unit_ids,
+            "sources": {country: getattr(data, "sources", ()) for country, data in country_data.items()},
         }
 
         cache_path = {
@@ -58,7 +59,7 @@ class ShoppingOpportunities(FileAsset):
 
         parts = []
         for country, country_data in self.country_data.items():
-            country_shops = country_data.opportunities.filter_by_local_admin_unit_id(
+            country_shops = country_data.filter_by_local_admin_unit_id(
                 self.inputs["local_admin_unit_ids"],
             )
             self.validate_opportunities(country, country_shops)

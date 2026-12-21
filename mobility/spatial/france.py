@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 from mobility.runtime.io.patch_openpyxl import patch_openpyxl
 from mobility.spatial.selected_rows import read_selected_rows
 
@@ -16,13 +16,16 @@ class FrenchLocalAdminUnitsCategories(FileAsset):
     """French urban unit categories used by the shared local-admin-units file."""
 
     def __init__(self):
-        inputs = {}
         cache_path = (
             pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"])
             / "insee"
             / "local_admin_units_categories_fr.parquet"
         )
-        super().__init__(inputs, cache_path)
+        source = DownloadedFile(
+            "https://www.data.gouv.fr/fr/datasets/r/c59f74bb-8095-4e41-9627-5fecca95668d",
+            cache_path.parent / "UU2020_au_01-01-2023.zip",
+        )
+        super().__init__({"source": source}, cache_path)
 
     def get_cached_asset(self) -> pd.DataFrame:
         logging.info("French local administrative unit categories already prepared. Reusing %s.", self.cache_path)
@@ -38,14 +41,12 @@ class FrenchLocalAdminUnitsCategories(FileAsset):
         )
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        url = "https://www.data.gouv.fr/fr/datasets/r/c59f74bb-8095-4e41-9627-5fecca95668d"
-        path = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee" / "UU2020_au_01-01-2023.zip"
-        download_file(url, path)
+        path = self.inputs["source"]._get()
 
         with zipfile.ZipFile(path, "r") as zip_ref:
             zip_ref.extractall(path.parent)
 
-        path = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee" / "UU2020_au_01-01-2023.xlsx"
+        path = path.parent / "UU2020_au_01-01-2023.xlsx"
         patch_openpyxl()
 
         categories = pd.read_excel(
