@@ -70,11 +70,9 @@ def fetch_inputs(case_name: str, output: Path, *, gtfs_file: Path | None = None,
                 if recording and event == "mobility.download_file":
                     capture(*arguments)
 
-            region_source = "Geofabrik region boundaries"
             if ci_bundle is not None:
                 subprocess.run([sys.executable, str(CI_RESTORE), "restore", str(ci_bundle.resolve()), str(package)],
                                check=True)
-                region_source += f" from Mobility CI bundle SHA-256 {file_sha256(ci_bundle)}"
             if gtfs_file is not None:
                 timetable = inputs / timetable_name
                 shutil.copyfile(gtfs_file, timetable)
@@ -100,7 +98,7 @@ def fetch_inputs(case_name: str, output: Path, *, gtfs_file: Path | None = None,
             regions = GeofabrikRegions()
             if not regions.is_update_needed():
                 for path in (regions.cache_path, regions.hash_path):
-                    capture(region_source, path)
+                    capture("Geofabrik region boundaries", path)
 
             if not captured:
                 raise ValueError(f"Case {case_name!r} did not use any capturable source files.")

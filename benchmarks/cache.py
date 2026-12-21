@@ -37,7 +37,7 @@ def stage_inputs(bundle: Path, case_name: str, run_dir: Path) -> dict:
     if not isinstance(files, list) or not files:
         raise ValueError(f"No snapshot files for case {case_name!r} in {manifest_path}.")
 
-    source_paths = []
+    staged = []
     provenance = {}
     seen_paths = set()
     for entry in files:
@@ -54,10 +54,8 @@ def stage_inputs(bundle: Path, case_name: str, run_dir: Path) -> dict:
         source_path = (bundle / relative).resolve()
         if not source_path.is_relative_to(bundle):
             raise ValueError(f"Snapshot file {path!r} points outside the bundle {bundle}.")
-        if not source_path.is_file():
-            raise FileNotFoundError(f"Missing snapshot file {path!r} in benchmark bundle {bundle}.")
         seen_paths.add(path.casefold())
-        source_paths.append(relative)
+        staged.append((source_path, run_dir / relative))
         if relative.suffix != ".inputs-hash":
             # Mobility's native cache identity can change without a change in source bytes.
             logical_path = path
@@ -68,23 +66,15 @@ def stage_inputs(bundle: Path, case_name: str, run_dir: Path) -> dict:
                 raise ValueError(f"Duplicate benchmark source {logical_path!r} in {manifest_path}.")
             provenance[logical_path] = {"sha256": sha256, "source": source}
 
-    run_dir.mkdir(parents=True, exist_ok=True)
-    if any((run_dir / folder).exists() or (run_dir / folder).is_symlink() for folder in INPUT_FOLDERS):
-        raise FileExistsError(f"Benchmark data folders already exist in {run_dir}. Use a new run directory.")
-
     # Copy to the final paths because Windows can lock newly copied directories.
-    created = []
+    run_dir.mkdir(parents=True)
     try:
         for folder in INPUT_FOLDERS:
-            path = run_dir / folder
-            path.mkdir()
-            created.append(path)
-        for path in source_paths:
-            destination = run_dir / path
+            (run_dir / folder).mkdir()
+        for source_path, destination in staged:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(bundle / path, destination)
-    except (OSError, ValueError):
-        for path in created:
-            shutil.rmtree(path, ignore_errors=True)
+            shutil.copyfile(source_path, destination)
+    except OSError:
+        shutil.rmtree(run_dir, ignore_errors=True)
         raise
     return provenance

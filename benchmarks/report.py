@@ -198,7 +198,7 @@ def compare_runs(baseline: Path, candidate: Path, output: Path) -> None:
     ]
     lines.extend(_run_changes(before, after))
     lines += [
-        "", "## Runtime and storage", "",
+        "", "## Runtime and memory", "",
         f"- Baseline took {before_seconds:.3f} s.",
         f"- Candidate took {after_seconds:.3f} s.",
     ]
@@ -217,17 +217,6 @@ def compare_runs(baseline: Path, candidate: Path, output: Path) -> None:
             f"{_format_bytes(before.get(memory_key))} for the baseline and "
             f"{_format_bytes(after.get(memory_key))} for the candidate.",
         ]
-    if "starting_cache_bytes" in before and "starting_cache_bytes" in after:
-        lines += [
-            "", "| File storage | Baseline start | Baseline end | Candidate start | Candidate end |",
-            "| --- | ---: | ---: | ---: | ---: |",
-        ]
-        for folder in ("package", "project"):
-            sizes = [
-                _format_bytes(run[field].get(folder))
-                for run in (before, after) for field in ("starting_cache_bytes", "ending_cache_bytes")
-            ]
-            lines.append("| " + " | ".join([folder.capitalize(), *sizes]) + " |")
     lines += [
         "", "## Largest model changes by indicator", "",
         "The gaps use model minus reference for the same row. The tables include every row.",
