@@ -10,6 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import geopandas as gpd
 
+from mobility.runtime.assets.input_hashing import hash_inputs
 from mobility.spatial.admin_datasets import AdminExpressDataset
 from mobility.spatial.osm.geofabrik_regions import GeofabrikRegions
 from mobility.spatial.osm.geofabrik_extract import GeofabrikExtract
@@ -104,7 +105,16 @@ def restore(bundle_path, destination):
     with tempfile.TemporaryDirectory() as temp, ZipFile(bundle_path) as bundle:
         asset = asset_in(temp)
         manifest = json.loads(bundle.read("manifest.json"))
-        expected = {asset.cache_path.name, asset.hash_path.name}
+        regions_name, regions_marker = asset.cache_path.name, asset.hash_path.name
+        restored_regions_name, restored_regions_marker = regions_name, regions_marker
+        legacy_hash = hash_inputs({"extract_date": EXTRACT_DATE, "version": "2"})
+        legacy = manifest.get("inputs_hash") == legacy_hash
+        if legacy:
+            regions_name = f"{legacy_hash}-geofabrik_regions.gpkg"
+            regions_marker = f"{legacy_hash}-geofabrik_regions.inputs-hash"
+        elif manifest.get("inputs_hash") != asset.inputs_hash:
+            raise ValueError("Input bundle is incompatible with this Mobility version")
+        expected = {regions_name, regions_marker}
         if manifest.get("admin_express_url") is not None:
             if manifest["admin_express_url"] != AdminExpressDataset.url:
                 raise ValueError("Input bundle ADMIN EXPRESS source is incompatible")
@@ -121,7 +131,6 @@ def restore(bundle_path, destination):
             expected.update({"osm/" + extract.cache_path.name, "osm/" + extract.hash_path.name})
         if (manifest.get("format") != 1 or manifest.get("asset") != "GeofabrikRegions"
                 or manifest.get("extract_date") != EXTRACT_DATE
-                or manifest.get("inputs_hash") != asset.inputs_hash
                 or set(manifest.get("files", {})) != expected
                 or set(bundle.namelist()) != expected | {"manifest.json"}):
             raise ValueError("Input bundle is incompatible with this Mobility version")
@@ -132,13 +141,29 @@ def restore(bundle_path, destination):
             raise ValueError("Input bundle ADMIN EXPRESS archive is incompatible")
         if LIMOGES_GTFS_NAME in contents and manifest["files"][LIMOGES_GTFS_NAME] != LIMOGES_GTFS_SHA256:
             raise ValueError("Input bundle Limoges GTFS archive is incompatible")
-        if contents[asset.hash_path.name].decode().strip() != asset.inputs_hash:
+        if contents[regions_marker].decode().strip() != manifest["inputs_hash"]:
             raise ValueError("Input bundle cache marker does not match")
         if extract is not None and contents["osm/" + extract.hash_path.name].decode().strip() != extract.inputs_hash:
             raise ValueError("Input bundle extract cache marker does not match")
         candidate = Path(temp) / asset.cache_path.name
-        candidate.write_bytes(contents[asset.cache_path.name])
+        candidate.write_bytes(contents[regions_name])
         validate_regions(candidate)
+        if legacy:
+            # Older releases recorded the date only. Match all extract URLs
+            # before assigning the current boundary identity.
+            urls = set(gpd.read_file(candidate)["url"])
+            expected_urls = {
+                url.removesuffix(".poly") + f"-{EXTRACT_DATE}.osm.pbf"
+                for url in asset.inputs["boundary_urls"]
+            }
+            if urls != expected_urls:
+                raise ValueError("Legacy input bundle Geofabrik URLs are incompatible")
+        contents[restored_regions_name] = contents.pop(regions_name)
+        contents.pop(regions_marker)
+        contents[restored_regions_marker] = asset.inputs_hash.encode("utf-8")
+        if ADMIN_EXPRESS_NAME in contents:
+            archive_path = AdminExpressDataset().archive_path.relative_to(temp)
+            contents[archive_path.as_posix()] = contents.pop(ADMIN_EXPRESS_NAME)
         destination.mkdir(parents=True, exist_ok=True)
         for name, data in contents.items():
             (destination / name).parent.mkdir(parents=True, exist_ok=True)

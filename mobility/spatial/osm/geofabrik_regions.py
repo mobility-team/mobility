@@ -19,8 +19,38 @@ class GeofabrikRegions(FileAsset):
         Date of export of the OSM data, in format YYMMDD.
     """
         
+    REGION_PATHS = (
+        "/europe/france/alsace",
+        "/europe/france/aquitaine",
+        "/europe/france/auvergne",
+        "/europe/france/basse-normandie",
+        "/europe/france/bourgogne",
+        "/europe/france/bretagne",
+        "/europe/france/centre",
+        "/europe/france/champagne-ardenne",
+        "/europe/france/corse",
+        "/europe/france/franche-comte",
+        "/europe/france/haute-normandie",
+        "/europe/france/ile-de-france",
+        "/europe/france/languedoc-roussillon",
+        "/europe/france/limousin",
+        "/europe/france/lorraine",
+        "/europe/france/midi-pyrenees",
+        "/europe/france/nord-pas-de-calais",
+        "/europe/france/pays-de-la-loire",
+        "/europe/france/picardie",
+        "/europe/france/poitou-charentes",
+        "/europe/france/provence-alpes-cote-d-azur",
+        "/europe/france/rhone-alpes",
+        "/europe/switzerland",
+    )
+
     def __init__(self, extract_date: str = "260101"): 
-        inputs = {"extract_date": extract_date, "version": "2"}
+        boundary_urls = [
+            f"https://download.geofabrik.de{path}/{path.rsplit('/', 1)[-1]}.poly"
+            for path in self.REGION_PATHS
+        ]
+        inputs = {"extract_date": extract_date, "version": "2", "boundary_urls": boundary_urls}
         cache_path = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "geofabrik_regions.gpkg"
         super().__init__(inputs, cache_path)
         
@@ -54,44 +84,10 @@ class GeofabrikRegions(FileAsset):
         """        
         logging.info("Preparing Geofabrik regions boundaries.")
         
-        regions_urls = [
-            "/europe/france/alsace",
-            "/europe/france/aquitaine",
-            "/europe/france/auvergne",
-            "/europe/france/basse-normandie",
-            "/europe/france/bourgogne",
-            "/europe/france/bretagne",
-            "/europe/france/centre",
-            "/europe/france/champagne-ardenne",
-            "/europe/france/corse",
-            "/europe/france/franche-comte",
-            "/europe/france/haute-normandie",
-            "/europe/france/ile-de-france",
-            "/europe/france/languedoc-roussillon",
-            "/europe/france/limousin",
-            "/europe/france/lorraine",
-            "/europe/france/midi-pyrenees",
-            "/europe/france/nord-pas-de-calais",
-            "/europe/france/pays-de-la-loire",
-            "/europe/france/picardie",
-            "/europe/france/poitou-charentes",
-            "/europe/france/provence-alpes-cote-d-azur",
-            "/europe/france/rhone-alpes",
-            "/europe/switzerland",
-        ]
-        
-        regions_urls = ["https://download.geofabrik.de" + url for url in regions_urls]
-        regions_urls = [url + ".poly" for url in regions_urls]
-        
         regions = []
         
-        for region_url in regions_urls:
-            
-            logging.info("Fetching region boundary : " + region_url)
-        
-            # Boundaries and extracts now live inside each region directory.
-            region_name = region_url.rsplit("/", 1)[-1]
-            boundary_url = region_url.removesuffix(".poly") + "/" + region_name
+        for boundary_url in self.inputs["boundary_urls"]:
+            logging.info("Fetching region boundary: %s", boundary_url)
             # Use the shared HTTP settings and retries for each boundary.
             with request_url(boundary_url) as response:
                 region = pd.read_table(StringIO(response.text), skiprows=1, skipfooter=2, engine="python")

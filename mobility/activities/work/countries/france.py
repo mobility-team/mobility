@@ -7,8 +7,8 @@ import numpy as np
 import pandas as pd
 
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
-from mobility.activities.work.mobpro import load_mobpro_2019
+from mobility.runtime.assets.downloaded_file import DownloadedFile
+from mobility.activities.work.mobpro import load_mobpro_2019, mobpro_2019_sources
 
 
 class FrenchWorkOpportunities(FileAsset):
@@ -27,7 +27,11 @@ class FrenchWorkOpportunities(FileAsset):
                 / "jobs_fr.parquet"
             ),
         }
-        super().__init__({}, cache_path)
+        archive = DownloadedFile(
+            "https://www.data.gouv.fr/fr/datasets/r/02653cc4-76c0-4c3a-bc17-d5485c7ea2b9",
+            cache_path["jobs"].parent / "base-cc-emploi-pop-active-2019.zip",
+        )
+        super().__init__({"archive": archive}, cache_path)
 
     def get_cached_asset(self):
         logging.info("French jobs and active population already prepared. Reusing %s.", self.cache_path)
@@ -44,13 +48,9 @@ class FrenchWorkOpportunities(FileAsset):
         return jobs.loc[selected_ids], active_population.loc[selected_ids]
 
     def create_and_get_asset(self):
-        url = "https://www.data.gouv.fr/fr/datasets/r/02653cc4-76c0-4c3a-bc17-d5485c7ea2b9"
-
-        data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
-        zip_path = data_folder / "base-cc-emploi-pop-active-2019.zip"
+        zip_path = self.inputs["archive"]._get()
+        data_folder = zip_path.parent
         csv_path = data_folder / "base-cc-emploi-pop-active-2019.CSV"
-
-        download_file(url, zip_path)
 
         with zipfile.ZipFile(zip_path, "r") as zip_ref:
             zip_ref.extractall(data_folder)
@@ -135,7 +135,6 @@ class FrenchWorkOpportunities(FileAsset):
             inplace=True,
         )
 
-        os.unlink(zip_path)
         os.unlink(csv_path)
 
         jobs.to_parquet(self.cache_path["jobs"])
@@ -152,7 +151,7 @@ class FrenchWorkFlows(FileAsset):
             / "insee"
             / "work_flows_fr.parquet"
         )
-        super().__init__({}, cache_path)
+        super().__init__(mobpro_2019_sources(cache_path.parent), cache_path)
 
     def get_cached_asset(self) -> pd.DataFrame:
         logging.info("French home-work flows already prepared. Reusing %s.", self.cache_path)
@@ -170,9 +169,8 @@ class FrenchWorkFlows(FileAsset):
         ].copy()
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
         flows, mapping = load_mobpro_2019(
-            data_folder, ["COMMUNE", "ARM", "DCFLT", "DCLT", "TRANS", "IPONDI"],
+            self.inputs["mobpro"]._get(), self.inputs["workplace_mapping"]._get(), ["COMMUNE", "ARM", "DCFLT", "DCLT", "TRANS", "IPONDI"],
         )
 
         flows["DCFLT"] = flows["DCFLT"].str.replace(".", "")

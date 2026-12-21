@@ -6,7 +6,7 @@ import pandas as pd
 import numpy as np
 
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 
 class CensusLocalizedIndividuals(FileAsset):
     
@@ -20,20 +20,6 @@ class CensusLocalizedIndividuals(FileAsset):
         file_name = "census_localized_individuals_" + region + ".parquet"
         cache_path = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee" / "census_localized_individuals" / file_name
 
-        super().__init__(inputs, cache_path)
-        
-    def get_cached_asset(self) -> pd.DataFrame:
-
-        logging.info("Census individual data already prepared. Reusing the file : " + str(self.cache_path))
-        individuals = pd.read_parquet(self.cache_path)
-
-        return individuals
-    
-    
-    def create_and_get_asset(self) -> pd.DataFrame:
-        
-        region = self.inputs["region"]
-        
         if region == "11":
             zone = "A"
             url = "https://www.data.gouv.fr/fr/datasets/r/30f90960-2839-4bc6-8f20-d5679832793d"
@@ -49,22 +35,27 @@ class CensusLocalizedIndividuals(FileAsset):
         else:
             zone = "E"
             url = "https://www.data.gouv.fr/fr/datasets/r/8b6cb882-5f1b-4f0d-890c-d78de3b4efa0"
+        inputs["zone"] = zone
+        inputs["archive"] = DownloadedFile(url, cache_path.parent / f"RP2019_INDCVIZ{zone}_csv.zip")
+        super().__init__(inputs, cache_path)
 
+    def get_cached_asset(self) -> pd.DataFrame:
+
+        logging.info("Census individual data already prepared. Reusing the file : " + str(self.cache_path))
+        individuals = pd.read_parquet(self.cache_path)
+
+        return individuals
     
-        folder = self.cache_path.parent
-        if folder.exists() is False:
-            os.mkdir(folder)
+
+    def create_and_get_asset(self) -> pd.DataFrame:
         
-        filename = f"RP2019_INDCVIZ{zone}_csv.zip"
-        output_path = self.cache_path.parent / filename
-            
-        download_file(url, output_path)
-        
-        with zipfile.ZipFile(output_path, "r") as zip_ref:
-            zip_ref.extractall(folder)
-            
-        unzipped_output_path = self.cache_path.parent / f"FD_INDCVIZ{zone}_2019.csv"
-        
+        archive_path = self.inputs["archive"]._get()
+        with zipfile.ZipFile(archive_path) as archive:
+            archive.extractall(archive_path.parent)
+
+        zone = self.inputs["zone"]
+        unzipped_output_path = archive_path.parent / f"FD_INDCVIZ{zone}_2019.csv"
+
         cols = {
             "NUMMI": str,
             "CANTVILLE": str,
@@ -144,7 +135,6 @@ class CensusLocalizedIndividuals(FileAsset):
         
         individuals.to_parquet(self.cache_path)
         
-        os.unlink(output_path)
         os.unlink(unzipped_output_path)
         
         return individuals

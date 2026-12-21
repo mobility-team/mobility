@@ -7,23 +7,29 @@ import pyarrow.parquet as pq
 from mobility.activities.shopping.countries.french_swiss_turnover import (
     FrenchSwissShoppingTurnover,
 )
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 
 
 class FrenchShoppingOpportunities:
     """French shopping opportunities."""
 
+    def __init__(self):
+        folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
+        self.establishments = DownloadedFile("https://www.data.gouv.fr/api/1/datasets/r/b532ef31-edd9-4017-adda-b077aa0d39e3", folder / "BPE24.parquet")
+        self.turnover = FrenchSwissShoppingTurnover()
+
+    @property
+    def sources(self):
+        return [self.establishments, self.turnover.source]
+
     def filter_by_local_admin_unit_id(
         self,
         local_admin_unit_ids: list[str],
     ) -> pd.DataFrame:
-        insee_data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
-        turnover = FrenchSwissShoppingTurnover()
+        turnover = self.turnover
         shops_turnover_ratio = turnover.prepare_shops_turnover_ratio()
 
-        url = "https://www.data.gouv.fr/api/1/datasets/r/b532ef31-edd9-4017-adda-b077aa0d39e3"
-        parquet_path = insee_data_folder / "BPE24.parquet"
-        download_file(url, parquet_path)
+        parquet_path = self.establishments._get()
 
         french_shops = pq.read_table(parquet_path).to_pandas()
         french_shops = french_shops.dropna(subset=["LONGITUDE"])
@@ -45,8 +51,6 @@ class FrenchShoppingOpportunities:
             shops_turnover = shops_turnover[
                 shops_turnover["local_admin_unit_id"].isin(local_admin_unit_ids)
             ].copy()
-
-        os.unlink(parquet_path)
 
         return shops_turnover
 

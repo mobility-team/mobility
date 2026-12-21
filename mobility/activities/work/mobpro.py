@@ -4,21 +4,24 @@ import zipfile
 
 import pandas as pd
 
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 
 
-def load_mobpro_2019(data_folder, columns, *, home_commune_codes=None):
+def mobpro_2019_sources(folder):
+    return {
+        "mobpro": DownloadedFile(
+            "https://www.data.gouv.fr/fr/datasets/r/f3f22487-22d0-45f4-b250-af36fc56ccd0",
+            folder / "rp2019-mobpro-csv.zip",
+        ),
+        "workplace_mapping": DownloadedFile(
+            "https://www.data.gouv.fr/fr/datasets/r/a3643a84-3190-44ad-b933-84fb25459dce",
+            folder / "insee_bfs_mapping.xlsx",
+        ),
+    }
+
+
+def load_mobpro_2019(archive_path, mapping_path, columns, *, home_commune_codes=None):
     """Read selected MOBPRO fields and the French-to-Swiss workplace mapping."""
-    archive_path = data_folder / "rp2019-mobpro-csv.zip"
-    mapping_path = data_folder / "insee_bfs_mapping.xlsx"
-    download_file(
-        "https://www.data.gouv.fr/fr/datasets/r/f3f22487-22d0-45f4-b250-af36fc56ccd0",
-        archive_path,
-    )
-    download_file(
-        "https://www.data.gouv.fr/fr/datasets/r/a3643a84-3190-44ad-b933-84fb25459dce",
-        mapping_path,
-    )
     dtypes = {column: float if column == "IPONDI" else str for column in columns}
     with zipfile.ZipFile(archive_path) as archive:
         member = next(

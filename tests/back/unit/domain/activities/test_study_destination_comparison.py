@@ -113,14 +113,19 @@ def test_unassigned_and_outside_selected_homes_are_reported():
 
 def test_mobsco_parser_keeps_unknown_destinations(monkeypatch, tmp_path):
     import zipfile
+
+    import mobility
     from mobility.activities.studies.countries import france
+    from mobility.runtime.assets import downloaded_file
 
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
     def download(url, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr("FD_MOBSCO_2020.csv", "COMMUNE;DCETUF;AGEREV10;IPONDI\n87085;87085;6;2.5\n87085;;11;1.5\n")
-    monkeypatch.setattr(france, "download_file", download)
-    flows = france.FrenchStudyFlows().create_and_get_asset()
+        return path
+    monkeypatch.setattr(downloaded_file, "download_file", download)
+    flows = mobility.batch(flows=mobility.outputs.asset(france.FrenchStudyFlows())).compute()["flows"]
     assert flows["n_students"].sum() == 4.0
     assert flows.loc[flows["local_admin_unit_id_to"].isna(), "n_students"].sum() == 1.5
 

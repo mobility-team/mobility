@@ -6,7 +6,7 @@ import re
 
 import pandas as pd
 
-from mobility.activities.work.mobpro import load_mobpro_2019
+from mobility.activities.work.mobpro import load_mobpro_2019, mobpro_2019_sources
 from mobility.runtime.assets.file_asset import FileAsset
 
 
@@ -67,7 +67,7 @@ class FrenchUsualWorkplaces(FileAsset):
         if not communes or any(not isinstance(code, str) or not re.fullmatch(r"fr-(?:\d{5}|2[AB]\d{3})", code) or code[3:] in ARRONDISSEMENTS for code in communes):
             raise ValueError("Select complete French communes using 2019 IDs, for example fr-87085; arrondissement IDs are not complete communes.")
         folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
-        super().__init__({"home_communes": communes, "version": 1}, {
+        super().__init__({"home_communes": communes, "version": 1, **mobpro_2019_sources(folder)}, {
             name: folder / f"usual_workplaces_2019_{name}.parquet"
             for name in ("pairs", "coverage", "unresolved")
         })
@@ -82,9 +82,8 @@ class FrenchUsualWorkplaces(FileAsset):
         return {"source": "INSEE MOBPRO", "year": 2019, "role": "reference", "unit": "weighted people"}
 
     def create_and_get_asset(self):
-        folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee"
         records, mapping = load_mobpro_2019(
-            folder, ["COMMUNE", "DCFLT", "DCLT", "IPONDI"],
+            self.inputs["mobpro"]._get(), self.inputs["workplace_mapping"]._get(), ["COMMUNE", "DCFLT", "DCLT", "IPONDI"],
             home_commune_codes={code[3:] for code in self.home_communes},
         )
         result = prepare_workplace_reference(records, mapping, self.home_communes)
