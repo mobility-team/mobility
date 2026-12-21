@@ -2,6 +2,7 @@
 
 import argparse
 import gc
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,13 +14,18 @@ from threading import Lock
 
 import mobility
 
-from benchmarks.cache import INPUT_FOLDERS, file_sha256
+from benchmarks.cache import INPUT_FOLDERS
 from benchmarks.cases import CASES
 from mobility.config import setup_ssl_truststore
 from mobility.spatial.osm.geofabrik_regions import GeofabrikRegions
 
 
 CI_RESTORE = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "ci_input_bundle.py"
+
+
+def file_sha256(path):
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
 
 
 def fetch_inputs(case_name: str, output: Path, *, gtfs_file: Path | None = None, ci_bundle: Path | None = None) -> None:

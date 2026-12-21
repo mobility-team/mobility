@@ -111,7 +111,7 @@ def prepare_case(case, cache, output, bundle):
     child_env["MOBILITY_SIMULATION_TRACE"] = str(output / "preparation-trace.jsonl")
     worker = [sys.executable, "-m", "benchmarks._worker", case, str(work / "inputs")]
 
-    preparation = ["stage and verify the input snapshot"]
+    preparation = ["stage the input snapshot"]
     if cache == "fresh":
         subprocess.run([*worker, "prepare", str(work)], env=child_env, check=True)
         preparation.append("prepare reusable case inputs")
