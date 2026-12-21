@@ -6,8 +6,8 @@ import pathlib
 
 import pandas as pd
 
+from mobility.population.swiss_municipalities import swiss_municipalities_workbook
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.assets.downloaded_file import DownloadedFile
 
 
 class SwissCityLegalPopulation(FileAsset):
