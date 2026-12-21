@@ -15,19 +15,17 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-@pytest.mark.parametrize("cache", [os.environ.get("MOBILITY_CODSPEED_CACHE", "fresh")])
-def test_gueret(benchmark, tmp_path, cache):
+def test_gueret(benchmark, tmp_path):
     bundle = Path(os.environ["MOBILITY_BENCHMARK_INPUTS"])
     output = Path(os.environ["MOBILITY_CODSPEED_OUTPUT"]) if "MOBILITY_CODSPEED_OUTPUT" in os.environ else tmp_path
     repetitions = count(1)
 
     def setup():
         path = output / f"round-{next(repetitions)}"
-        return (prepare_case("gueret", cache, path, bundle),), {}
+        return (prepare_case("gueret", path, bundle),), {}
 
     def target(run):
-        # Keep the same timing boundary as the local command. Finalize after the
-        # measurement so parsing the trace and checking cache behavior stays outside it.
+        # Parse the trace after CodSpeed finishes measuring the worker.
         elapsed[run.output] = measure_case(run)
         return elapsed[run.output]
 
@@ -41,5 +39,4 @@ def test_gueret(benchmark, tmp_path, cache):
         teardown=teardown,
         iterations=1,
         rounds=2,
-        warmup_rounds=int(cache == "fresh"),
     )

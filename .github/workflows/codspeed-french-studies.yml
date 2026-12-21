@@ -2,14 +2,6 @@ name: CodSpeed French study pilot
 
 on:
   workflow_dispatch:
-    inputs:
-      cache:
-        description: Starting cache state
-        type: choice
-        options:
-          - fresh
-          - cold
-        default: fresh
 
 jobs:
   gueret:
@@ -23,7 +15,6 @@ jobs:
       contents: read
       id-token: write
     env:
-      MOBILITY_CODSPEED_CACHE: ${{ inputs.cache }}
       POLARS_MAX_THREADS: 2
       OPENBLAS_NUM_THREADS: 1
       OMP_NUM_THREADS: 1
@@ -65,10 +56,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: gueret-${{ inputs.cache }}
+          name: gueret-cold
           path: |
             ${{ env.MOBILITY_CODSPEED_OUTPUT }}/*/run.json
-            ${{ env.MOBILITY_CODSPEED_OUTPUT }}/*/*trace.jsonl
+            ${{ env.MOBILITY_CODSPEED_OUTPUT }}/*/trace.jsonl
             ${{ env.MOBILITY_CODSPEED_OUTPUT }}/*/table_metadata.json
             ${{ env.MOBILITY_CODSPEED_OUTPUT }}/*/tables/*.parquet
           if-no-files-found: warn
