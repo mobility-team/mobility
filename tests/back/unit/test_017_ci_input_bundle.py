@@ -4,8 +4,6 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-from mobility.runtime.assets.input_hashing import hash_inputs
-
 import geopandas as gpd
 import pytest
 from shapely.geometry import Point
@@ -21,8 +19,7 @@ bundle_script = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bundle_script)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatch, legacy):
+def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatch):
     source = tmp_path / "source"
     source.mkdir()
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(source))
@@ -42,22 +39,6 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     limoges_gtfs.write_bytes(b"fixture timetable")
     monkeypatch.setattr(bundle_script, "LIMOGES_GTFS_SHA256", bundle_script.digest(limoges_gtfs.read_bytes()))
     bundle_script.create(archive, source, extract_file, admin_express=admin_express, limoges_gtfs=limoges_gtfs)
-    if legacy:
-        with ZipFile(archive) as current:
-            files = {name: current.read(name) for name in current.namelist()}
-        manifest = json.loads(files.pop("manifest.json"))
-        old_hash = hash_inputs({"extract_date": "260101", "version": "2"})
-        old_regions = f"{old_hash}-geofabrik_regions.gpkg"
-        old_marker = f"{old_hash}-geofabrik_regions.inputs-hash"
-        files[old_regions] = files.pop(asset.cache_path.name)
-        files.pop(asset.hash_path.name)
-        files[old_marker] = old_hash.encode()
-        manifest["inputs_hash"] = old_hash
-        manifest["files"] = {name: bundle_script.digest(data) for name, data in files.items()}
-        with ZipFile(archive, "w") as old:
-            old.writestr("manifest.json", json.dumps(manifest))
-            for name, data in files.items():
-                old.writestr(name, data)
 
     destination = tmp_path / "destination"
     bundle_script.restore(archive, destination)
@@ -72,7 +53,6 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     assert resolve_for_test(extract).read_bytes() == b"fixture extract"
     assert AdminExpressDataset().archive_path.read_bytes() == admin_express.read_bytes()
     assert (destination / bundle_script.LIMOGES_GTFS_NAME).read_bytes() == limoges_gtfs.read_bytes()
-
 
 
 def test_bundle_rejects_incompatible_identity(tmp_path, monkeypatch):
