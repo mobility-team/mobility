@@ -59,15 +59,3 @@ def survey_outputs(model):
         "immobility": mobility.outputs.immobility(model, **survey),
         "survey_coverage": mobility.outputs.survey_reference_population_coverage(model),
     }
-
-
-def prepare_french_inputs(model, **additional_inputs):
-    """Prepare reusable assets without requesting measured simulation results."""
-    # The free-flow costs output prepares routing inputs without advancing a day.
-    mobility.batch(
-        population=mobility.outputs.asset(model.population),
-        survey=mobility.outputs.asset(model.surveys[0]),
-        survey_coverage=mobility.outputs.survey_reference_population_coverage(model),
-        free_flow_costs=mobility.outputs.transport_costs(model, steps=1),
-        **additional_inputs,
-    ).compute()
