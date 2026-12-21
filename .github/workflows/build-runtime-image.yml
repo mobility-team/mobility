@@ -67,8 +67,8 @@ jobs:
         if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_quickstart) }}
         shell: bash
         run: |
-          curl --fail --location --retry 3 --output /tmp/mobility-ci-geofabrik-v4.zip https://github.com/mobility-team/mobility/releases/download/ci-inputs-v7/mobility-ci-geofabrik-v4.zip
-          echo "24050c2997e79a2b7c4b28adafd949a6fb49cbcbb9550b6a7843689d33b86128  /tmp/mobility-ci-geofabrik-v4.zip" | sha256sum --check
+          curl --fail --location --retry 3 --output /tmp/mobility-ci-inputs-v7.zip https://github.com/mobility-team/mobility/releases/download/ci-inputs-v7/mobility-ci-inputs-v7.zip
+          echo "24050c2997e79a2b7c4b28adafd949a6fb49cbcbb9550b6a7843689d33b86128  /tmp/mobility-ci-inputs-v7.zip" | sha256sum --check
 
       - name: Run quickstart
         if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.run_quickstart) }}
@@ -78,7 +78,7 @@ jobs:
             -e MOBILITY_PROJECT_DATA_FOLDER=/tmp/mobility-project \
             -v "${GITHUB_WORKSPACE}/examples:/app/examples:ro" \
             -v "${GITHUB_WORKSPACE}/.github/scripts/ci_input_bundle.py:/tmp/ci_input_bundle.py:ro" \
-            -v "/tmp/mobility-ci-geofabrik-v4.zip:/tmp/ci-inputs.zip:ro" \
+            -v "/tmp/mobility-ci-inputs-v7.zip:/tmp/ci-inputs.zip:ro" \
             -w /app \
             mobility-runtime:test \
             bash -lc "mkdir -p /tmp/mobility-data /tmp/mobility-project && python /tmp/ci_input_bundle.py restore /tmp/ci-inputs.zip /tmp/mobility-data && python examples/quickstart-fr-ci.py"
