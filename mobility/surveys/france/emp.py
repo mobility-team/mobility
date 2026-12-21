@@ -1,6 +1,7 @@
 import os
 import pathlib
 import logging
+import sys
 import zipfile
 import pandas as pd
 import numpy as np
@@ -88,15 +89,17 @@ class EMPMobilitySurvey(MobilitySurvey):
             None
         """
 
-        if dataset_path.exists() is False:
+        url = "https://www.data.gouv.fr/fr/datasets/r/4a97ce1d-4e7f-43fd-bac3-60a9cc2bc1b5"
+        download_file(url, dataset_path)
 
-            download_file(
-                "https://www.data.gouv.fr/fr/datasets/r/4a97ce1d-4e7f-43fd-bac3-60a9cc2bc1b5",
-                dataset_path
-            )
-
-            with zipfile.ZipFile(dataset_path, "r") as zip_ref:
-                zip_ref.extractall(dataset_path.parent)
+        # A restored raw archive may be available before its CSVs have been extracted.
+        with zipfile.ZipFile(dataset_path) as archive:
+            files = [dataset_path.parent / member for member in archive.namelist() if not member.endswith("/")]
+            if any(not file.is_file() for file in files):
+                archive.extractall(dataset_path.parent)
+        # Record the original CSVs that the survey parser will read.
+        for file in files:
+            sys.audit("mobility.download_file", url, file)
 
         return None
 

@@ -1,6 +1,7 @@
-"""Download the selected sources and record a benchmark input snapshot."""
+"""Capture the source files used by a benchmark case through Mobility's normal downloads."""
 
 import argparse
+import gc
 import json
 import os
 from pathlib import Path
@@ -8,131 +9,122 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from zipfile import BadZipFile, ZipFile
+from threading import Lock
 
 import mobility
 
-from benchmarks.cache import file_sha256, input_path
-from benchmarks.cases.sources import CASE_SOURCES, COMMON_SOURCES
+from benchmarks.cache import INPUT_FOLDERS, file_sha256
+from benchmarks.cases import CASES
 from mobility.config import setup_ssl_truststore
-from mobility.runtime.io.download_file import download_file
-from mobility.spatial.osm.geofabrik_extract import GeofabrikExtract
+from mobility.spatial.osm.geofabrik_regions import GeofabrikRegions
 
 
 CI_RESTORE = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "ci_input_bundle.py"
 
 
-def _download_extract(source, package):
-    # Resolve the cache name and marker using the Mobility revision in this checkout.
-    previous = os.environ.get("MOBILITY_PACKAGE_DATA_FOLDER")
-    os.environ["MOBILITY_PACKAGE_DATA_FOLDER"] = str(package)
-    try:
-        extract = GeofabrikExtract(source)
-        if extract.cache_path.exists():
-            raise FileExistsError(f"Benchmark input already staged: {extract.cache_path}")
-        mobility.batch(extract=mobility.outputs.asset(extract)).compute()
-        return [extract.cache_path, extract.hash_path]
-    finally:
-        if previous is None:
-            os.environ.pop("MOBILITY_PACKAGE_DATA_FOLDER", None)
-        else:
-            os.environ["MOBILITY_PACKAGE_DATA_FOLDER"] = previous
+def fetch_inputs(case_name: str, output: Path, *, gtfs_file: Path | None = None, ci_bundle: Path | None = None) -> None:
+    """Run the case once outside measurement and retain its downloaded sources."""
+    case = CASES[case_name]
+    timetable_name = getattr(case, "GTFS_FILENAME", None)
+    if timetable_name and gtfs_file is None:
+        raise ValueError(f"Case {case_name!r} needs a local GTFS archive supplied with --gtfs-file.")
+    if gtfs_file is not None and not timetable_name:
+        raise ValueError(f"Case {case_name!r} does not use a local GTFS archive.")
 
-
-def _copy_input(source, destination):
-    if destination.exists():
-        raise FileExistsError(f"Benchmark input already staged: {destination}")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, destination)
-
-
-def _stage_archive_members(download, output, folder, members):
-    paths = []
-    with ZipFile(download) as archive:
-        for member in members:
-            destination = output / input_path(f"{folder.as_posix()}/{member}")
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(member) as source, destination.open("xb") as file:
-                shutil.copyfileobj(source, file)
-            paths.append(destination)
-    return paths
-
-
-def fetch_inputs(case_name: str, output: Path, recipe_path: Path | None = None) -> None:
-    """Record the actual source checksums in a new bundle for this case."""
-    if recipe_path is None:
-        common, cases = COMMON_SOURCES, CASE_SOURCES
-    else:
-        recipe = json.loads(recipe_path.read_text(encoding="utf-8"))
-        if recipe.get("format") != 2:
-            raise ValueError(f"Unsupported input recipe format in {recipe_path}.")
-        common, cases = recipe.get("common", []), recipe.get("cases", {})
-    if case_name not in cases:
-        raise ValueError(f"No input sources for case {case_name!r}.")
-    entries = common + cases[case_name]
     output = output.resolve()
     output.mkdir(parents=True)
-
-    snapshots = []
-    package = output / "package"
+    previous_environment = os.environ.copy()
     try:
-        with TemporaryDirectory(prefix="mobility-fetch-") as temp:
-            for index, entry in enumerate(entries):
-                source = entry["source"]
-                if not isinstance(source, str) or not source.startswith("https://"):
-                    raise ValueError(f"Benchmark sources require an HTTPS URL: {source!r}.")
-                kind = entry.get("kind", "file")
-                if kind == "geofabrik_extract":
-                    paths = _download_extract(source, package)
-                elif kind == "ci_bundle":
-                    download = download_file(source, Path(temp) / f"source-{index}")
-                    # The standard restore validates the release manifest and cache identities.
-                    restored = Path(temp) / f"restored-{index}"
-                    subprocess.run([sys.executable, str(CI_RESTORE), "restore", str(download), str(restored)], check=True)
-                    paths = []
-                    for file in sorted(restored.rglob("*")):
-                        if file.is_file():
-                            if entry.get("regions_only") and not file.name.endswith((
-                                "-geofabrik_regions.gpkg", "-geofabrik_regions.inputs-hash",
-                            )):
-                                continue
-                            destination = package / file.relative_to(restored)
-                            _copy_input(file, destination)
-                            paths.append(destination)
-                elif kind == "file":
-                    destination = input_path(entry["path"])
-                    download = download_file(source, Path(temp) / f"source-{index}")
-                    _copy_input(download, output / destination)
-                    paths = [output / destination]
-                    if members := entry.get("archive_members"):
-                        paths.extend(_stage_archive_members(download, output, destination.parent, members))
-                else:
-                    raise ValueError(f"Unknown benchmark source kind {kind!r} for {source}.")
-                snapshots.extend(
-                    {"path": path.relative_to(output).as_posix(), "source": source, "sha256": file_sha256(path)}
-                    for path in paths
-                )
+        # Windows can hold temporary SQLite files open until their connections are collected.
+        with TemporaryDirectory(prefix="mobility-fetch-", ignore_cleanup_errors=True) as temp:
+            scratch = Path(temp).resolve()
+            package, project, inputs = (scratch / folder for folder in INPUT_FOLDERS)
+            for directory in (package, project, inputs):
+                directory.mkdir()
+            captured = {}
+            lock = Lock()
+            recording = False
 
-        (output / "manifest.json").write_text(
-            json.dumps({"format": 1, "cases": {case_name: snapshots}}, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+            def capture(source, path):
+                source_path = Path(path).resolve()
+                if not source_path.is_relative_to(scratch):
+                    return
+                relative = source_path.relative_to(scratch)
+                if not relative.parts or relative.parts[0] not in INPUT_FOLDERS:
+                    return
+                # Some adapters delete or replace downloaded archives after parsing them.
+                with lock:
+                    if relative not in captured:
+                        saved = output / relative
+                        saved.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source_path, saved)
+                        captured[relative] = {"source": str(source), "sha256": file_sha256(saved)}
+
+            def record_download(event, arguments):
+                if recording and event == "mobility.download_file":
+                    capture(*arguments)
+
+            region_source = "Geofabrik region boundaries"
+            if ci_bundle is not None:
+                subprocess.run([sys.executable, str(CI_RESTORE), "restore", str(ci_bundle.resolve()), str(package)],
+                               check=True)
+                region_source += f" from Mobility CI bundle SHA-256 {file_sha256(ci_bundle)}"
+            if gtfs_file is not None:
+                timetable = inputs / timetable_name
+                shutil.copyfile(gtfs_file, timetable)
+                capture(f"Local GTFS archive {gtfs_file.name}", timetable)
+
+            mobility.set_params(
+                package_data_folder_path=package,
+                project_data_folder_path=project,
+                r_packages=False,
+                track_project_cache=False,
+                logging_level="WARNING",
+            )
+            # Hooks cannot be removed, so enable capture only during this case run.
+            sys.addaudithook(record_download)
+            recording = True
+            try:
+                batch, _ = case.build_case(inputs)
+                batch.compute()
+            finally:
+                recording = False
+
+            # The region asset reads boundary responses directly, without download_file.
+            regions = GeofabrikRegions()
+            if not regions.is_update_needed():
+                for path in (regions.cache_path, regions.hash_path):
+                    capture(region_source, path)
+
+            if not captured:
+                raise ValueError(f"Case {case_name!r} did not use any capturable source files.")
+            entries = [{"path": path.as_posix(), **data} for path, data in sorted(captured.items())]
+            (output / "manifest.json").write_text(
+                json.dumps({"format": 1, "cases": {case_name: entries}}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            gc.collect()
     except Exception:
         shutil.rmtree(output, ignore_errors=True)
         raise
+    finally:
+        for key in os.environ.keys() - previous_environment.keys():
+            del os.environ[key]
+        os.environ.update(previous_environment)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", required=True, help="Name in the input recipe")
+    parser.add_argument("--case", choices=CASES, required=True)
     parser.add_argument("--output", type=Path, required=True, help="New input bundle directory")
-    parser.add_argument("--recipe", type=Path, help="Optional JSON recipe replacing the default source list")
+    parser.add_argument("--gtfs-file", type=Path, help="Local GTFS archive for a transit case")
+    parser.add_argument("--ci-bundle", type=Path, help="Optional local Mobility CI input archive")
     parser.add_argument("--use-truststore", action="store_true", help="Use the machine's TLS certificate store")
     args = parser.parse_args()
     try:
         setup_ssl_truststore(inject_into_ssl=args.use_truststore)
-        fetch_inputs(args.case, args.output, args.recipe)
-    except (OSError, ValueError, KeyError, BadZipFile, subprocess.CalledProcessError) as error:
+        fetch_inputs(args.case, args.output, gtfs_file=args.gtfs_file, ci_bundle=args.ci_bundle)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Could not prepare benchmark inputs: {error}\n")
 
 

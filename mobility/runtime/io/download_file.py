@@ -41,8 +41,10 @@ def download_file(url, path, max_retries=3, timeout=(10, 120), raise_on_error=Tr
     temp_path = path.parent / f"{path.name}.part"
     path.parent.mkdir(parents=True, exist_ok=True)
 
+    # Source observers can record either reused or newly downloaded files.
     if path.exists():
         logging.info("Reusing already downloaded file at : " + str(path) + ".")
+        sys.audit("mobility.download_file", url, path)
         return path
 
     if temp_path.exists():
@@ -130,6 +132,8 @@ def download_file(url, path, max_retries=3, timeout=(10, 120), raise_on_error=Tr
 
         logging.warning(log_message, url, max_retries + 1, req_err)
 
+    if path.is_file():
+        sys.audit("mobility.download_file", url, path)
     return path
 
 

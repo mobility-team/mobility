@@ -11,11 +11,11 @@ INPUT_FOLDERS = ("package", "project", "inputs")
 
 
 def input_path(path):
-    """Validate a relative path used for inputs in a recipe or a snapshot."""
+    """Validate a relative path used for an input snapshot."""
     parts = path.split("/") if isinstance(path, str) else []
     if (len(parts) < 2 or parts[0] not in INPUT_FOLDERS
             or any(part in {"", ".", ".."} or "\\" in part or ":" in part for part in parts)):
-        raise ValueError(f"Invalid pinned file path {path!r}.")
+        raise ValueError(f"Invalid snapshot file path {path!r}.")
     return Path(*parts)
 
 
@@ -25,7 +25,7 @@ def file_sha256(path):
 
 
 def stage_inputs(bundle: Path, case_name: str, run_dir: Path) -> dict:
-    """Copy the pinned files for a case into three new, isolated data folders.
+    """Copy the snapshot files for a case into three new, isolated data folders.
 
     Bundle paths start with ``package``, ``project`` or ``inputs`` and are
     relative to both the source bundle and the run directory. The caller adds
@@ -41,27 +41,27 @@ def stage_inputs(bundle: Path, case_name: str, run_dir: Path) -> dict:
     cases = manifest.get("cases")
     files = cases.get(case_name) if isinstance(cases, dict) else None
     if not isinstance(files, list) or not files:
-        raise ValueError(f"No pinned files for case {case_name!r} in {manifest_path}.")
+        raise ValueError(f"No snapshot files for case {case_name!r} in {manifest_path}.")
 
     sources = {}
     provenance = {}
     seen_paths = set()
     for entry in files:
         if not isinstance(entry, dict):
-            raise ValueError(f"Invalid pinned file entry for case {case_name!r} in {manifest_path}.")
+            raise ValueError(f"Invalid snapshot file entry for case {case_name!r} in {manifest_path}.")
         path = entry.get("path")
         relative = input_path(path)
         if path.casefold() in seen_paths:
-            raise ValueError(f"Duplicate pinned file path {path!r} in {manifest_path}.")
+            raise ValueError(f"Duplicate snapshot file path {path!r} in {manifest_path}.")
         sha256, source = entry.get("sha256"), entry.get("source")
         if (not isinstance(sha256, str) or re.fullmatch(r"[0-9a-f]{64}", sha256) is None
                 or not isinstance(source, str) or not source.strip()):
-            raise ValueError(f"Pinned file {path!r} needs a SHA-256 checksum and a source in {manifest_path}.")
+            raise ValueError(f"Snapshot file {path!r} needs a SHA-256 checksum and a source in {manifest_path}.")
         source_path = (bundle / relative).resolve()
         if not source_path.is_relative_to(bundle):
-            raise ValueError(f"Pinned file {path!r} points outside the bundle {bundle}.")
+            raise ValueError(f"Snapshot file {path!r} points outside the bundle {bundle}.")
         if not source_path.is_file():
-            raise FileNotFoundError(f"Missing pinned file {path!r} in benchmark bundle {bundle}.")
+            raise FileNotFoundError(f"Missing snapshot file {path!r} in benchmark bundle {bundle}.")
         seen_paths.add(path.casefold())
         sources[path] = {"sha256": sha256, "source": source}
         if relative.suffix != ".inputs-hash":
@@ -91,7 +91,7 @@ def stage_inputs(bundle: Path, case_name: str, run_dir: Path) -> dict:
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(bundle / path, destination)
             if file_sha256(destination) != metadata["sha256"]:
-                raise ValueError(f"Checksum mismatch for pinned file {path!r} in {bundle}.")
+                raise ValueError(f"Checksum mismatch for snapshot file {path!r} in {bundle}.")
     except (OSError, ValueError):
         for path in created:
             shutil.rmtree(path, ignore_errors=True)
