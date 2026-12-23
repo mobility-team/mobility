@@ -63,7 +63,7 @@ def test_failed_partial_runs_efforts_and_cli(tmp_path):
         write_scorecard(root)
     text = (before / 'scorecard.md').read_text(encoding='utf-8')
     assert '| case | 1 | 2 / 3 | 15 (10–20; n=2) | 1.5 (1–2; n=2) |' in text
-    assert '2 GiB' in text and '1 GiB·minutes' in text
+    assert '2 GiB | 1 GiB·minutes' in text.split('## Failed runs')[0]
     assert 'partial' in text and 'Detailed coverage' in text
     assert 'inputs across effort' not in text
     assert '- case: differ.' in text

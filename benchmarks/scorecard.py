@@ -143,8 +143,8 @@ def write_scorecard(root: Path):
              'Medians use successful runs. Ranges are unavailable for one observation. Gaps are model minus reference. Share gaps are in percentage points.',
              'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility.', '',
              '## First result and simulation', '',
-             '| Case | Steps | Successful / total | First result (seconds) | Simulation (seconds) |',
-             '| --- | --- | --- | --- | --- |']
+             '| Case | Steps | Successful / total | First result (seconds) | Simulation (seconds) | CPU-seconds | Peak RAM | Integrated RAM | Peak disk growth | Integrated disk growth |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     groups = aggregate(rows)
     efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in manifests}, key=effort_key)
     for case, steps in efforts:
@@ -158,7 +158,13 @@ def write_scorecard(root: Path):
                 cells.append(f'{_format(med)} ({spread}; n={n})')
             else:
                 cells.append('Unavailable')
-        lines.append(f"| {_cell(case)} | {_cell(steps)} | {sum(bool(r.get('status', {}).get('success')) for r in matching)} / {len(matching)} | {cells[0]} | {cells[1]} |")
+        totals = {key[4]: summary["value"][0] for key, summary in groups.items()
+                  if key[:4] == (case, steps, "resource", "total")}
+        for indicator in ("cpu_seconds", "memory_peak_bytes", "memory_byte_seconds",
+                          "disk_peak_bytes", "disk_byte_seconds"):
+            cells.append(_display(totals.get(indicator), "resource", indicator))
+        successes = sum(bool(run.get("status", {}).get("success")) for run in matching)
+        lines.append(f"| {_cell(case)} | {_cell(steps)} | {successes} / {len(matching)} | " + " | ".join(cells) + " |")
     lines += ['', '## Failed runs', '', '| Case | Steps | Phase | Count |', '| --- | --- | --- | ---: |']
     failures = defaultdict(int)
     for run in manifests:
@@ -175,11 +181,12 @@ def write_scorecard(root: Path):
         identities = [input_identity(r) for r in manifests if str(r.get('benchmark', {}).get('case', 'unknown')) == case]
         state = 'unknown' if None in identities else ('differ' if len(set(identities)) > 1 else 'match')
         lines.append(f'- {_cell(case)}: {state}.')
-    lines += ['', '## Table metadata', '']
-    for run in manifests:
-        metadata = (run.get('study') or {}).get('table_metadata')
-        if metadata:
-            lines.append(f"- {_cell(run.get('benchmark', {}))}: {_cell(json.dumps(metadata, ensure_ascii=False, sort_keys=True))}")
+    metadata = {json.dumps(run.get("study", {}).get("table_metadata"), sort_keys=True, ensure_ascii=False)
+                for run in manifests if run.get("study", {}).get("table_metadata")}
+    if metadata:
+        lines += ["", "## Table metadata", ""]
+        for entry in sorted(metadata):
+            lines.append("- " + ", ".join(f"{_cell(k)} = {_cell(v)}" for k, v in json.loads(entry).items()))
     lines += ['', '## Main indicators and resources', '',
              'Detailed coverage and workplace rows are in [scorecard.parquet](scorecard.parquet). Each row links to its run manifest and includes total and simulation seconds.', '',
              '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Model median (range; n) | Reference median (range; n) | Gap median (range; n) |',
@@ -195,6 +202,9 @@ def write_scorecard(root: Path):
         others = []
         for field in ('reference', 'gap'):
             midpoint, lower, upper, count = summary[field]
+            if not count:
+                others.append("Unavailable" if key[2] == "fit" else "")
+                continue
             interval = f'{_format(lower)}–{_format(upper)}' if count > 1 else 'spread unavailable'
             others.append(f'{_format(midpoint)} ({interval}; {count})')
         cells = [*key, f'{display(med)} ({spread}; {n})', *others]
