@@ -139,7 +139,13 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
             env["checkout_revision"] = checked_out
             phase("tool_install", execute + ["bash", "-c",
                   "curl -fsSL https://pixi.sh/install.sh -o /tmp/install-pixi.sh && bash /tmp/install-pixi.sh"])
-            phase("dependencies", pixi + ["install"])
+            # Several native packages build concurrently. Give them one ready toolchain
+            # so their build backends do not install Rust over each other.
+            phase("rust_setup", execute + ["bash", "-c",
+                  "curl -fsSL https://sh.rustup.rs -o /tmp/install-rust.sh && "
+                  "sh /tmp/install-rust.sh -y --profile minimal --no-modify-path"])
+            phase("dependencies", work + ["bash", "-c",
+                  "source /root/.cargo/env && /root/.pixi/bin/pixi install"])
             # A fresh home directory otherwise prompts for interactive confirmation.
             setup = (
                 "import mobility; mobility.set_params("
