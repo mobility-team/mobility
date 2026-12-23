@@ -8,27 +8,34 @@ import pandas as pd
 from mobility.activities.shopping.countries.french_swiss_turnover import (
     FrenchSwissShoppingTurnover,
 )
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 from mobility.spatial.local_admin_units import LocalAdminUnits
 
 
 class SwissShoppingOpportunities:
     """Swiss shopping opportunities."""
 
+    def __init__(self):
+        folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs"
+        self.establishments = DownloadedFile("https://dam-api.bfs.admin.ch/hub/api/dam/assets/32258837/master", folder / "ag-b-00.03-22-STATENT2022.zip")
+        self.turnover = FrenchSwissShoppingTurnover()
+
+    @property
+    def sources(self):
+        return [self.establishments, self.turnover.source]
+
     def filter_by_local_admin_unit_id(
         self,
         local_admin_unit_ids: list[str],
     ) -> pd.DataFrame:
-        bfs_data_folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "bfs"
-        turnover = FrenchSwissShoppingTurnover()
+        turnover = self.turnover
         shops_turnover_ratio = turnover.prepare_shops_turnover_ratio()
         insee_to_naf = turnover.prepare_insee_to_naf()
         noga_to_naf = turnover.prepare_noga_to_naf()
 
-        url_statent = "https://dam-api.bfs.admin.ch/hub/api/dam/assets/32258837/master"
-        statent_zip_path = bfs_data_folder / "ag-b-00.03-22-STATENT2022.zip"
-        download_file(url_statent, statent_zip_path)
+        statent_zip_path = self.establishments._get()
 
+        bfs_data_folder = statent_zip_path.parent
         with zipfile.ZipFile(statent_zip_path, "r") as zip_ref:
             zip_ref.extractall(bfs_data_folder)
 
@@ -102,7 +109,6 @@ class SwissShoppingOpportunities:
         shops_turnover = pd.DataFrame(shops_turnover.drop(columns="geometry"))
         shops_turnover = shops_turnover[["local_admin_unit_id", "naf_id", "lon", "lat", "turnover"]]
 
-        os.unlink(statent_zip_path)
         os.unlink(statent_path)
 
         return shops_turnover

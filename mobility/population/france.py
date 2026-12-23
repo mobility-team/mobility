@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from mobility.runtime.assets.file_asset import FileAsset
-from mobility.runtime.io.download_file import download_file
+from mobility.runtime.assets.downloaded_file import DownloadedFile
 from mobility.spatial.admin_units import FrenchAdminUnits
 
 
@@ -18,25 +18,25 @@ class FrenchCityLegalPopulation(FileAsset):
     """French legal population by local admin unit."""
 
     def __init__(self):
-        inputs = {}
         cache_path = (
             pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"])
             / "insee"
             / "legal_populations"
             / "french_city_legal_population.parquet"
         )
-        super().__init__(inputs, cache_path)
+        source = DownloadedFile(
+            "https://www.data.gouv.fr/fr/datasets/r/1443e7dc-3e22-4961-aad6-84fdb2c9d429",
+            cache_path.parent / "city_legal_populations.zip",
+        )
+        super().__init__({"source": source}, cache_path)
 
     def get_cached_asset(self) -> pd.DataFrame:
         logging.info("French legal populations already prepared. Reusing the file : " + str(self.cache_path))
         return pd.read_parquet(self.cache_path)
 
     def create_and_get_asset(self) -> pd.DataFrame:
-        url = "https://www.data.gouv.fr/fr/datasets/r/1443e7dc-3e22-4961-aad6-84fdb2c9d429"
-        folder = pathlib.Path(os.environ["MOBILITY_PACKAGE_DATA_FOLDER"]) / "insee" / "legal_populations"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / "city_legal_populations.zip"
-        download_file(url, path)
+        path = self.inputs["source"]._get()
+        folder = path.parent
 
         with zipfile.ZipFile(path, "r") as zip_ref:
             zip_ref.extractall(folder)

@@ -1,14 +1,12 @@
 # CI input bundle
 
-The CI input bundle helps tests run when Geofabrik is unavailable. It contains
-region boundaries and the Limousin OpenStreetMap extract for 2026-01-01.
-Other external data is not included, so some tests still need the network.
+The CI input bundle provides Geofabrik region boundaries, the Limousin
+OpenStreetMap extract dated 2026-01-01, ADMIN EXPRESS boundaries and a Limoges
+GTFS archive. Some tests also download other sources.
 
-CI downloads the bundle from a GitHub release and checks it before putting the
-files in Mobility's data folder. The current bundle is `ci-inputs-geofabrik-v4`,
-generated on 2026-11-23 from Geofabrik data. The Limousin extract was
-checked against Geofabrik's published MD5 checksum. Source: Geofabrik and
-OpenStreetMap contributors.
+CI verifies the published checksum before restoring the bundle into Mobility's
+data folder. The current [v7 release](https://github.com/mobility-team/mobility/releases/tag/ci-inputs-v7)
+repackages the same source files as v6 with the current cache identities.
 
 ## When to make a new bundle
 
@@ -25,14 +23,17 @@ the bundle; the extract date comes from Mobility's code.
 
 A maintainer with release permissions can follow these steps from the Mobility
 revision being tested. You need Pixi and a connection to Geofabrik. The example
-uses `v5`; choose a new version each time.
+uses `v8`; choose a new version each time.
 
 1. Create the bundle, restore it to a test folder, and calculate its checksum:
 
    ```sh
-   pixi run python .github/scripts/ci_input_bundle.py create mobility-ci-geofabrik-v5.zip --osm-extract /path/to/limousin-260101.osm.pbf
-   pixi run python .github/scripts/ci_input_bundle.py restore mobility-ci-geofabrik-v5.zip /tmp/mobility-ci-v5-check
-   pixi run python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('mobility-ci-geofabrik-v5.zip').read_bytes()).hexdigest())"
+   pixi run python .github/scripts/ci_input_bundle.py create mobility-ci-inputs-v8.zip \
+     --osm-extract /path/to/limousin-260101.osm.pbf \
+     --admin-express /path/to/admin-express.7z \
+     --limoges-gtfs /path/to/limoges.zip
+   pixi run python .github/scripts/ci_input_bundle.py restore mobility-ci-inputs-v8.zip /tmp/mobility-ci-v8-check
+   pixi run python -c "import hashlib; from pathlib import Path; print(hashlib.sha256(Path('mobility-ci-inputs-v8.zip').read_bytes()).hexdigest())"
    ```
 
    Download the dated Limousin extract and compare its checksum with Geofabrik's
@@ -47,11 +48,11 @@ uses `v5`; choose a new version each time.
    placeholders with the tested commit and date:
 
    ```sh
-   gh release create ci-inputs-geofabrik-v5 mobility-ci-geofabrik-v5.zip --target COMMIT --prerelease --title "CI inputs: Geofabrik regions v5" --notes "Generated YYYY-MM-DD with Mobility COMMIT; extract date 2026-01-01. Source: Geofabrik / OpenStreetMap contributors. Includes the Limousin extract."
+   gh release create ci-inputs-v8 mobility-ci-inputs-v8.zip --target COMMIT --prerelease --title "CI inputs v8" --notes "Generated YYYY-MM-DD with Mobility COMMIT; extract date 2026-01-01. Source: Geofabrik / OpenStreetMap contributors. Includes the Limousin extract."
    ```
 
 3. Update the bundle URL, filename and checksum in both
-   `.github/workflows/test-reusable.yml` and
+   `.github/workflows/test-suite.yml` and
    `.github/workflows/build-runtime-image.yml`. Update the version and date in
    this guide, run the bundle unit tests, and check both CI jobs.
 

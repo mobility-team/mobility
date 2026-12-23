@@ -25,7 +25,7 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(source))
     asset = GeofabrikRegions()
     gpd.GeoDataFrame(
-        {"url": [f"https://example.test/{i}-260101.osm.pbf" for i in range(23)]},
+        {"url": [url.removesuffix(".poly") + "-260101.osm.pbf" for url in asset.inputs["boundary_urls"]]},
         geometry=[Point(i, i) for i in range(23)], crs=4326,
     ).to_file(asset.cache_path)
     asset.update_hash(asset.inputs_hash)
@@ -39,6 +39,7 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     limoges_gtfs.write_bytes(b"fixture timetable")
     monkeypatch.setattr(bundle_script, "LIMOGES_GTFS_SHA256", bundle_script.digest(limoges_gtfs.read_bytes()))
     bundle_script.create(archive, source, extract_file, admin_express=admin_express, limoges_gtfs=limoges_gtfs)
+
     destination = tmp_path / "destination"
     bundle_script.restore(archive, destination)
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(destination))
@@ -52,7 +53,6 @@ def test_bundle_restores_a_usable_cache_without_downloading(tmp_path, monkeypatc
     assert resolve_for_test(extract).read_bytes() == b"fixture extract"
     assert AdminExpressDataset().archive_path.read_bytes() == admin_express.read_bytes()
     assert (destination / bundle_script.LIMOGES_GTFS_NAME).read_bytes() == limoges_gtfs.read_bytes()
-
 
 
 def test_bundle_rejects_incompatible_identity(tmp_path, monkeypatch):
