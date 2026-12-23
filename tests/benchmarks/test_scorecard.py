@@ -64,10 +64,14 @@ def test_failed_partial_runs_efforts_and_cli(tmp_path):
     text = (before / 'scorecard.md').read_text(encoding='utf-8')
     assert '| case | 1 | 2 / 3 | 15 (10–20; n=2) | 1.5 (1–2; n=2) |' in text
     assert '2 GiB' in text and '1 GiB·minutes' in text
-    assert 'partial' in text and '(table unavailable)' in text
+    assert 'partial' in text and 'Detailed coverage' in text
+    assert 'inputs across effort' not in text
+    assert '- case: differ.' in text
     fit = pl.read_parquet(before / 'scorecard.parquet').filter(pl.col('kind') == 'fit')
     assert fit.filter(pl.col('value').is_null()).height == 3
     assert fit.filter(pl.col('value') == 10).height == 1
+    assert fit.filter(pl.col('value') == 10)['total_seconds'][0] == 10
+    assert fit.filter(pl.col('value') == 10)['run_manifest'][0] == '1/run.json'
     output = tmp_path / 'compared'
     subprocess.run([sys.executable, '-m', 'benchmarks.compare', '--baseline', str(before),
                     '--candidate', str(after), '--output', str(output)], check=True)
@@ -75,3 +79,41 @@ def test_failed_partial_runs_efforts_and_cli(tmp_path):
     assert 'inputs across effort levels for case: differ' in comparison
     assert 'spread unavailable' in comparison
     assert '15 (10–20; n=2)' in comparison
+
+
+def test_numeric_step_order_and_environment_revision(tmp_path):
+    roots = [tmp_path / 'before', tmp_path / 'after']
+    for root in roots:
+        for steps in (10, 2, 5):
+            run = root / str(steps)
+            run.mkdir(parents=True)
+            manifest = {'format_version': 1, 'benchmark': {'case': 'case', 'steps': steps, 'revision': root.name},
+                        'status': {'success': False, 'phase': 'simulation'},
+                        'environment': {'revision': root.name, 'os': 'same'}}
+            (run / 'run.json').write_text(json.dumps(manifest), encoding='utf-8')
+        write_scorecard(root)
+    text = (roots[0] / 'scorecard.md').read_text(encoding='utf-8')
+    assert text.index('| case | 2 |') < text.index('| case | 5 |') < text.index('| case | 10 |')
+    assert '| case | 2 | simulation | 1 |' in text
+    compare(*roots, tmp_path / 'comparison')
+    comparison = (tmp_path / 'comparison' / 'comparison.md').read_text(encoding='utf-8')
+    assert 'environment: match' in comparison
+    assert 'inputs: unknown' in comparison
+    assert comparison.index('case, 2 steps') < comparison.index('case, 5 steps') < comparison.index('case, 10 steps')
+
+
+def test_coverage_totals_keep_missing_counts(tmp_path):
+    run = tmp_path / 'one'
+    (run / 'tables').mkdir(parents=True)
+    manifest = {'format_version': 1, 'benchmark': {'case': 'case', 'steps': 2},
+                'status': {'success': True}, 'study': {'tables': {'survey_coverage': {
+                    'keys': ['home_zone_id'], 'model_columns': ['exact', 'missing'], 'units': 'people'}}}}
+    (run / 'run.json').write_text(json.dumps(manifest), encoding='utf-8')
+    pl.DataFrame({'home_zone_id': ['a', 'b'], 'exact': [2, 3], 'missing': [1, None]}).write_parquet(
+        run / 'tables' / 'survey_coverage.parquet')
+    write_scorecard(tmp_path)
+    rows = pl.read_parquet(tmp_path / 'scorecard.parquet').filter(pl.col('scope') == 'All zones')
+    assert rows.filter(pl.col('indicator') == 'exact')['value'][0] == 5
+    assert rows.filter(pl.col('indicator') == 'missing')['value'][0] is None
+    text = (tmp_path / 'scorecard.md').read_text(encoding='utf-8')
+    assert 'All zones' in text and 'home_zone_id' not in text

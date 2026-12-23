@@ -31,6 +31,24 @@ def _display(value, kind, indicator):
     return _format(value)
 
 
+def effort_key(effort):
+    case, steps = effort
+    try:
+        return case, 0, int(steps)
+    except (TypeError, ValueError):
+        return case, 1, str(steps)
+
+
+def input_identity(run):
+    study = run.get('study') or {}
+    files = run.get('sources')
+    population = study.get('population_groups_sha256')
+    if not files or not population or any(not item.get('sha256') for item in files):
+        return None
+    return json.dumps({'files': sorted(files, key=lambda item: item.get('path', '')),
+                       'population_groups_sha256': population}, sort_keys=True)
+
+
 def collect(root: Path):
     """Read run manifests and return long-form observations and manifests."""
     rows, manifests = [], []
@@ -42,7 +60,10 @@ def collect(root: Path):
         benchmark = run.get('benchmark', {})
         common = {'case': str(benchmark.get('case', 'unknown')), 'run': path.parent.name,
                   'repetition': str(benchmark.get('repetition', 'unknown')),
-                  'steps': str(benchmark.get('steps', 'unknown'))}
+                  'steps': str(benchmark.get('steps', 'unknown')),
+                  'run_manifest': f'{path.parent.name}/run.json',
+                  'total_seconds': _number((run.get('timings') or {}).get('total')),
+                  'simulation_seconds': _number((run.get('timings') or {}).get('simulation'))}
         if not run.get('status', {}).get('success', False):
             continue
         for name, value in run.get('timings', {}).items():
@@ -79,6 +100,16 @@ def collect(root: Path):
                                  'scope': scope, 'unit': units.get(indicator, '') if isinstance(units, dict) else units,
                                  'source_role': meta.get('source_role') or '', 'value': value, 'reference': reference,
                                  'gap': (value - reference) * (100 if share else 1) if value is not None and reference is not None else None})
+            if name == 'survey_coverage':
+                # Zone counts partition the study population; do not treat missing counts as zero.
+                for indicator in meta.get('model_columns', []):
+                    values = [_number(value) for value in table[indicator].to_list()]
+                    units = meta.get('units', '')
+                    rows.append({**common, 'kind': 'fit', 'table': name, 'indicator': indicator,
+                                 'scope': 'All zones', 'unit': units.get(indicator, '') if isinstance(units, dict) else units,
+                                 'source_role': meta.get('source_role') or '',
+                                 'value': sum(values) if values and all(value is not None for value in values) else None,
+                                 'reference': None, 'gap': None})
     return rows, manifests
 
 
@@ -88,7 +119,7 @@ def aggregate(rows):
         key = tuple(row[k] for k in ('case', 'steps', 'kind', 'table', 'indicator', 'scope', 'unit', 'source_role'))
         groups[key].append(row)
     result = {}
-    for key, observations in sorted(groups.items()):
+    for key, observations in sorted(groups.items(), key=lambda item: (effort_key(item[0][:2]), item[0][2:])):
         summaries = {}
         for field in ('value', 'reference', 'gap'):
             values = [r[field] for r in observations if r[field] is not None]
@@ -104,17 +135,18 @@ def write_scorecard(root: Path):
     root.mkdir(parents=True, exist_ok=True)
     schema = {'case': pl.String, 'run': pl.String, 'repetition': pl.String, 'steps': pl.String, 'kind': pl.String,
               'table': pl.String, 'indicator': pl.String, 'scope': pl.String, 'unit': pl.String,
-              'source_role': pl.String, 'value': pl.Float64, 'reference': pl.Float64, 'gap': pl.Float64}
+              'source_role': pl.String, 'value': pl.Float64, 'reference': pl.Float64, 'gap': pl.Float64,
+              'run_manifest': pl.String, 'total_seconds': pl.Float64, 'simulation_seconds': pl.Float64}
     pl.DataFrame(rows, schema=schema).write_parquet(root / 'scorecard.parquet')
     successful = sum(bool(run.get('status', {}).get('success')) for run in manifests)
     lines = ['# Benchmark scorecard', '', f'Successful runs: {successful} / {len(manifests)}.', '',
              'Medians use successful runs. Ranges are unavailable for one observation. Gaps are model minus reference; share gaps are in percentage points.',
-             'EMP is a model input, so its agreement measures fit to that input. MOBPRO workplace flows are a reference related to the census job counts used by the model.', '',
+             'EMP agreement is fit to a model input. MOBPRO workplace flows are scaled to the employed-resident total from the longest work stop; they are related to the census job counts used by the model.', '',
              '## First result and simulation', '',
              '| Case | Steps | Successful / total | First result (seconds) | Simulation (seconds) |',
              '| --- | --- | --- | --- | --- |']
     groups = aggregate(rows)
-    efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in manifests})
+    efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in manifests}, key=effort_key)
     for case, steps in efforts:
         matching = [r for r in manifests if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
         cells = []
@@ -127,15 +159,34 @@ def write_scorecard(root: Path):
             else:
                 cells.append('Unavailable')
         lines.append(f"| {_cell(case)} | {_cell(steps)} | {sum(bool(r.get('status', {}).get('success')) for r in matching)} / {len(matching)} | {cells[0]} | {cells[1]} |")
+    lines += ['', '## Failed runs', '', '| Case | Steps | Phase | Count |', '| --- | --- | --- | ---: |']
+    failures = defaultdict(int)
+    for run in manifests:
+        status = run.get('status') or {}
+        if not status.get('success'):
+            benchmark = run.get('benchmark') or {}
+            failures[(str(benchmark.get('case', 'unknown')), str(benchmark.get('steps', 'unknown')), str(status.get('phase') or 'unknown'))] += 1
+    for (case, steps, phase), count in sorted(failures.items(), key=lambda item: (effort_key(item[0][:2]), item[0][2])):
+        lines.append(f'| {_cell(case)} | {_cell(steps)} | {_cell(phase)} | {count} |')
+    if not failures:
+        lines.append('| None | | | 0 |')
+    lines += ['', '## Input identity across efforts', '']
+    for case in sorted({case for case, _ in efforts}):
+        identities = [input_identity(r) for r in manifests if str(r.get('benchmark', {}).get('case', 'unknown')) == case]
+        state = 'unknown' if None in identities else ('differ' if len(set(identities)) > 1 else 'match')
+        lines.append(f'- {_cell(case)}: {state}.')
     lines += ['', '## Table metadata', '']
     for run in manifests:
         metadata = (run.get('study') or {}).get('table_metadata')
         if metadata:
             lines.append(f"- {_cell(run.get('benchmark', {}))}: {_cell(json.dumps(metadata, ensure_ascii=False, sort_keys=True))}")
-    lines += ['', '## All indicators', '',
+    lines += ['', '## Main indicators and resources', '',
+             'Detailed coverage and workplace rows are in [scorecard.parquet](scorecard.parquet). Each row links to its run manifest and includes total and simulation seconds.', '',
              '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Model median (range; n) | Reference median (range; n) | Gap median (range; n) |',
              '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for key, summary in groups.items():
+        if key[2] == 'fit' and ((key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs' or key[5] == '(table unavailable)'):
+            continue
         med, low, high, n = summary['value']
         display = lambda value: _display(value, key[2], key[4])
         spread = f'{display(low)}–{display(high)}' if n > 1 else 'spread unavailable'

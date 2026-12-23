@@ -4,7 +4,20 @@ import argparse
 import json
 from pathlib import Path
 
-from benchmarks.scorecard import aggregate, collect, _cell, _display, _format
+from benchmarks.scorecard import aggregate, collect, effort_key, input_identity, _cell, _display, _format
+
+
+def _environment(run):
+    environment = run.get('environment') or {}
+    return {key: value for key, value in environment.items() if key not in ('revision', 'thread_settings')}
+
+
+def _state(left, right):
+    if not left or not right or any(value is None or value == {} or value == [] for value in left + right):
+        return 'unknown'
+    before = {json.dumps(value, sort_keys=True) for value in left}
+    after = {json.dumps(value, sort_keys=True) for value in right}
+    return 'match' if before == after and len(before) == 1 else 'differ'
 
 
 def compare(baseline: Path, candidate: Path, output: Path):
@@ -18,34 +31,37 @@ def compare(baseline: Path, candidate: Path, output: Path):
     lines = ['# Benchmark comparison', '',
              f"Successful runs: baseline {sum(bool(r.get('status', {}).get('success')) for r in before_runs)} / {len(before_runs)}; candidate {sum(bool(r.get('status', {}).get('success')) for r in after_runs)} / {len(after_runs)}.", '',
              'Values are medians of successful runs. Share gaps are signed model minus reference in percentage points. Agreement change is the change in absolute gap; negative values indicate closer agreement.',
-             'EMP is a model input. MOBPRO workplace flows are a reference related to census job counts used by the model.', '', '## Run conditions', '']
+             'EMP agreement is fit to a model input. MOBPRO workplace flows are scaled to the employed-resident total from the longest work stop; they are related to the census job counts used by the model.', '', '## Run conditions', '']
     fields = {'revision': lambda r: r.get('benchmark', {}).get('revision'),
+              'environment revision': lambda r: (r.get('environment') or {}).get('revision'),
               'settings': lambda r: (r.get('study') or {}).get('settings'),
-              'inputs': lambda r: {'files': r.get('sources'), 'population_groups_sha256': (r.get('study') or {}).get('population_groups_sha256')},
-              'steps': lambda r: r.get('benchmark', {}).get('steps'),
-              'environment': lambda r: r.get('environment')}
+              'inputs': input_identity,
+              'definitions': lambda r: (r.get('study') or {}).get('tables'),
+              'reference roles': lambda r: (r.get('study') or {}).get('sources'),
+              'threads': lambda r: (r.get('environment') or {}).get('thread_settings'),
+              'environment': _environment}
     # Changes between effort levels can confound a scaling comparison too.
     for label, runs in (('baseline', before_runs), ('candidate', after_runs)):
         for case in sorted({str(r.get('benchmark', {}).get('case', 'unknown')) for r in runs}):
             selected = [r for r in runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case]
             identities = [fields['inputs'](r) for r in selected]
-            unknown = any(not v['files'] or not v['population_groups_sha256'] or any(not item.get('sha256') for item in (v['files'] or [])) for v in identities)
-            distinct = {json.dumps(v, sort_keys=True) for v in identities}
-            state = 'unknown' if unknown else ('differ' if len(distinct) > 1 else 'match')
+            state = 'unknown' if None in identities else ('differ' if len(set(identities)) > 1 else 'match')
             lines.append(f'- {_cell(label)} inputs across effort levels for {_cell(case)}: {state}.')
-    efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in before_runs + after_runs})
+    efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in before_runs + after_runs}, key=effort_key)
     for case, steps in efforts:
-      lines += ['', f'### {_cell(case)}, {steps} steps', '']
-      for label, getter in fields.items():
-        left = [getter(r) for r in before_runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
-        right = [getter(r) for r in after_runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
-        unknown = not left or not right or any(v is None or v == [] or v == {} for v in left + right)
-        left_set = {json.dumps(v, sort_keys=True) for v in left}
-        right_set = {json.dumps(v, sort_keys=True) for v in right}
-        if label == 'inputs':
-            unknown = unknown or any(not v.get('files') or not v.get('population_groups_sha256') or any(not item.get('sha256') for item in (v.get('files') or [])) for v in left + right)
-        status = 'unknown' if unknown else ('match' if left_set == right_set and len(left_set) == 1 else 'differ')
-        lines.append(f'- {label}: {status}; baseline {_cell(json.dumps(left, ensure_ascii=False, sort_keys=True))}; candidate {_cell(json.dumps(right, ensure_ascii=False, sort_keys=True))}.')
+        lines += ['', f'### {_cell(case)}, {_cell(steps)} steps', '']
+        for label, getter in fields.items():
+            left = [getter(r) for r in before_runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
+            right = [getter(r) for r in after_runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
+            status = _state(left, right)
+            details = ''
+            if label in ('revision', 'environment revision'):
+                details = f"; baseline {_cell(', '.join(sorted({str(v) for v in left if v is not None})) or 'unknown')}; candidate {_cell(', '.join(sorted({str(v) for v in right if v is not None})) or 'unknown')}"
+            elif status == 'differ' and all(isinstance(v, dict) for v in left + right):
+                keys = set().union(*(v.keys() for v in left + right))
+                changed = [key for key in sorted(keys) if _state([v.get(key) for v in left], [v.get(key) for v in right]) != 'match']
+                details = f" ({_cell(', '.join(changed))})"
+            lines.append(f'- {label}: {status}{details}.')
     lines += ['', '## Time to first result and simulation', '',
               '| Case | Steps | Baseline first result (seconds) | Candidate first result (seconds) | Baseline simulation (seconds) | Candidate simulation (seconds) |',
               '| --- | --- | --- | --- | --- | --- |']
@@ -61,8 +77,12 @@ def compare(baseline: Path, candidate: Path, output: Path):
                 else:
                     cells.append('Unavailable')
         lines.append('| ' + ' | '.join(_cell(v) for v in (case, steps, *cells)) + ' |')
-    lines += ['', '## Results and resources', '', '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Baseline median (range; n) | Candidate median (range; n) | Change | Relative change | Baseline gap | Candidate gap | Agreement change |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
-    for key in sorted(before.keys() | after.keys()):
+    lines += ['', '## Results and resources', '',
+              'Detailed coverage and workplace rows are retained in each run directory and scorecard parquet file.', '',
+              '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Baseline median (range; n) | Candidate median (range; n) | Change | Relative change | Baseline gap | Candidate gap | Agreement change |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
+    for key in sorted(before.keys() | after.keys(), key=lambda key: (effort_key(key[:2]), key[2:])):
+        if key[2] == 'fit' and ((key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs' or key[5] == '(table unavailable)'):
+            continue
         a, b = before.get(key), after.get(key)
         av = a['value'][0] if a else None
         bv = b['value'][0] if b else None
