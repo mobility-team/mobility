@@ -87,6 +87,9 @@ def test_success_exports_tables_and_merges_measurements(tmp_path):
     assert (output / "tables" / "trips.csv").exists()
     assert not (output / "container-output").exists()
     assert not any(args[:2] == ["docker", "pull"] for args in seen)
+    assert any(args[-2:] == ["install", "--locked"] for args in seen)
+    assert any("manylinux" in args[-1] for args in seen)
+    assert not any("rustup" in " ".join(args) for args in seen)
     setup = next(args[-1] for args in seen if "mobility.set_params(" in args[-1])
     assert "package_data_folder_path=" in setup and "project_data_folder_path=" in setup
 

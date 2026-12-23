@@ -96,7 +96,7 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                                          "--format", "{{json .RepoDigests}}"], log, True)
             threads = ["OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                        "POLARS_MAX_THREADS", "RCPP_PARALLEL_NUM_THREADS"]
-            thread_args = [item for key in threads for item in ("-e", f"{key}=4")]
+            thread_args = ["-e", "USE_BUNDLED_LIBUV=1"] + [item for key in threads for item in ("-e", f"{key}=4")]
             if ca_file:
                 bundle = "/etc/ssl/certs/ca-certificates.crt"
                 for setting in (f"REQUESTS_CA_BUNDLE={bundle}", f"SSL_CERT_FILE={bundle}",
@@ -139,13 +139,20 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
             env["checkout_revision"] = checked_out
             phase("tool_install", execute + ["bash", "-c",
                   "curl -fsSL https://pixi.sh/install.sh -o /tmp/install-pixi.sh && bash /tmp/install-pixi.sh"])
-            # Several native packages build concurrently. Give them one ready toolchain
-            # so their build backends do not install Rust over each other.
-            phase("rust_setup", execute + ["bash", "-c",
-                  "curl -fsSL https://sh.rustup.rs -o /tmp/install-rust.sh && "
-                  "sh /tmp/install-rust.sh -y --profile minimal --no-modify-path"])
-            phase("dependencies", work + ["bash", "-c",
-                  "source /root/.cargo/env && /root/.pixi/bin/pixi install"])
+            # Keep the existing Linux resolution when naming the Ubuntu target.
+            # A fresh solve would also update unrelated dependencies.
+            wheel_setup = r"""
+set -eu
+sed -i 's/"linux-64"/{ name = "linux-64-ubuntu", platform = "linux-64", glibc = "2.34" }/' pixi.toml
+sed -i 's/^- name: linux-64$/- name: linux-64-ubuntu\n  subdir: linux-64/;s/^      linux-64:$/      linux-64-ubuntu:/;s/^  - __glibc=2.28$/  - __glibc=2.34/' pixi.lock
+/root/.pixi/bin/pixi update --no-install -p linux-64-ubuntu mobility-mode-sequence-search mobility-destination-sequence-sampler
+for package in mobility_mode_sequence_search mobility_destination_sequence_sampler; do
+    grep -E "^      - pypi: .*/${package}-[^/]+manylinux[^/]+x86_64.whl$" pixi.lock
+done
+sha256sum pixi.lock
+"""
+            env["wheel_resolution"] = phase("wheel_resolution", work + ["bash", "-c", wheel_setup], True)
+            phase("dependencies", pixi + ["install", "--locked"])
             # A fresh home directory otherwise prompts for interactive confirmation.
             setup = (
                 "import mobility; mobility.set_params("
