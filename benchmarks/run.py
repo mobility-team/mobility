@@ -140,7 +140,13 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
             phase("tool_install", execute + ["bash", "-c",
                   "curl -fsSL https://pixi.sh/install.sh -o /tmp/install-pixi.sh && bash /tmp/install-pixi.sh"])
             phase("dependencies", pixi + ["install"])
-            phase("r_setup", pixi + ["run", "python", "-c", "import mobility; mobility.set_params()"])
+            # A fresh home directory otherwise prompts for interactive confirmation.
+            setup = (
+                "import mobility; mobility.set_params("
+                "package_data_folder_path='/root/.mobility/data', "
+                "project_data_folder_path='/root/.mobility/data/projects')"
+            )
+            phase("r_setup", pixi + ["run", "python", "-c", setup])
             phase("harness_copy", docker + ["cp", str(ROOT / "benchmarks"), name + ":/work/mobility/"])
             imported = command(pixi + ["run", "python", "-c", "import mobility; print(mobility.__file__)"], log, True)
             env["mobility_path"] = imported.splitlines()[-1]
