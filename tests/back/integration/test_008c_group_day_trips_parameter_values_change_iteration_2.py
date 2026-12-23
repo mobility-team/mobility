@@ -124,13 +124,15 @@ def test_008c_group_day_trips_parameter_values_change_iteration_2(test_data, lim
     assert dynamic_run.iteration_state_assets[0].inputs_hash != static_run.iteration_state_assets[0].inputs_hash
     assert dynamic_run.iteration_state_assets[1].inputs_hash != static_run.iteration_state_assets[1].inputs_hash
 
-    static_plan_steps = static_run.table("plan_steps")
-    dynamic_plan_steps = dynamic_run.table("plan_steps")
-    static_transitions = static_run.table("transitions")
-    dynamic_transitions = dynamic_run.table("transitions")
+    # Resolve both tables during the same simulation for each parameter set.
+    requests = {"plan_steps": None, "transitions": None}
+    static_tables = static_run._resolve_run_tables(requests)
+    dynamic_tables = dynamic_run._resolve_run_tables(requests)
+    static_transitions = static_tables["transitions"]
+    dynamic_transitions = dynamic_tables["transitions"]
 
-    assert static_plan_steps.height > 0
-    assert dynamic_plan_steps.height > 0
+    assert static_tables["plan_steps"].height > 0
+    assert dynamic_tables["plan_steps"].height > 0
     assert static_transitions.height > 0
     assert dynamic_transitions.height > 0
     static_iter_2 = static_transitions.filter(pl.col("step") == 2)

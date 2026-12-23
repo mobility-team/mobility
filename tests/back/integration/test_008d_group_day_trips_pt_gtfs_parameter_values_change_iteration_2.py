@@ -141,8 +141,18 @@ gtfs_source="files",
     return [car_mode, walk_mode, bicycle_mode, public_transport_mode]
 
 
+@pytest.fixture(scope="module")
+def slow_gtfs_zip(test_data):
+    """Both tests can reuse the same timetable and its prepared routing graph."""
+    zones = mobility.TransportZones(
+        local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
+        radius=test_data["transport_zones_radius"],
+    )
+    return _build_gtfs_zip(zones, output_name="test-slow-subway-line.zip", segment_travel_time=900.0)
+
+
 @pytest.mark.usefixtures("internal_asset_execution")
-def test_cohort_restart_with_public_transport_and_congestion(test_data, monkeypatch, tmp_path):
+def test_cohort_restart_with_public_transport_and_congestion(test_data, slow_gtfs_zip, monkeypatch, tmp_path):
     """Resuming a shared cohort keeps its allocations and random state with both networks."""
     from polars.testing import assert_frame_equal
     from mobility.trips.group_day_trips.iterations.iterations import Iterations
@@ -154,12 +164,11 @@ def test_cohort_restart_with_public_transport_and_congestion(test_data, monkeypa
     monkeypatch.setattr("mobility.trips.group_day_trips.core.run.Iterations", IsolatedIterations)
     zones = mobility.TransportZones(local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
                                     radius=test_data["transport_zones_radius"])
-    feed = _build_gtfs_zip(zones, output_name="restart-test-line.zip", segment_travel_time=300.0)
     population = mobility.Population(zones, sample_size=test_data["population_sample_size"])
     setup = PopulationGroupDayTrips(
 
         population=population,
-        modes=_build_modes(zones, [feed], congestion=True),
+        modes=_build_modes(zones, [slow_gtfs_zip], congestion=True),
         activities=[HomeActivity(), WorkActivity(), OtherActivity(population=population)],
         surveys=[EMPMobilitySurvey()], scenarios=[mobility.Scenario(name="default"), mobility.Scenario(name="project")],
         parameters=GroupDayTripsParameters(
@@ -209,17 +218,13 @@ def _read_cppr_graph_edges(graph_path: str | pathlib.Path, output_path: pathlib.
 @pytest.mark.usefixtures("internal_asset_execution")
 def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parameter_values(
     test_data,
+    slow_gtfs_zip,
     tmp_path,
 ):
 
     transport_zones = mobility.TransportZones(
         local_admin_unit_id=test_data["transport_zones_local_admin_unit_id"],
         radius=test_data["transport_zones_radius"],
-    )
-    slow_gtfs_zip = _build_gtfs_zip(
-        transport_zones,
-        output_name="test-slow-subway-line.zip",
-        segment_travel_time=900.0,
     )
     fast_gtfs_zip = _build_gtfs_zip(
         transport_zones,
@@ -299,8 +304,7 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     static_run = static._run_for_scenario("weekday")
     dynamic_run = dynamic._run_for_scenario("weekday")
     static_costs = static_run.table("costs")
-    dynamic_costs = dynamic_run.table("costs")
-    dynamic_transitions = dynamic_run.table("transitions")
+    dynamic_tables = dynamic_run._resolve_run_tables({"costs": None, "transitions": None})
 
     pt_mode_name = "walk/public_transport/walk"
     static_pt_mode = next(
@@ -332,8 +336,8 @@ def test_008d_group_day_trips_pt_intermodal_travel_times_change_with_gtfs_parame
     )
 
     assert static_costs.height > 0
-    assert dynamic_costs.height > 0
-    assert dynamic_transitions.height > 0
+    assert dynamic_tables["costs"].height > 0
+    assert dynamic_tables["transitions"].height > 0
     assert static_edges.height > 0
     assert dynamic_edges.height > 0
     assert edge_deltas.height > 0

@@ -36,7 +36,7 @@ def get_test_data():
         "population_sample_size": 10,
     }
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def test_data():
     return get_test_data()
 

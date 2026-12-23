@@ -79,19 +79,19 @@ jobs:
         SUITE: ${{ inputs.suite }}
         MINIMUM_DEPENDENCIES: ${{ inputs.use_min_dep_versions }}
       run: |
-        # Run batch tests with the other integration tests to reuse prepared transport data.
-        cohort="test_010a_group_day_trips_cohort_reproducibility and not batch"
+        integration=tests/back/integration
         case "$SUITE" in
           unit)        tests=(tests/back/unit) ;;
-          cohort)      tests=(tests/back/integration -k "$cohort") ;;
-          integration) tests=(tests/back/integration -k "not ($cohort)") ;;
+          cohort)      tests=("$integration/cohort") ;;
+          integration) tests=("$integration" --ignore="$integration/cohort") ;;
           *) echo "Unknown suite: $SUITE" >&2; exit 1 ;;
         esac
 
         if [[ "$MINIMUM_DEPENDENCIES" == "true" ]]; then
           python -m pytest "${tests[@]}" --log-cli-level=INFO --durations=12
         else
-          python -m pytest "${tests[@]}" --log-cli-level=INFO --durations=12 --cov=mobility --cov-config=.coveragerc --cov-report=
+          # Use Python 3.12 line monitoring to reduce coverage overhead.
+          COVERAGE_CORE=sysmon python -m pytest "${tests[@]}" --log-cli-level=INFO --durations=12 --cov=mobility --cov-config=.coveragerc --cov-report=
           mv .coverage "coverage-data.$SUITE"
         fi
 
