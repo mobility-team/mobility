@@ -16,8 +16,10 @@ import uuid
 from benchmarks.resources import ResourceMonitor
 from benchmarks.scorecard import write_scorecard
 
-IMAGE = "ubuntu:24.04"
+IMAGE = "ghcr.io/mobility-team/mobility-ci:ubuntu-24.04-r-4.4.1-py3.12"
 REPOSITORY = "https://github.com/mobility-team/mobility.git"
+BUNDLE_URL = "https://github.com/mobility-team/mobility/releases/download/ci-inputs-v7/mobility-ci-inputs-v7.zip"
+BUNDLE_SHA256 = "24050c2997e79a2b7c4b28adafd949a6fb49cbcbb9550b6a7843689d33b86128"
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -64,7 +66,7 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
     docker = ["docker"]
     execute = docker + ["exec", name]
     work = docker + ["exec", "-w", "/work/mobility", name]
-    pixi = work + ["/root/.pixi/bin/pixi"]
+    python = work + ["/opt/venv-ci/bin/python"]
 
     def save():
         temporary = output / "run.json.tmp"
@@ -96,13 +98,13 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                                          "--format", "{{json .RepoDigests}}"], log, True)
             threads = ["OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                        "POLARS_MAX_THREADS", "RCPP_PARALLEL_NUM_THREADS"]
-            env["r_repository"] = "https://packagemanager.posit.co/cran/__linux__/noble/latest"
-            thread_args = ["-e", f"RSPM={env['r_repository']}", "-e", "USE_BUNDLED_LIBUV=1"]
+            env["input_bundle"] = {"url": BUNDLE_URL, "sha256": BUNDLE_SHA256}
+            thread_args = []
             thread_args.extend(item for key in threads for item in ("-e", f"{key}=4"))
             if ca_file:
                 bundle = "/etc/ssl/certs/ca-certificates.crt"
                 for setting in (f"REQUESTS_CA_BUNDLE={bundle}", f"SSL_CERT_FILE={bundle}",
-                                f"CURL_CA_BUNDLE={bundle}", "PIXI_TLS_ROOT_CERTS=system"):
+                                f"CURL_CA_BUNDLE={bundle}", "UV_NATIVE_TLS=true"):
                     thread_args += ["-e", setting]
                 env["ca_sha256"] = hashlib.sha256(ca_file.read_bytes()).hexdigest()
             # A failed or interrupted docker run can still leave a container behind.
@@ -126,53 +128,32 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
             env["cgroup_limits"] = cgroups
             monitor = ResourceMonitor(name)
             monitor.start()
-            started = time.time()
-            phase("system_tools", execute + ["bash", "-c", "apt-get update -o APT::Update::Error-Mode=any && "
-                  "DEBIAN_FRONTEND=noninteractive apt-get install -y git curl ca-certificates "
-                  "build-essential pkg-config libcurl4-openssl-dev"])
             if ca_file:
                 phase("ca_copy", docker + ["cp", str(ca_file), name + ":/usr/local/share/ca-certificates/mobility-benchmark.crt"])
                 phase("ca_install", execute + ["update-ca-certificates"])
+            started = time.time()
             phase("checkout", execute + ["bash", "-c", f"git clone {REPOSITORY} /work/mobility && "
                   f"git -C /work/mobility checkout --detach {revision}"])
             checked_out = command(execute + ["git", "-C", "/work/mobility", "rev-parse", "HEAD"], log, True)
             if checked_out != revision:
                 raise ValueError(f"Checkout mismatch: {checked_out} != {revision}")
             env["checkout_revision"] = checked_out
-            phase("tool_install", execute + ["bash", "-c",
-                  "curl -fsSL https://pixi.sh/install.sh -o /tmp/install-pixi.sh && bash /tmp/install-pixi.sh"])
-            # Keep the existing Linux resolution when naming the Ubuntu target.
-            # A fresh solve would also update unrelated dependencies.
-            wheel_setup = r"""
-set -eu
-sed -i 's/"linux-64"/{ name = "linux-64-ubuntu", subdir = "linux-64", glibc = "2.34" }/' pixi.toml
-sed -i 's/^- name: linux-64$/- name: linux-64-ubuntu\n  subdir: linux-64/;s/^      linux-64:$/      linux-64-ubuntu:/;s/^  - __glibc=2.28$/  - __glibc=2.34/' pixi.lock
-/root/.pixi/bin/pixi update -p linux-64-ubuntu mobility-mode-sequence-search mobility-destination-sequence-sampler
-for package in mobility_mode_sequence_search mobility_destination_sequence_sampler; do
-    grep -E "^      - pypi: .*/${package}-[^/]+manylinux[^/]+x86_64.whl$" pixi.lock
-done
-sha256sum pixi.lock
-"""
-            env["wheel_resolution"] = phase("wheel_resolution", work + ["bash", "-c", wheel_setup], True)
-            phase("dependencies", pixi + ["install", "--locked"])
-            # Select the Ubuntu packages used by the CI image for R's package installer.
-            phase("r_repository", execute + ["bash", "-c",
-                  """echo 'options(repos = c(CRAN = Sys.getenv("RSPM")))' > /root/.Rprofile"""])
-            # A fresh home directory otherwise prompts for interactive confirmation.
-            setup = (
-                "import mobility; mobility.set_params("
-                "package_data_folder_path='/root/.mobility/data', "
-                "project_data_folder_path='/root/.mobility/data/projects', debug=True)"
-            )
-            phase("r_setup", pixi + ["run", "python", "-c", setup])
+            phase("dependencies", work + ["uv", "pip", "sync", "--python", "/opt/venv-ci/bin/python", "requirements-ci.txt"])
+            phase("package_install", work + ["uv", "pip", "install", "--python", "/opt/venv-ci/bin/python", "-e", ".", "--no-deps"])
+            phase("r_setup", work + ["Rscript", "-e", "options(repos = c(mobilityteam = 'https://mobility-team.r-universe.dev', CRAN = Sys.getenv('RSPM'))); pak::pkg_install('deps::.')"])
+            bundle_path = "/tmp/mobility-ci-inputs-v7.zip"
+            phase("bundle_download", execute + ["curl", "--fail", "--location", "--retry", "3", "--output", bundle_path, BUNDLE_URL])
+            phase("bundle_verify", execute + ["bash", "-c", f"echo '{BUNDLE_SHA256}  {bundle_path}' | sha256sum --check"])
+            phase("bundle_restore", python + [".github/scripts/ci_input_bundle.py", "restore", bundle_path, "/root/.mobility/data"])
             phase("harness_copy", docker + ["cp", str(ROOT / "benchmarks"), name + ":/work/mobility/"])
-            imported = command(pixi + ["run", "python", "-c", "import mobility; print(mobility.__file__)"], log, True)
+            imported = command(python + ["-c", "import mobility; print(mobility.__file__)"], log, True)
             env["mobility_path"] = imported.splitlines()[-1]
             if not env["mobility_path"].startswith("/work/mobility/"):
                 raise ValueError(f"Unexpected Mobility import: {imported}")
             case_started = True
-            phase("case", pixi + ["run", "python", "-m", "benchmarks.run_case", "--case", case,
-                  "--steps", str(steps), "--output", "/tmp/benchmark-result", "--skip-r-setup"])
+            phase("case", python + ["-m", "benchmarks.run_case", "--case", case,
+                  "--steps", str(steps), "--output", "/tmp/benchmark-result", "--skip-r-setup",
+                  "--package-data", "/root/.mobility/data"])
             finished = time.time()
             status.update(success=True, exit_code=0)
         except (Exception, KeyboardInterrupt) as error:
@@ -207,6 +188,7 @@ sha256sum pixi.lock
                         if status["phase"] == "case" and inner.get("status", {}).get("phase"):
                             status["phase"] = inner["status"]["phase"]
                     if status["success"]:
+                        result["sources"].append({"path": "mobility-ci-inputs-v7.zip", "sha256": BUNDLE_SHA256})
                         status["phase"] = "complete"
                 except (Exception, KeyboardInterrupt) as error:
                     interrupted = interrupted or isinstance(error, KeyboardInterrupt)

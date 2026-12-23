@@ -57,7 +57,7 @@ def test_success_exports_tables_and_merges_measurements(tmp_path):
             (output / "tables").mkdir()
             (output / "tables" / "trips.csv").write_text("trips\n1\n")
             (output / "run.json").write_text(json.dumps({
-                "study": {"name": "gueret"}, "sources": {"example": "source"},
+                "study": {"name": "gueret"}, "sources": [{"path": "source"}],
                 "timings": {"simulation": 2.5}, "simulation_intervals": [[1, 2]],
             }))
         return "[]" if capture else None
@@ -87,11 +87,16 @@ def test_success_exports_tables_and_merges_measurements(tmp_path):
     assert (output / "tables" / "trips.csv").exists()
     assert not (output / "container-output").exists()
     assert not any(args[:2] == ["docker", "pull"] for args in seen)
-    assert any(args[-2:] == ["install", "--locked"] for args in seen)
-    assert any("manylinux" in args[-1] for args in seen)
-    assert not any("rustup" in " ".join(args) for args in seen)
-    setup = next(args[-1] for args in seen if "mobility.set_params(" in args[-1])
-    assert "package_data_folder_path=" in setup and "project_data_folder_path=" in setup
+    assert any("requirements-ci.txt" in args and "sync" in args for args in seen)
+    assert any("pak::pkg_install('deps::.')" in " ".join(args) for args in seen)
+    assert any(run.BUNDLE_URL in args for args in seen)
+    assert any(run.BUNDLE_SHA256 in " ".join(args) and "sha256sum --check" in " ".join(args) for args in seen)
+    assert any("ci_input_bundle.py" in " ".join(args) and "restore" in args for args in seen)
+    case = next(args for args in seen if "benchmarks.run_case" in args)
+    assert case[case.index("--package-data") + 1] == "/root/.mobility/data"
+    assert "--skip-r-setup" in case
+    assert record["environment"]["input_bundle"] == {"url": run.BUNDLE_URL, "sha256": run.BUNDLE_SHA256}
+    assert record["sources"][-1] == {"path": "mobility-ci-inputs-v7.zip", "sha256": run.BUNDLE_SHA256}
 
 
 def test_sweep_continues_after_three_failures(tmp_path):
