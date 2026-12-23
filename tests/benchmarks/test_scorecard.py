@@ -62,7 +62,7 @@ def test_failed_partial_runs_efforts_and_cli(tmp_path):
                 pl.DataFrame({'zone': ['a', 'b'], 'count': [10, None]}).write_parquet(run / 'tables' / 'coverage.parquet')
         write_scorecard(root)
     text = (before / 'scorecard.md').read_text(encoding='utf-8')
-    assert '| case | 1 | 2 / 3 | 15 (10–20; n=2) | 1.5 (1–2; n=2) |' in text
+    assert '| case | 1 | unknown | 2 / 3 | 15 (10–20; n=2) | 1.5 (1–2; n=2) |' in text
     assert '2 GiB | 1 GiB·minutes' in text.split('## Failed runs')[0]
     assert 'partial' in text and 'Detailed coverage' in text
     assert 'inputs across effort' not in text
@@ -94,7 +94,7 @@ def test_numeric_step_order_and_environment_revision(tmp_path):
         write_scorecard(root)
     text = (roots[0] / 'scorecard.md').read_text(encoding='utf-8')
     assert text.index('| case | 2 |') < text.index('| case | 5 |') < text.index('| case | 10 |')
-    assert '| case | 2 | simulation | 1 |' in text
+    assert '| case | 2 | unknown | simulation | 1 |' in text
     compare(*roots, tmp_path / 'comparison')
     comparison = (tmp_path / 'comparison' / 'comparison.md').read_text(encoding='utf-8')
     assert 'environment: match' in comparison
@@ -117,3 +117,41 @@ def test_coverage_totals_keep_missing_counts(tmp_path):
     assert rows.filter(pl.col('indicator') == 'missing')['value'][0] is None
     text = (tmp_path / 'scorecard.md').read_text(encoding='utf-8')
     assert 'All zones' in text and 'home_zone_id' not in text
+
+
+def test_effort_profiles_are_separate_and_keep_compute_measurements(tmp_path):
+    profiles = ['wide', 'destinations', 'medium', 'low', 'broad', 'high', 'modes']
+    roots = [tmp_path / 'before', tmp_path / 'after']
+    for root in roots:
+        for number, profile in enumerate(profiles, 1):
+            run = root / profile
+            (run / 'tables').mkdir(parents=True)
+            manifest = {
+                'format_version': 1,
+                'benchmark': {'case': 'case', 'steps': 2, 'effort': profile},
+                'status': {'success': True},
+                'timings': {'total': number, 'simulation': number / 2},
+                'resources': {'total': {'cpu_seconds': number * 10},
+                              'simulation': {'cpu_seconds': number * 5}},
+                'sources': [{'path': 'survey', 'sha256': 'other' if profile == 'wide' else 'same'}],
+                'study': {'population_groups_sha256': 'same', 'tables': {'mode': {
+                    'keys': [], 'model_columns': ['share'], 'units': 'share'}}},
+            }
+            (run / 'run.json').write_text(json.dumps(manifest), encoding='utf-8')
+            pl.DataFrame({'share': [number / 10]}).write_parquet(run / 'tables' / 'mode.parquet')
+        write_scorecard(root)
+    rows = pl.read_parquet(roots[0] / 'scorecard.parquet').filter(pl.col('kind') == 'fit')
+    assert rows.height == 7
+    low = rows.filter(pl.col('effort') == 'low').row(0, named=True)
+    assert (low['value'], low['cpu_seconds'], low['simulation_cpu_seconds']) == (0.4, 40, 20)
+    text = (roots[0] / 'scorecard.md').read_text(encoding='utf-8')
+    positions = [text.index(f'| case | 2 | {profile} |') for profile in
+                 ['low', 'medium', 'high', 'modes', 'destinations', 'broad', 'wide']]
+    assert positions == sorted(positions)
+    assert '| case | 2 | low | 1 / 1 | 4 (spread unavailable; n=1)' in text
+    assert '- case: differ.' in text
+    compare(*roots, tmp_path / 'comparison')
+    comparison = (tmp_path / 'comparison' / 'comparison.md').read_text(encoding='utf-8')
+    assert 'inputs across effort levels for case: differ' in comparison
+    assert '| case | 2 | low | 4 (spread unavailable; n=1) | 4 (spread unavailable; n=1)' in comparison
+    assert '| case | 2 | wide | 1 (spread unavailable; n=1) | 1 (spread unavailable; n=1)' in comparison
