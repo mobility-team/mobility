@@ -3,6 +3,7 @@
 import mobility
 import numpy as np
 
+from benchmarks.alternatives import alternative_outputs
 from .french import EMP_SOURCE, survey_outputs, survey_table_metadata
 
 CENTER = "fr-23096"
@@ -20,7 +21,18 @@ WORKPLACE_SOURCE = {
 }
 
 
-def _model(steps=STEPS):
+def _model(steps=STEPS, effort="low"):
+    # The diagnostic profiles change search breadth with the low batch limit.
+    # The main sweep uses the model's own batch and sequence presets.
+    preset = {"modes": "low", "destinations": "low", "broad": "medium", "wide": "high"}.get(effort, effort)
+    overrides = {"mode_sequences": {"mode_sequence_search_parallel": False}}
+    if effort in ("modes", "destinations"):
+        overrides["mode_sequences"]["k_mode_sequences"] = 5
+    if effort == "destinations":
+        overrides["destination_sequences"] = {"k_destination_sequences": 5}
+    if effort in ("broad", "wide"):
+        overrides["adaptive_search"] = {"max_search_batches": 3}
+
     # The population asset samples with pandas, which uses NumPy's global generator.
     np.random.seed(POPULATION_SEED)
     zones = mobility.TransportZones(CENTER, radius=RADIUS_KM)
@@ -32,17 +44,19 @@ def _model(steps=STEPS):
         surveys=[mobility.EMPMobilitySurvey()],
         day_type="weekday",
         parameters=mobility.GroupDayTripsParameters(
-            run=mobility.GroupDayTripsRunParameters(n_steps=steps, seed=SIMULATION_SEED),
-            mode_sequences=mobility.GroupDayTripsModeSequenceParameters(mode_sequence_search_parallel=False),
+            effort=preset,
+            run=mobility.GroupDayTripsRunParameters(n_steps=steps, seed=SIMULATION_SEED, n_replications=1),
+            **overrides,
             outputs=mobility.GroupDayTripsOutputParameters(checkpoint_each_step=True),
         ),
     )
 
 
-def build_case(steps=STEPS, gtfs_file=None):
-    model = _model(steps)
+def build_case(steps=STEPS, gtfs_file=None, effort="low"):
+    model = _model(steps, effort)
     batch = mobility.batch(
         **survey_outputs(model),
+        **alternative_outputs(model),
         workplace=mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=[CENTER]),
     )
     tables = survey_table_metadata()
@@ -67,6 +81,7 @@ def build_case(steps=STEPS, gtfs_file=None):
             "sample_size": SAMPLE_SIZE,
             "day_type": "weekday",
             "steps": steps,
+            "effort": effort,
             "population_seed": POPULATION_SEED,
             "simulation_seed": SIMULATION_SEED,
             "modes": ["car", "walk", "bicycle"],
