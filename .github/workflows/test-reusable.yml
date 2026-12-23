@@ -10,41 +10,27 @@ on:
         default: false
 
 jobs:
-  unit:
-    name: ${{ inputs.use_min_dep_versions && 'minimum' || 'unit' }}
-    uses: ./.github/workflows/test-suite.yml
-    with:
-      requirements_file: ${{ inputs.requirements_file }}
-      suite: ${{ inputs.use_min_dep_versions && 'minimum' || 'unit' }}
-
-  integration:
+  tests:
     name: ${{ matrix.suite }}
-    needs: unit
-    if: ${{ !inputs.use_min_dep_versions }}
     strategy:
       fail-fast: false
       matrix:
-        suite: [cohort, integration]
+        suite: [unit, cohort, integration]
     uses: ./.github/workflows/test-suite.yml
     with:
       requirements_file: ${{ inputs.requirements_file }}
+      use_min_dep_versions: ${{ inputs.use_min_dep_versions }}
       suite: ${{ matrix.suite }}
 
   build-ubuntu:
     runs-on: ubuntu-24.04
-    needs: [unit, integration]
+    needs: tests
     if: ${{ always() }}
     steps:
     - name: Check test results
       env:
-        UNIT_RESULT: ${{ needs.unit.result }}
-        INTEGRATION_RESULT: ${{ needs.integration.result }}
-        MINIMUM_DEPENDENCIES: ${{ inputs.use_min_dep_versions }}
-      run: |
-        test "$UNIT_RESULT" = success
-        if [[ "$MINIMUM_DEPENDENCIES" != true ]]; then
-          test "$INTEGRATION_RESULT" = success
-        fi
+        TEST_RESULT: ${{ needs.tests.result }}
+      run: test "$TEST_RESULT" = success
       shell: bash
 
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
