@@ -1,6 +1,10 @@
-﻿# Benchmark French weekday travel
+# Benchmark French weekday travel
 
 Use these studies to check runtime and model outputs after changing Mobility. Run the same study with the same number of steps in both revisions. To examine the effect of more simulation steps, keep the revision fixed.
+
+## Compare revisions
+
+Use the [Docker sweep](docker.md) for developer comparisons. Each study starts with the CI image and a verified copy of the versioned CI input bundle. The project cache is empty. Mobility downloads any missing sources normally.
 
 ## Run one study in an installed Pixi environment
 
@@ -21,7 +25,7 @@ Guéret represents a weekday within 12 km of the centre, with car, walking and c
 
 ## Interpret the timings
 
-The standalone timer starts before configuration and stops when the tables are written. It excludes the subsequent group fingerprint and report generation. The Docker timer includes the earlier installation steps.
+The standalone timer starts before configuration and stops when the tables are written. It excludes the subsequent group fingerprint and report generation. The Docker timer starts at checkout and includes dependency synchronisation and input bundle restoration. It excludes preparing the CI image and exporting results.
 
 Asset preparation covers study construction through the start of the first outer step, including initialisation. Simulation time sums the outer steps. These include checkpointing and any output calculations performed while a step is active. Output production covers the end of the last step through table writing. Table writing is also reported separately.
 
