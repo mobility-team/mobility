@@ -1,0 +1,20 @@
+﻿# Compare benchmark repetitions
+
+Use a scorecard to check model fit and compute resources across repeated benchmark runs. Each run must have a version 1 `run.json` and the tables described by its study metadata. Failed runs count towards the success total but do not contribute to medians.
+
+```python
+from pathlib import Path
+from benchmarks.scorecard import write_scorecard
+
+write_scorecard(Path("benchmark-results"))
+```
+
+This writes `scorecard.md` and `scorecard.parquet`. The parquet file has one row per run and indicator, including model values, references and signed gaps. Share gaps are in percentage points. Tables with a step column use the last observed step. A missing value remains missing. A single observation has no reported spread.
+
+Compare two directories with:
+
+```shell
+pixi run python -m benchmarks.compare --baseline benchmark-before --candidate benchmark-after --output comparison
+```
+
+Read `comparison/comparison.md` alongside the individual scorecards. Relative changes are unavailable when the baseline is zero. Check the recorded inputs, settings, revisions and environments before interpreting differences. EMP is an input to the model, so agreement with EMP is fit to an input. MOBPRO workplace flows are a reference related to the census job counts used by the model. Neither agreement nor runtime alone validates a study.

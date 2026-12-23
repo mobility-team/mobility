@@ -1,0 +1,63 @@
+﻿"""Compare repeated benchmark runs from two revisions."""
+
+import argparse
+import json
+from pathlib import Path
+
+from benchmarks.scorecard import aggregate, collect, _cell, _format
+
+
+def compare(baseline: Path, candidate: Path, output: Path):
+    """Write a comparison of medians and recorded run conditions."""
+    baseline, candidate, output = Path(baseline), Path(candidate), Path(output)
+    if output.resolve() in (baseline.resolve(), candidate.resolve()):
+        raise ValueError('Choose a separate output directory.')
+    before_rows, before_runs = collect(baseline)
+    after_rows, after_runs = collect(candidate)
+    before, after = aggregate(before_rows), aggregate(after_rows)
+    lines = ['# Benchmark comparison', '',
+             f"Successful runs: baseline {sum(bool(r.get('status', {}).get('success')) for r in before_runs)} / {len(before_runs)}; candidate {sum(bool(r.get('status', {}).get('success')) for r in after_runs)} / {len(after_runs)}.", '',
+             'Values are medians of successful runs. Share gaps are signed model minus reference in percentage points. Agreement change is the change in absolute gap; negative values indicate closer agreement.',
+             'EMP is a model input. MOBPRO workplace flows are a reference related to census job counts used by the model.', '', '## Run conditions', '']
+    fields = {'revision': lambda r: r.get('benchmark', {}).get('revision'),
+              'settings': lambda r: (r.get('study') or {}).get('settings'),
+              'inputs': lambda r: {'files': r.get('sources'), 'population_sha256': (r.get('study') or {}).get('population_sha256')},
+              'steps': lambda r: r.get('benchmark', {}).get('steps'),
+              'environment': lambda r: r.get('environment')}
+    for label, getter in fields.items():
+        left = [getter(r) for r in before_runs]
+        right = [getter(r) for r in after_runs]
+        unknown = not left or not right or any(v is None or v == [] or v == {} for v in left + right)
+        left_set = {json.dumps(v, sort_keys=True) for v in left}
+        right_set = {json.dumps(v, sort_keys=True) for v in right}
+        if label == 'inputs':
+            unknown = unknown or any(not v.get('files') or not v.get('population_sha256') or any(not item.get('sha256') for item in (v.get('files') or [])) for v in left + right)
+        status = 'unknown' if unknown else ('match' if left_set == right_set and len(left_set) == 1 else 'differ')
+        lines.append(f'- {label}: {status}; baseline {_cell(json.dumps(left, ensure_ascii=False, sort_keys=True))}; candidate {_cell(json.dumps(right, ensure_ascii=False, sort_keys=True))}.')
+    lines += ['', '## Results and resources', '', '| Case | Kind | Table | Indicator | Scope | Unit | Role | Baseline | Candidate | Change | Relative change | Baseline gap | Candidate gap | Agreement change |', '| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+    for key in sorted(before.keys() | after.keys()):
+        a, b = before.get(key), after.get(key)
+        av = a['value'][0] if a else None
+        bv = b['value'][0] if b else None
+        ag = a['gap'][0] if a else None
+        bg = b['gap'][0] if b else None
+        change = bv - av if av is not None and bv is not None else None
+        relative = change / abs(av) * 100 if change is not None and av != 0 else None
+        agreement = abs(bg) - abs(ag) if ag is not None and bg is not None else None
+        cells = [*key, _format(av), _format(bv), _format(change), _format(relative) + ('%' if relative is not None else ''), _format(ag), _format(bg), _format(agreement)]
+        lines.append('| ' + ' | '.join(_cell(v) for v in cells) + ' |')
+    output.mkdir(parents=True, exist_ok=True)
+    (output / 'comparison.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('baseline', 'candidate', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    args = parser.parse_args()
+    compare(args.baseline, args.candidate, args.output)
+
+
+if __name__ == '__main__':
+    main()
+
