@@ -1,0 +1,9 @@
+﻿Run cold Guéret studies in Docker to compare elapsed time and resource use. Install Docker Desktop on Windows or Docker Engine on Linux, and start its Linux container service. Each repetition needs at least 16 GiB of available container memory and four CPUs, plus disk space for dependencies and downloaded study data.
+
+```shell
+pixi run python -m benchmarks.run --revision HEAD --case gueret --steps 2 5 10 --repetitions 1 --output benchmark-results
+```
+
+The revision must be available from the public Mobility GitHub repository. The local benchmark harness is copied separately, so its changes need not be committed or pushed. Each repetition starts a fresh Ubuntu container with four CPUs, 16 GiB of memory and no swap. It installs system tools, clones the revision, installs Pixi and dependencies, installs R packages, and runs the study. It does not mount host caches. Downloads and network availability affect the results.
+
+Each repetition directory contains `run.json`, `run.log`, resource samples and any exported tables. Total time starts with system setup and ends when the tables are written; image pull, container startup and export are recorded separately. A failed repetition retains its log and status, and the remaining repetitions still run. Inspect failures before comparing runs. The scorecard summarizes the completed runs.
