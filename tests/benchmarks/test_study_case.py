@@ -42,10 +42,19 @@ def test_run_preserves_results_and_checks_outer_steps(tmp_path, monkeypatch, req
     groups = work / "groups.parquet"
     pl.DataFrame({"weight": [3]}).write_parquet(groups)
     monkeypatch.setenv("MOBILITY_SIMULATION_TRACE", "")
-    monkeypatch.setattr("mobility.set_params", lambda **kwargs: None)
+    package = tmp_path / "restored"
+    package.mkdir()
+    (package / "source.zip").write_bytes(b"restored")
+
+    def configure(**kwargs):
+        assert kwargs["package_data_folder_path"] == package
+        assert kwargs["project_data_folder_path"] == work / "project"
+
+    monkeypatch.setattr("mobility.set_params", configure)
 
     @trace_simulation_run
     def compute():
+        sys.audit("mobility.download_file", "bundle", package / "source.zip")
         archive = work / "input.zip"
         archive.write_bytes(b"example")
         sys.audit("mobility.download_duration", 0.1, 2)
@@ -61,14 +70,15 @@ def test_run_preserves_results_and_checks_outer_steps(tmp_path, monkeypatch, req
     monkeypatch.setattr(gueret, "build_case", build_case)
     if requested == 2:
         with pytest.raises(RuntimeError, match="Expected steps"):
-            run_case("gueret", requested, output, work)
+            run_case("gueret", requested, output, work, package_data=package)
     else:
-        run_case("gueret", requested, output, work)
+        run_case("gueret", requested, output, work, package_data=package)
     run = json.loads((output / "run.json").read_text())
     assert run["status"]["success"] == (requested == 1)
     assert run["study"]["completed_steps"] == 1
     assert run["study"]["table_metadata"] == {"source": "EMP"}
     assert run["sources"][0]["path"] == "input.zip"
+    assert run["sources"][1]["path"] == "package/source.zip"
     assert run["download_retries"] == 1
     assert len(run["simulation_intervals"]) == 1
     assert run["timings"]["simulation"] > 0

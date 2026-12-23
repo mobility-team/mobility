@@ -51,11 +51,13 @@ def simulation_steps(trace, starts):
     return steps, intervals
 
 
-def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False):
+def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False, package_data=None):
     """Run once in a dedicated process. Keep downloaded data outside the exported results."""
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError(f"Choose an empty output directory: {output}")
+    # Only the shared package data can come from CI. Every study has a fresh project.
+    package_data = (package_data or work / "package").resolve()
     trace = work / "trace.jsonl"
     os.environ["MOBILITY_SIMULATION_TRACE"] = str(trace)
     timings = {}
@@ -84,7 +86,10 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False)
             return
         if event == "mobility.download_file":
             path = Path(args[1]).resolve()
-            if path.is_relative_to(work):
+            if path.is_relative_to(package_data):
+                name = "package/" + path.relative_to(package_data).as_posix()
+                capture_source(path, name, str(args[0]).split("?")[0])
+            elif path.is_relative_to(work):
                 capture_source(path, path.relative_to(work).as_posix(), str(args[0]).split("?")[0])
         elif event == "mobility.download_duration":
             downloads.append(args)
@@ -97,7 +102,7 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False)
     started = time.time()
     try:
         mobility.set_params(
-            package_data_folder_path=work / "package", project_data_folder_path=work / "project",
+            package_data_folder_path=package_data, project_data_folder_path=work / "project",
             r_packages=not skip_r_setup, track_project_cache=False, logging_level="WARNING",
         )
         if gtfs_file:
@@ -159,6 +164,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gtfs-file", type=Path)
     parser.add_argument("--skip-r-setup", action="store_true")
+    parser.add_argument("--package-data", type=Path, help="Directory restored from the CI input bundle")
     args = parser.parse_args()
     steps = CASES[args.case].STEPS if args.steps is None else args.steps
     if steps < 1:
@@ -166,7 +172,7 @@ def main():
     if (args.case == "troyes") != bool(args.gtfs_file):
         parser.error("Provide --gtfs-file for Troyes only.")
     with TemporaryDirectory(ignore_cleanup_errors=True) as work:
-        run_case(args.case, steps, args.output, Path(work).resolve(), args.gtfs_file, args.skip_r_setup)
+        run_case(args.case, steps, args.output, Path(work).resolve(), args.gtfs_file, args.skip_r_setup, args.package_data)
 
 
 if __name__ == "__main__":
