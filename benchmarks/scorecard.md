@@ -11,7 +11,7 @@ write_scorecard(Path("benchmark-results"))
 
 This writes `scorecard.md` and `scorecard.parquet`. The parquet file has one row per run and indicator, including model values, references and signed gaps. Share gaps are in percentage points. Tables with a step column use the last observed step. A missing value remains missing. A single observation has no reported spread.
 
-Use the same case in both directories when comparing revisions.
+Match the case, step count and [search profile](docker.md#compare-simulation-effort) when comparing revisions. Older records without a profile appear as `unknown`. Each fit row in the Parquet scorecard includes the corresponding run's CPU time so you can compare model fit with computational cost.
 
 ```shell
 pixi run python -m benchmarks.compare --baseline benchmark-before --candidate benchmark-after --output comparison

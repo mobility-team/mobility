@@ -18,10 +18,11 @@ Choose an empty output directory. The study installs required R packages, downlo
 
 The version 1 `run.json` records study settings, reference roles, observed sources, timings in seconds and run status. The `tables` directory holds Parquet outputs. A failed study keeps its completed trace spans when available. The Docker runner adds installation and resource measurements to the same record.
 
-Guéret represents a weekday within 12 km of the centre, with car, walking and cycling. Mobility builds demand from weighted population groups. The individual sample size of 500 only describes a separate file produced during population preparation. It does not set the number of people represented in the simulation. Check `study.represented_people` and `study.population_groups_sha256` when comparing runs.
+Guéret models weekdays with car, walking and cycling. It includes communes entirely within a 12 km radius of the centre. Level of detail 1 splits communes into smaller zones based on building density. The six activities are home, work, studies, shopping, leisure and other. Earlier runs with three activities and one zone per commune have a different workload. Keep them in separate directories. Mobility builds demand from weighted population groups. The individual sample size of 500 only describes a separate file produced during population preparation. It does not set the number of people represented in the simulation. Check `study.represented_people` and `study.population_groups_sha256` when comparing runs.
 
 - The last step supplies trips, distance and time per resident, mode shares and immobility by socio-professional category. Agreement with EMP measures fit to a model input. The reference weights mobile diaries and uses a separate immobility estimate. Inspect survey coverage by home zone for fallback matches and uncovered residents.
 - For Guéret residents, Mobility takes the longest work stop in each plan and scales the weighted destination distribution to the census employed-resident total. MOBPRO describes usual workplaces. The model also uses related census job counts. Check workplace coverage and unresolved destinations before interpreting gaps.
+- The activity table compares trip shares by destination activity with EMP. MOBSCO describes usual study destinations for enrolled residents. The model uses residents with a study stop on the simulated day and draws on related study inputs. Check `education.coverage` for unresolved destinations and enrolments outside the area before interpreting `education.pairs`.
 
 ## Interpret the timings
 

@@ -17,8 +17,11 @@ def test_gueret_requests_configured_steps(monkeypatch, tmp_path):
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
     batch, study, _ = gueret.build_case(5)
     assert study["settings"]["steps"] == study["resolved_model_parameters"]["run"]["n_steps"] == 5
-    expected = set(study["tables"]) - {"workplace.pairs", "workplace.coverage"}
-    assert set(batch.outputs) == expected | {"workplace", "alternative_diagnostics", "alternative_plan_steps"}
+    expected = set(study["tables"]) - {"workplace.pairs", "workplace.coverage", "education.pairs"}
+    assert set(batch.outputs) == expected | {"workplace", "education", "alternative_diagnostics", "alternative_plan_steps"}
+    assert study["settings"]["activities"] == ["home", "work", "studies", "shopping", "leisure", "other"]
+    assert study["settings"]["level_of_detail"] == 1
+    assert study["sources"][2]["name"] == "INSEE MOBSCO"
     assert study["sources"][0]["role"] == "input"
     assert study["sources"][1]["related_model_input"] == "INSEE census job counts"
 

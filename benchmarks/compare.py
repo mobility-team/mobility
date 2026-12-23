@@ -31,7 +31,7 @@ def compare(baseline: Path, candidate: Path, output: Path):
     lines = ['# Benchmark comparison', '',
              f"Successful runs: baseline {sum(bool(r.get('status', {}).get('success')) for r in before_runs)} / {len(before_runs)}; candidate {sum(bool(r.get('status', {}).get('success')) for r in after_runs)} / {len(after_runs)}.", '',
              'Values are medians of successful runs. Share gaps are signed model minus reference in percentage points. Agreement change is the change in absolute gap. Negative values indicate closer agreement.',
-             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility.', '', '## Run conditions', '']
+             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility. MOBSCO describes enrolled residents. The model counts residents with a study stop and uses related study inputs.', '', '## Run conditions', '']
     fields = {'revision': lambda r: r.get('benchmark', {}).get('revision'),
               'environment revision': lambda r: (r.get('environment') or {}).get('revision'),
               'settings': lambda r: (r.get('study') or {}).get('settings'),
@@ -83,7 +83,7 @@ def compare(baseline: Path, candidate: Path, output: Path):
               '| Case | Steps | Effort | Kind | Table | Indicator | Scope | Unit | Role | Baseline median (range; n) | Candidate median (range; n) | Change | Relative change | Baseline gap | Candidate gap | Agreement change |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
     for key in sorted(before.keys() | after.keys(), key=lambda key: (effort_key((*key[:2], key[8])), key[2:8])):
         if key[2] == 'fit' and key[5] != '(table unavailable)' and (
-            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs'
+            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] in ('workplace.pairs', 'education.pairs')
         ):
             continue
         a, b = before.get(key), after.get(key)

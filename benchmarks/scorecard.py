@@ -8,6 +8,8 @@ from statistics import median
 
 import polars as pl
 
+from benchmarks.effort import EFFORTS
+
 
 def _number(value):
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
@@ -33,8 +35,7 @@ def _display(value, kind, indicator):
 
 def effort_key(effort):
     case, steps, profile = effort
-    profiles = ('low', 'medium', 'high', 'modes', 'destinations', 'broad', 'wide')
-    profile_order = profiles.index(profile) if profile in profiles else len(profiles)
+    profile_order = EFFORTS.index(profile) if profile in EFFORTS else len(EFFORTS)
     try:
         return case, 0, int(steps), profile_order, profile
     except (TypeError, ValueError):
@@ -153,7 +154,7 @@ def write_scorecard(root: Path):
     successful = sum(bool(run.get('status', {}).get('success')) for run in manifests)
     lines = ['# Benchmark scorecard', '', f'Successful runs: {successful} / {len(manifests)}.', '',
              'Medians use successful runs. Ranges are unavailable for one observation. Gaps are model minus reference. Share gaps are in percentage points.',
-             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility.', '',
+             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility. MOBSCO describes enrolled residents. The model counts residents with a study stop and uses related study inputs.', '',
              '## First result and simulation', '',
              '| Case | Steps | Effort | Successful / total | First result (seconds) | Simulation (seconds) | CPU-seconds | Peak RAM | Integrated RAM | Peak disk growth | Integrated disk growth |',
              '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
@@ -204,7 +205,7 @@ def write_scorecard(root: Path):
              '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for key, summary in groups.items():
         if key[2] == 'fit' and key[5] != '(table unavailable)' and (
-            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs'
+            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] in ('workplace.pairs', 'education.pairs')
         ):
             continue
         med, low, high, n = summary['value']
