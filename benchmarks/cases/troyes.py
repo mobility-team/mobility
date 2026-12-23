@@ -14,13 +14,11 @@ STEPS = 2
 POPULATION_SEED = 2026
 SIMULATION_SEED = 1877
 SERVICE_DATE = "2026-12-01"
-GTFS_FILENAME = "tcat.zip"
 
 
-def _model(inputs_dir: Path):
-    timetable = inputs_dir / GTFS_FILENAME
-    if not timetable.is_file():
-        raise FileNotFoundError(f"Missing TCAT archive {timetable}. Fetch the Troyes input snapshot first.")
+def _model(timetable: Path, steps=STEPS):
+    if timetable is None or not timetable.is_file():
+        raise FileNotFoundError(f"Missing TCAT archive {timetable}. Pass --gtfs-file with the archive path.")
 
     np.random.seed(POPULATION_SEED)
     zones = mobility.TransportZones(CENTER, radius=RADIUS_KM)
@@ -43,22 +41,22 @@ def _model(inputs_dir: Path):
         surveys=[mobility.EMPMobilitySurvey()],
         day_type="weekday",
         parameters=mobility.GroupDayTripsParameters(
-            run=mobility.GroupDayTripsRunParameters(n_steps=STEPS, seed=SIMULATION_SEED),
+            run=mobility.GroupDayTripsRunParameters(n_steps=steps, seed=SIMULATION_SEED),
             mode_sequences=mobility.GroupDayTripsModeSequenceParameters(mode_sequence_search_parallel=False),
             outputs=mobility.GroupDayTripsOutputParameters(checkpoint_each_step=True),
         ),
     )
 
 
-def build_case(inputs_dir: Path):
-    model = _model(inputs_dir)
+def build_case(steps=STEPS, gtfs_file=None):
+    model = _model(gtfs_file, steps)
     return mobility.batch(**survey_outputs(model)), {
         "settings": {
             "center": CENTER,
             "radius_km": RADIUS_KM,
             "sample_size": SAMPLE_SIZE,
             "day_type": "weekday",
-            "steps": STEPS,
+            "steps": steps,
             "population_seed": POPULATION_SEED,
             "simulation_seed": SIMULATION_SEED,
             "modes": ["car", "walk", "bicycle", "public_transport"],
@@ -73,4 +71,4 @@ def build_case(inputs_dir: Path):
             {"name": "TCAT", "period": SERVICE_DATE, "role": "input"},
         ],
         "tables": survey_table_metadata(),
-    }
+    }, model.population
