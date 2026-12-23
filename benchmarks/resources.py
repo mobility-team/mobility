@@ -237,5 +237,3 @@ def _summarize(samples, intervals, with_coverage=False):
         result["cpu_average_cores"] = totals["cpu_seconds"] / durations["cpu_seconds"]
         result["cpu_peak_cores"] = peaks["cpu_seconds"]
     return (result, durations) if with_coverage else result
-
-
