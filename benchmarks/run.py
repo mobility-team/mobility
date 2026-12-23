@@ -96,7 +96,9 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                                          "--format", "{{json .RepoDigests}}"], log, True)
             threads = ["OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                        "POLARS_MAX_THREADS", "RCPP_PARALLEL_NUM_THREADS"]
-            thread_args = ["-e", "USE_BUNDLED_LIBUV=1"] + [item for key in threads for item in ("-e", f"{key}=4")]
+            env["r_repository"] = "https://packagemanager.posit.co/cran/__linux__/noble/latest"
+            thread_args = ["-e", f"RSPM={env['r_repository']}", "-e", "USE_BUNDLED_LIBUV=1"]
+            thread_args.extend(item for key in threads for item in ("-e", f"{key}=4"))
             if ca_file:
                 bundle = "/etc/ssl/certs/ca-certificates.crt"
                 for setting in (f"REQUESTS_CA_BUNDLE={bundle}", f"SSL_CERT_FILE={bundle}",
@@ -153,6 +155,9 @@ sha256sum pixi.lock
 """
             env["wheel_resolution"] = phase("wheel_resolution", work + ["bash", "-c", wheel_setup], True)
             phase("dependencies", pixi + ["install", "--locked"])
+            # Select the Ubuntu packages used by the CI image for R's package installer.
+            phase("r_repository", execute + ["bash", "-c",
+                  """echo 'options(repos = c(CRAN = Sys.getenv("RSPM")))' > /root/.Rprofile"""])
             # A fresh home directory otherwise prompts for interactive confirmation.
             setup = (
                 "import mobility; mobility.set_params("
