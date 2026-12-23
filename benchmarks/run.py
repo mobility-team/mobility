@@ -144,7 +144,7 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
             setup = (
                 "import mobility; mobility.set_params("
                 "package_data_folder_path='/root/.mobility/data', "
-                "project_data_folder_path='/root/.mobility/data/projects')"
+                "project_data_folder_path='/root/.mobility/data/projects', debug=True)"
             )
             phase("r_setup", pixi + ["run", "python", "-c", setup])
             phase("harness_copy", docker + ["cp", str(ROOT / "benchmarks"), name + ":/work/mobility/"])
