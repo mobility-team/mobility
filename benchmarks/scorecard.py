@@ -21,6 +21,16 @@ def _format(value):
     return 'Unavailable' if value is None else f'{value:.4g}'
 
 
+def _display(value, kind, indicator):
+    if value is None:
+        return 'Unavailable'
+    if kind == 'resource' and indicator.endswith('_byte_seconds'):
+        return f'{value / (1024 ** 3 * 60):.4g} GiB·minutes'
+    if kind == 'resource' and indicator.endswith('_bytes') and indicator.startswith(('memory_', 'disk_')):
+        return f'{value / 1024 ** 3:.4g} GiB'
+    return _format(value)
+
+
 def collect(root: Path):
     """Read run manifests and return long-form observations and manifests."""
     rows, manifests = [], []
@@ -31,7 +41,8 @@ def collect(root: Path):
         manifests.append(run)
         benchmark = run.get('benchmark', {})
         common = {'case': str(benchmark.get('case', 'unknown')), 'run': path.parent.name,
-                  'repetition': str(benchmark.get('repetition', 'unknown'))}
+                  'repetition': str(benchmark.get('repetition', 'unknown')),
+                  'steps': str(benchmark.get('steps', 'unknown'))}
         if not run.get('status', {}).get('success', False):
             continue
         for name, value in run.get('timings', {}).items():
@@ -47,6 +58,11 @@ def collect(root: Path):
         for name, meta in (study.get('tables') or {}).items():
             table_path = path.parent / 'tables' / f'{name}.parquet'
             if not table_path.exists():
+                for indicator in meta.get('model_columns', []):
+                    units = meta.get('units', '')
+                    rows.append({**common, 'kind': 'fit', 'table': name, 'indicator': indicator,
+                                 'scope': '(table unavailable)', 'unit': units.get(indicator, '') if isinstance(units, dict) else units,
+                                 'source_role': meta.get('source_role') or '', 'value': None, 'reference': None, 'gap': None})
                 continue
             table = pl.read_parquet(table_path)
             if 'step' in table.columns and table.height:
@@ -69,7 +85,7 @@ def collect(root: Path):
 def aggregate(rows):
     groups = defaultdict(list)
     for row in rows:
-        key = tuple(row[k] for k in ('case', 'kind', 'table', 'indicator', 'scope', 'unit', 'source_role'))
+        key = tuple(row[k] for k in ('case', 'steps', 'kind', 'table', 'indicator', 'scope', 'unit', 'source_role'))
         groups[key].append(row)
     result = {}
     for key, observations in sorted(groups.items()):
@@ -86,7 +102,7 @@ def write_scorecard(root: Path):
     root = Path(root)
     rows, manifests = collect(root)
     root.mkdir(parents=True, exist_ok=True)
-    schema = {'case': pl.String, 'run': pl.String, 'repetition': pl.String, 'kind': pl.String,
+    schema = {'case': pl.String, 'run': pl.String, 'repetition': pl.String, 'steps': pl.String, 'kind': pl.String,
               'table': pl.String, 'indicator': pl.String, 'scope': pl.String, 'unit': pl.String,
               'source_role': pl.String, 'value': pl.Float64, 'reference': pl.Float64, 'gap': pl.Float64}
     pl.DataFrame(rows, schema=schema).write_parquet(root / 'scorecard.parquet')
@@ -94,11 +110,40 @@ def write_scorecard(root: Path):
     lines = ['# Benchmark scorecard', '', f'Successful runs: {successful} / {len(manifests)}.', '',
              'Medians use successful runs. Ranges are unavailable for one observation. Gaps are model minus reference; share gaps are in percentage points.',
              'EMP is a model input, so its agreement measures fit to that input. MOBPRO workplace flows are a reference related to the census job counts used by the model.', '',
-             '| Case | Kind | Table | Indicator | Scope | Unit | Role | Model median (range; n) | Reference median | Gap median |',
-             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
-    for key, summary in aggregate(rows).items():
+             '## First result and simulation', '',
+             '| Case | Steps | Successful / total | First result (seconds) | Simulation (seconds) |',
+             '| --- | --- | --- | --- | --- |']
+    groups = aggregate(rows)
+    efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in manifests})
+    for case, steps in efforts:
+        matching = [r for r in manifests if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
+        cells = []
+        for indicator in ('total', 'simulation'):
+            entries = [v['value'] for k, v in groups.items() if k[0] == case and k[1] == steps and k[2] == 'timing' and k[4] == indicator]
+            if entries:
+                med, low, high, n = entries[0]
+                spread = f'{_format(low)}–{_format(high)}' if n > 1 else 'spread unavailable'
+                cells.append(f'{_format(med)} ({spread}; n={n})')
+            else:
+                cells.append('Unavailable')
+        lines.append(f"| {_cell(case)} | {_cell(steps)} | {sum(bool(r.get('status', {}).get('success')) for r in matching)} / {len(matching)} | {cells[0]} | {cells[1]} |")
+    lines += ['', '## Table metadata', '']
+    for run in manifests:
+        metadata = (run.get('study') or {}).get('table_metadata')
+        if metadata:
+            lines.append(f"- {_cell(run.get('benchmark', {}))}: {_cell(json.dumps(metadata, ensure_ascii=False, sort_keys=True))}")
+    lines += ['', '## All indicators', '',
+             '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Model median (range; n) | Reference median (range; n) | Gap median (range; n) |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+    for key, summary in groups.items():
         med, low, high, n = summary['value']
-        spread = f'{_format(low)}–{_format(high)}' if n > 1 else 'spread unavailable'
-        cells = [*key, f'{_format(med)} ({spread}; {n})', _format(summary['reference'][0]), _format(summary['gap'][0])]
+        display = lambda value: _display(value, key[2], key[4])
+        spread = f'{display(low)}–{display(high)}' if n > 1 else 'spread unavailable'
+        others = []
+        for field in ('reference', 'gap'):
+            midpoint, lower, upper, count = summary[field]
+            interval = f'{_format(lower)}–{_format(upper)}' if count > 1 else 'spread unavailable'
+            others.append(f'{_format(midpoint)} ({interval}; {count})')
+        cells = [*key, f'{display(med)} ({spread}; {n})', *others]
         lines.append('| ' + ' | '.join(_cell(v) for v in cells) + ' |')
     (root / 'scorecard.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')

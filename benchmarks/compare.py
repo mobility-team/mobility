@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from benchmarks.scorecard import aggregate, collect, _cell, _format
+from benchmarks.scorecard import aggregate, collect, _cell, _display, _format
 
 
 def compare(baseline: Path, candidate: Path, output: Path):
@@ -21,20 +21,47 @@ def compare(baseline: Path, candidate: Path, output: Path):
              'EMP is a model input. MOBPRO workplace flows are a reference related to census job counts used by the model.', '', '## Run conditions', '']
     fields = {'revision': lambda r: r.get('benchmark', {}).get('revision'),
               'settings': lambda r: (r.get('study') or {}).get('settings'),
-              'inputs': lambda r: {'files': r.get('sources'), 'population_sha256': (r.get('study') or {}).get('population_sha256')},
+              'inputs': lambda r: {'files': r.get('sources'), 'population_groups_sha256': (r.get('study') or {}).get('population_groups_sha256')},
               'steps': lambda r: r.get('benchmark', {}).get('steps'),
               'environment': lambda r: r.get('environment')}
-    for label, getter in fields.items():
-        left = [getter(r) for r in before_runs]
-        right = [getter(r) for r in after_runs]
+    # Changes between effort levels can confound a scaling comparison too.
+    for label, runs in (('baseline', before_runs), ('candidate', after_runs)):
+        for case in sorted({str(r.get('benchmark', {}).get('case', 'unknown')) for r in runs}):
+            selected = [r for r in runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case]
+            identities = [fields['inputs'](r) for r in selected]
+            unknown = any(not v['files'] or not v['population_groups_sha256'] or any(not item.get('sha256') for item in (v['files'] or [])) for v in identities)
+            distinct = {json.dumps(v, sort_keys=True) for v in identities}
+            state = 'unknown' if unknown else ('differ' if len(distinct) > 1 else 'match')
+            lines.append(f'- {_cell(label)} inputs across effort levels for {_cell(case)}: {state}.')
+    efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in before_runs + after_runs})
+    for case, steps in efforts:
+      lines += ['', f'### {_cell(case)}, {steps} steps', '']
+      for label, getter in fields.items():
+        left = [getter(r) for r in before_runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
+        right = [getter(r) for r in after_runs if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
         unknown = not left or not right or any(v is None or v == [] or v == {} for v in left + right)
         left_set = {json.dumps(v, sort_keys=True) for v in left}
         right_set = {json.dumps(v, sort_keys=True) for v in right}
         if label == 'inputs':
-            unknown = unknown or any(not v.get('files') or not v.get('population_sha256') or any(not item.get('sha256') for item in (v.get('files') or [])) for v in left + right)
+            unknown = unknown or any(not v.get('files') or not v.get('population_groups_sha256') or any(not item.get('sha256') for item in (v.get('files') or [])) for v in left + right)
         status = 'unknown' if unknown else ('match' if left_set == right_set and len(left_set) == 1 else 'differ')
         lines.append(f'- {label}: {status}; baseline {_cell(json.dumps(left, ensure_ascii=False, sort_keys=True))}; candidate {_cell(json.dumps(right, ensure_ascii=False, sort_keys=True))}.')
-    lines += ['', '## Results and resources', '', '| Case | Kind | Table | Indicator | Scope | Unit | Role | Baseline | Candidate | Change | Relative change | Baseline gap | Candidate gap | Agreement change |', '| --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+    lines += ['', '## Time to first result and simulation', '',
+              '| Case | Steps | Baseline first result (seconds) | Candidate first result (seconds) | Baseline simulation (seconds) | Candidate simulation (seconds) |',
+              '| --- | --- | --- | --- | --- | --- |']
+    for case, steps in efforts:
+        cells = []
+        for indicator in ('total', 'simulation'):
+            for groups in (before, after):
+                values = [v['value'] for k, v in groups.items() if k[0] == case and k[1] == steps and k[2] == 'timing' and k[4] == indicator]
+                if values:
+                    med, low, high, n = values[0]
+                    spread = f'{_format(low)}–{_format(high)}' if n > 1 else 'spread unavailable'
+                    cells.append(f'{_format(med)} ({spread}; n={n})')
+                else:
+                    cells.append('Unavailable')
+        lines.append('| ' + ' | '.join(_cell(v) for v in (case, steps, *cells)) + ' |')
+    lines += ['', '## Results and resources', '', '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Baseline median (range; n) | Candidate median (range; n) | Change | Relative change | Baseline gap | Candidate gap | Agreement change |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
     for key in sorted(before.keys() | after.keys()):
         a, b = before.get(key), after.get(key)
         av = a['value'][0] if a else None
@@ -44,7 +71,15 @@ def compare(baseline: Path, candidate: Path, output: Path):
         change = bv - av if av is not None and bv is not None else None
         relative = change / abs(av) * 100 if change is not None and av != 0 else None
         agreement = abs(bg) - abs(ag) if ag is not None and bg is not None else None
-        cells = [*key, _format(av), _format(bv), _format(change), _format(relative) + ('%' if relative is not None else ''), _format(ag), _format(bg), _format(agreement)]
+        formatted = []
+        for summary in (a, b):
+            if summary is None:
+                formatted.append('Unavailable')
+                continue
+            med, low, high, n = summary['value']
+            spread = f'{_display(low, key[2], key[4])}–{_display(high, key[2], key[4])}' if n > 1 else 'spread unavailable'
+            formatted.append(f'{_display(med, key[2], key[4])} ({spread}; n={n})')
+        cells = [*key, *formatted, _display(change, key[2], key[4]), _format(relative) + ('%' if relative is not None else ''), _format(ag), _format(bg), _format(agreement)]
         lines.append('| ' + ' | '.join(_cell(v) for v in cells) + ' |')
     output.mkdir(parents=True, exist_ok=True)
     (output / 'comparison.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
