@@ -67,12 +67,12 @@ def collect(root: Path):
         if not run.get('status', {}).get('success', False):
             continue
         for name, value in run.get('timings', {}).items():
-            if _number(value) is not None:
+            if value is None or _number(value) is not None:
                 rows.append({**common, 'kind': 'timing', 'table': '', 'indicator': name,
                              'scope': '', 'unit': 'seconds', 'source_role': '', 'value': _number(value), 'reference': None, 'gap': None})
         for period in ('total', 'simulation'):
             for name, value in run.get('resources', {}).get(period, {}).items():
-                if _number(value) is not None:
+                if value is None or _number(value) is not None:
                     rows.append({**common, 'kind': 'resource', 'table': period, 'indicator': name,
                                  'scope': '', 'unit': '', 'source_role': '', 'value': _number(value), 'reference': None, 'gap': None})
         study = run.get('study') or {}
@@ -140,8 +140,8 @@ def write_scorecard(root: Path):
     pl.DataFrame(rows, schema=schema).write_parquet(root / 'scorecard.parquet')
     successful = sum(bool(run.get('status', {}).get('success')) for run in manifests)
     lines = ['# Benchmark scorecard', '', f'Successful runs: {successful} / {len(manifests)}.', '',
-             'Medians use successful runs. Ranges are unavailable for one observation. Gaps are model minus reference; share gaps are in percentage points.',
-             'EMP agreement is fit to a model input. MOBPRO workplace flows are scaled to the employed-resident total from the longest work stop; they are related to the census job counts used by the model.', '',
+             'Medians use successful runs. Ranges are unavailable for one observation. Gaps are model minus reference. Share gaps are in percentage points.',
+             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility.', '',
              '## First result and simulation', '',
              '| Case | Steps | Successful / total | First result (seconds) | Simulation (seconds) |',
              '| --- | --- | --- | --- | --- |']
@@ -185,7 +185,9 @@ def write_scorecard(root: Path):
              '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Model median (range; n) | Reference median (range; n) | Gap median (range; n) |',
              '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for key, summary in groups.items():
-        if key[2] == 'fit' and ((key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs' or key[5] == '(table unavailable)'):
+        if key[2] == 'fit' and key[5] != '(table unavailable)' and (
+            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs'
+        ):
             continue
         med, low, high, n = summary['value']
         display = lambda value: _display(value, key[2], key[4])

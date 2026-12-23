@@ -9,7 +9,7 @@ from benchmarks.scorecard import aggregate, collect, effort_key, input_identity,
 
 def _environment(run):
     environment = run.get('environment') or {}
-    return {key: value for key, value in environment.items() if key not in ('revision', 'thread_settings')}
+    return {key: value for key, value in environment.items() if key not in ('revision', 'checkout_revision', 'image_preexisting', 'thread_settings')}
 
 
 def _state(left, right):
@@ -30,15 +30,16 @@ def compare(baseline: Path, candidate: Path, output: Path):
     before, after = aggregate(before_rows), aggregate(after_rows)
     lines = ['# Benchmark comparison', '',
              f"Successful runs: baseline {sum(bool(r.get('status', {}).get('success')) for r in before_runs)} / {len(before_runs)}; candidate {sum(bool(r.get('status', {}).get('success')) for r in after_runs)} / {len(after_runs)}.", '',
-             'Values are medians of successful runs. Share gaps are signed model minus reference in percentage points. Agreement change is the change in absolute gap; negative values indicate closer agreement.',
-             'EMP agreement is fit to a model input. MOBPRO workplace flows are scaled to the employed-resident total from the longest work stop; they are related to the census job counts used by the model.', '', '## Run conditions', '']
+             'Values are medians of successful runs. Share gaps are signed model minus reference in percentage points. Agreement change is the change in absolute gap. Negative values indicate closer agreement.',
+             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility.', '', '## Run conditions', '']
     fields = {'revision': lambda r: r.get('benchmark', {}).get('revision'),
               'environment revision': lambda r: (r.get('environment') or {}).get('revision'),
               'settings': lambda r: (r.get('study') or {}).get('settings'),
               'inputs': input_identity,
               'definitions': lambda r: (r.get('study') or {}).get('tables'),
               'reference roles': lambda r: (r.get('study') or {}).get('sources'),
-              'threads': lambda r: (r.get('environment') or {}).get('thread_settings'),
+              'threads': lambda r: (r.get('study') or {}).get('thread_settings'),
+              'model parameters': lambda r: (r.get('study') or {}).get('resolved_model_parameters'),
               'environment': _environment}
     # Changes between effort levels can confound a scaling comparison too.
     for label, runs in (('baseline', before_runs), ('candidate', after_runs)):
@@ -81,7 +82,9 @@ def compare(baseline: Path, candidate: Path, output: Path):
               'Detailed coverage and workplace rows are retained in each run directory and scorecard parquet file.', '',
               '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Baseline median (range; n) | Candidate median (range; n) | Change | Relative change | Baseline gap | Candidate gap | Agreement change |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |']
     for key in sorted(before.keys() | after.keys(), key=lambda key: (effort_key(key[:2]), key[2:])):
-        if key[2] == 'fit' and ((key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs' or key[5] == '(table unavailable)'):
+        if key[2] == 'fit' and key[5] != '(table unavailable)' and (
+            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs'
+        ):
             continue
         a, b = before.get(key), after.get(key)
         av = a['value'][0] if a else None
@@ -115,4 +118,3 @@ def main():
 
 if __name__ == '__main__':
     main()
-
