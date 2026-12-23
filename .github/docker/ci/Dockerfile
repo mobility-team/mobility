@@ -35,14 +35,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy only dependency files so Docker keeps these layers when package code changes.
 COPY requirements-ci.txt requirements-min.txt /tmp/mobility-python-deps/
-COPY DESCRIPTION /tmp/mobility-r-deps/
 
 # Pre-install both Python dependency sets. The workflow selects one venv per job.
 RUN python3.12 -m venv /opt/venv-ci \
     && uv pip sync --python /opt/venv-ci/bin/python /tmp/mobility-python-deps/requirements-ci.txt \
     && python3.12 -m venv /opt/venv-min \
-    && uv pip sync --python /opt/venv-min/bin/python /tmp/mobility-python-deps/requirements-min.txt
+    && uv pip sync --python /opt/venv-min/bin/python /tmp/mobility-python-deps/requirements-min.txt \
+    && uv cache clean
 
 # Pre-install the R packages declared in DESCRIPTION, plus sessioninfo for CI logs.
+COPY DESCRIPTION /tmp/mobility-r-deps/
 RUN Rscript -e "options(repos = c(rlib = 'https://r-lib.r-universe.dev', mobilityteam = 'https://mobility-team.r-universe.dev', CRAN = Sys.getenv('RSPM'))); install.packages('pak', repos = sprintf('https://r-lib.github.io/p/pak/stable/%s/%s/%s', .Platform\$pkgType, R.Version()\$os, R.Version()\$arch)); pak::pkg_install(c('deps::/tmp/mobility-r-deps', 'any::sessioninfo'), dependencies = TRUE)" \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /root/.cache/R

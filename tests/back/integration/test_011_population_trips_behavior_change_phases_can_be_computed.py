@@ -77,8 +77,8 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
     )
 
     weekday_run = pop_trips._run_for_scenario("weekday")
-    weekday_plan_steps = weekday_run.table("plan_steps")
-    weekday_transitions = weekday_run.table("transitions")
+    tables = weekday_run._resolve_run_tables({"plan_steps": None, "transitions": None})
+    weekday_transitions = tables["transitions"]
     destination_sequences_1 = resolve_for_test(weekday_run.iteration_state_assets[0].destination_sequences)
     destination_sequences_2 = resolve_for_test(weekday_run.iteration_state_assets[1].destination_sequences)
     destination_sequences_3 = resolve_for_test(weekday_run.iteration_state_assets[2].destination_sequences)
@@ -86,7 +86,7 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
     mode_sequence_index_3 = weekday_run.iteration_state_assets[2].mode_sequences.get_index()
     plan_id_index_3 = resolve_for_test(weekday_run.final_iteration_state).plan_id_index
 
-    assert weekday_plan_steps.height > 0
+    assert tables["plan_steps"].height > 0
     assert weekday_transitions.height > 0
     assert weekday_transitions["step"].unique().sort().to_list() == [1, 2, 3]
     assert destination_sequences_1.height > 0
@@ -95,7 +95,7 @@ def test_011_population_trips_behavior_change_phases_can_be_computed(test_data):
     assert destination_sequence_index_3.height > 0
     assert mode_sequence_index_3.height > 0
     assert plan_id_index_3.height > 0
-    assert weekday_plan_steps.filter(pl.col("activity_seq_id") != 0)["mode_seq_id"].min() > 0
+    assert tables["plan_steps"].filter(pl.col("activity_seq_id") != 0)["mode_seq_id"].min() > 0
 
     bad_mode = weekday_transitions.filter(
         (pl.col("step") == 2)

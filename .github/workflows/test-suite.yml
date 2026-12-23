@@ -48,6 +48,10 @@ jobs:
     # declared R dependencies so pull requests test their own requirements.
     - name: Synchronise R dependencies
       run: |
+        if cmp -s DESCRIPTION /tmp/mobility-r-deps/DESCRIPTION; then
+          echo "The image already includes the declared R dependencies."
+          exit 0
+        fi
         Rscript -e "options(repos = c(mobilityteam = 'https://mobility-team.r-universe.dev', CRAN = Sys.getenv('RSPM'))); pak::pkg_install('deps::.')"
       shell: bash
 
@@ -65,6 +69,28 @@ jobs:
         echo "24050c2997e79a2b7c4b28adafd949a6fb49cbcbb9550b6a7843689d33b86128  /tmp/mobility-ci-inputs-v7.zip" | sha256sum --check
         python .github/scripts/ci_input_bundle.py restore /tmp/mobility-ci-inputs-v7.zip "${HOME}/.mobility/data"
 
+    # Cache only the downloaded archives and workbook. The source hash in each
+    # path separates URL changes. Leave extracted files and asset markers out
+    # so both suites still prepare zones, population and transport networks.
+    - name: Reuse raw survey, census and geographic downloads
+      if: ${{ inputs.suite == 'cohort' || inputs.suite == 'integration' }}
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: >-
+          mobility-raw-v1-${{ hashFiles(
+            'mobility/spatial/admin_datasets.py', 'mobility/spatial/france.py',
+            'mobility/spatial/switzerland.py', 'mobility/population/france.py',
+            'mobility/population/census_localized_individuals.py',
+            'mobility/activities/work/countries/france.py', 'mobility/surveys/france/emp.py') }}
+        path: |
+          ~/.mobility/data/swisstopo/*/swissboundaries3d_2024-01_2056_5728.gpkg.zip
+          ~/.mobility/data/insee/*/*-UU2020_au_01-01-2023.zip
+          ~/.mobility/data/bfs/*/*-BFS_-_Typologie_des_communes_2020_en_9_cat*gories.xlsx
+          ~/.mobility/data/insee/legal_populations/*/*-city_legal_populations.zip
+          ~/.mobility/data/insee/census_localized_individuals/*/*-RP2019_INDCVIZD_csv.zip
+          ~/.mobility/data/insee/*/*-base-cc-emploi-pop-active-2019.zip
+          ~/.mobility/data/mobility_surveys/fr-EMP-2019/*-short_dist_trips/emp-2019.zip
+
     - name: Lint with flake8
       if: ${{ inputs.suite == 'unit' && !inputs.use_min_dep_versions }}
       run: |
@@ -79,19 +105,19 @@ jobs:
         SUITE: ${{ inputs.suite }}
         MINIMUM_DEPENDENCIES: ${{ inputs.use_min_dep_versions }}
       run: |
-        # Run batch tests with the other integration tests to reuse prepared transport data.
-        cohort="test_010a_group_day_trips_cohort_reproducibility and not batch"
+        integration=tests/back/integration
         case "$SUITE" in
           unit)        tests=(tests/back/unit) ;;
-          cohort)      tests=(tests/back/integration -k "$cohort") ;;
-          integration) tests=(tests/back/integration -k "not ($cohort)") ;;
+          cohort)      tests=("$integration/cohort") ;;
+          integration) tests=("$integration" --ignore="$integration/cohort") ;;
           *) echo "Unknown suite: $SUITE" >&2; exit 1 ;;
         esac
 
         if [[ "$MINIMUM_DEPENDENCIES" == "true" ]]; then
           python -m pytest "${tests[@]}" --log-cli-level=INFO --durations=12
         else
-          python -m pytest "${tests[@]}" --log-cli-level=INFO --durations=12 --cov=mobility --cov-config=.coveragerc --cov-report=
+          # Use Python 3.12 line monitoring to reduce coverage overhead.
+          COVERAGE_CORE=sysmon python -m pytest "${tests[@]}" --log-cli-level=INFO --durations=12 --cov=mobility --cov-config=.coveragerc --cov-report=
           mv .coverage "coverage-data.$SUITE"
         fi
 

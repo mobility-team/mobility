@@ -82,28 +82,28 @@ def test_008e_group_day_trips_resumes_from_saved_iteration_checkpoint(test_data,
     run = pop_trips._run_for_scenario("weekday")
     run.remove()
 
-    run._execute()
-    first_plan_steps = run.table("plan_steps")
-    first_transitions = run.table("transitions")
-    first_iteration_metrics = run.table("iteration_metrics")
+    # Requesting the tables runs both steps and saves the checkpoints.
+    requests = {"plan_steps": None, "transitions": None, "iteration_metrics": None}
+    first = run._resolve_run_tables(requests)
     final_state_path = run.iterations.iteration(2).checkpoint_assets()[
         "current_plans"
     ].cache_path
     final_state_mtime = final_state_path.stat().st_mtime
 
-    assert first_plan_steps.height > 0
-    assert first_transitions.height > 0
-    assert first_iteration_metrics["step"].to_list() == [1, 2]
+    assert first["plan_steps"].height > 0
+    assert first["transitions"].height > 0
+    assert first["iteration_metrics"]["step"].to_list() == [1, 2]
 
     # Checkpointing is opt-in. The next identical run resumes from these saved
     # states while rebuilding its transient result tables in memory.
     rerun = _build_group_day_trips(test_data, limoges_gtfs_parameters)._run_for_scenario("weekday")
     assert rerun.final_iteration_state.inputs_hash == run.final_iteration_state.inputs_hash
 
-    rerun._execute()
-    plan_steps = rerun.table("plan_steps")
-    transitions = rerun.table("transitions")
-    iteration_metrics = rerun.table("iteration_metrics")
+    resumed = rerun._resolve_run_tables(requests)
+    assert rerun.iteration_state_assets[1]._loaded_checkpoint
+    plan_steps = resumed["plan_steps"]
+    transitions = resumed["transitions"]
+    iteration_metrics = resumed["iteration_metrics"]
 
     assert rerun.iterations.iteration(2).checkpoint_assets()[
         "current_plans"
