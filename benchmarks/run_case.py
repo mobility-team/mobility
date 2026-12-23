@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -18,11 +19,15 @@ from benchmarks.cases import CASES
 from benchmarks.report import write_tables
 
 
-def population_groups_digest(path):
+def population_group_summary(path):
     # Demand comes from the weighted groups. The individual sample only supplies log counts.
     people = pl.read_parquet(path)
     rows = people.sort(people.columns).write_json()
-    return hashlib.sha256(rows.encode()).hexdigest()
+    return {
+        "population_groups_sha256": hashlib.sha256(rows.encode()).hexdigest(),
+        "population_group_rows": people.height,
+        "represented_people": people["weight"].sum(),
+    }
 
 
 def simulation_steps(trace, starts):
@@ -58,6 +63,7 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False)
     sources = {}
     downloads = []
     trace_starts = []
+    hash_times = []
     status = {"phase": "configuration", "success": False}
     record = {
         "format_version": 1, "benchmark": {"case": case_name, "steps": steps},
@@ -67,8 +73,11 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False)
     def capture_source(path, name, source):
         # Adapters may delete archives as soon as they have read them.
         if name not in sources:
+            started_hash = time.perf_counter()
             with path.open("rb") as stream:
-                sources[name] = {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(), "source": source}
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            sources[name] = {"sha256": digest, "source": source}
+            hash_times.append(time.perf_counter() - started_hash)
 
     def observe(event, args):
         if not recording:
@@ -117,7 +126,7 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False)
         record["finished_at"] = finished
         timings.update(total=finished - started, table_writing=finished - writing)
         status["phase"] = "verification"
-        study["population_groups_sha256"] = population_groups_digest(population.cache_path["population_groups"])
+        study.update(population_group_summary(population.cache_path["population_groups"]))
         status.update(success=True, phase="complete", exit_code=0)
     finally:
         recording = False
@@ -126,6 +135,7 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False)
         record["simulation_intervals"] = intervals
         record["sources"] = [{"path": name, **details} for name, details in sorted(sources.items())]
         record["download_retries"] = sum((attempts or 1) - 1 for _, attempts in downloads) if downloads else None
+        timings["source_hashing"] = sum(hash_times)
         timings["study_downloads"] = sum(duration for duration, _ in downloads) if downloads else None
         timings["simulation"] = sum(end - start for start, end in intervals) if intervals else None
         if status["success"] and completed != list(range(1, steps + 1)):
@@ -135,6 +145,8 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False)
             timings["output_production"] = finished - intervals[-1][1]
         else:
             status["exit_code"] = 1
+            if trace.exists():
+                shutil.copyfile(trace, output / "trace.jsonl")
         (output / "run.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     if not status["success"]:
         raise RuntimeError(f"Expected steps 1 through {steps}, observed {completed}")

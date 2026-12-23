@@ -8,7 +8,7 @@ import polars as pl
 import pytest
 
 from benchmarks.cases import gueret
-from benchmarks.run_case import population_groups_digest, run_case
+from benchmarks.run_case import population_group_summary, run_case
 from mobility.trips.group_day_trips.core.performance_trace import simulation_step, trace_simulation_run
 
 
@@ -17,7 +17,7 @@ def test_gueret_requests_configured_steps(monkeypatch, tmp_path):
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
     batch, study, _ = gueret.build_case(5)
     assert study["settings"]["steps"] == study["resolved_model_parameters"]["run"]["n_steps"] == 5
-    assert set(batch.outputs) == set(study["tables"]) - {"workplace.pairs"} | {"workplace"}
+    assert set(batch.outputs) == set(study["tables"]) - {"workplace.pairs", "workplace.coverage"} | {"workplace"}
     assert study["sources"][0]["role"] == "input"
     assert study["sources"][1]["related_model_input"] == "INSEE census job counts"
 
@@ -26,11 +26,12 @@ def test_group_identity_tracks_weights_and_ignores_row_order(tmp_path):
     groups = pl.DataFrame({"transport_zone_id": [2, 1], "weight": [12.4, 3.2]})
     path = tmp_path / "groups.parquet"
     groups.write_parquet(path)
-    original = population_groups_digest(path)
+    original = population_group_summary(path)
+    assert original["represented_people"] == pytest.approx(15.6)
     groups.reverse().write_parquet(path)
-    assert population_groups_digest(path) == original
+    assert population_group_summary(path) == original
     groups.with_columns(weight=pl.col("weight") + 1).write_parquet(path)
-    assert population_groups_digest(path) != original
+    assert population_group_summary(path) != original
 
 
 @pytest.mark.parametrize("requested", [1, 2])
@@ -72,3 +73,4 @@ def test_run_preserves_results_and_checks_outer_steps(tmp_path, monkeypatch, req
     assert len(run["simulation_intervals"]) == 1
     assert run["timings"]["simulation"] > 0
     assert (output / "tables/trip_rate.parquet").exists()
+    assert (output / "trace.jsonl").exists() == (requested == 2)

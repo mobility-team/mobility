@@ -14,7 +14,6 @@ STEPS = 2
 POPULATION_SEED = 2026
 SIMULATION_SEED = 1877
 SERVICE_DATE = "2026-12-01"
-GTFS_FILENAME = "tcat.zip"
 
 
 def _model(timetable: Path, steps=STEPS):

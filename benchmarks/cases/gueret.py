@@ -54,6 +54,12 @@ def build_case(steps=STEPS, gtfs_file=None):
         "share_columns": ["model_share"],
         "source_role": "reference",
     }
+    tables["workplace.coverage"] = {
+        "keys": ["scenario", "sensitivity_case", "day_type", "replication", "home", "country", "count_basis", "status"],
+        "model_columns": ["work_sample_weight", "employed_residents", "unresolved_people", "reference_total"],
+        "units": "weighted residents",
+        "source_role": "coverage",
+    }
     return batch, {
         "settings": {
             "center": CENTER,
