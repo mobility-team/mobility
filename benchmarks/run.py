@@ -145,7 +145,7 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
 set -eu
 sed -i 's/"linux-64"/{ name = "linux-64-ubuntu", platform = "linux-64", glibc = "2.34" }/' pixi.toml
 sed -i 's/^- name: linux-64$/- name: linux-64-ubuntu\n  subdir: linux-64/;s/^      linux-64:$/      linux-64-ubuntu:/;s/^  - __glibc=2.28$/  - __glibc=2.34/' pixi.lock
-/root/.pixi/bin/pixi update --no-install -p linux-64-ubuntu mobility-mode-sequence-search mobility-destination-sequence-sampler
+/root/.pixi/bin/pixi update -p linux-64-ubuntu mobility-mode-sequence-search mobility-destination-sequence-sampler
 for package in mobility_mode_sequence_search mobility_destination_sequence_sampler; do
     grep -E "^      - pypi: .*/${package}-[^/]+manylinux[^/]+x86_64.whl$" pixi.lock
 done
