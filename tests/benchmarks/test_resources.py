@@ -68,3 +68,58 @@ def test_stop_uses_disk_baseline_and_saves_kernel_peak(tmp_path):
     assert result["measurement"]["total_coverage_seconds"]["disk_bytes"] == 2
     assert (tmp_path / "resources.parquet").exists()
 
+
+
+def test_missing_initial_disk_size_does_not_create_later_baseline(tmp_path):
+    from benchmarks.resources import ResourceMonitor
+
+    monitor = ResourceMonitor("example")
+    monitor.samples = [
+        {"timestamp": 0, "monotonic": 0},
+        {"timestamp": 1, "monotonic": 1, "disk_bytes": 100},
+        {"timestamp": 2, "monotonic": 2, "disk_bytes": 120},
+    ]
+    result = monitor.stop(tmp_path, 0, 2, [])
+    assert result["measurement"]["disk_baseline_bytes"] is None
+    assert result["total"]["disk_final_bytes"] is None
+    assert result["total"]["disk_byte_seconds"] is None
+
+
+def test_sample_parses_docker_cgroup_and_network(monkeypatch):
+    import subprocess
+    from benchmarks.resources import ResourceMonitor
+
+    output = """---cpu.stat
+usage_usec 2000000
+throttled_usec 500000
+---memory.current
+4096
+---memory.peak
+8192
+---io.stat
+8:0 rbytes=12 wbytes=30
+8:1 rbytes=8 wbytes=4
+---/proc/net/dev
+lo: 999 0 0 0 0 0 0 0 999 0 0 0 0 0 0 0
+eth0: 100 0 0 0 0 0 0 0 200 0 0 0 0 0 0 0
+"""
+
+    def run(command, **kwargs):
+        if command[1] == "exec":
+            assert "cat /proc/net/dev" in command[-1]
+            return subprocess.CompletedProcess(command, 0, output)
+        return subprocess.CompletedProcess(command, 0, '[{"SizeRw": 300}]')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monitor = ResourceMonitor("example")
+    monitor._sample(force_disk=True)
+    row = monitor.samples[0]
+    assert row["cpu_seconds"] == 2
+    assert row["throttled_seconds"] == 0.5
+    assert row["memory_bytes"] == 4096
+    assert row["memory_kernel_peak_bytes"] == 8192
+    assert row["read_bytes"] == 20
+    assert row["write_bytes"] == 34
+    assert row["received_bytes"] == 100
+    assert row["sent_bytes"] == 200
+    assert row["disk_bytes"] == 300

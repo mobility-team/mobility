@@ -22,13 +22,17 @@ class ResourceMonitor:
 
     def _sample(self, force_disk=False):
         # Read all cgroup files in one exec to keep sampling overhead small.
-        script = """for f in cpu.stat memory.current memory.peak io.stat /proc/net/dev; do
-          echo "---$f"; cat "${f#/}" 2>/dev/null || cat "/sys/fs/cgroup/$f" 2>/dev/null; done"""
+        script = """for f in cpu.stat memory.current memory.peak io.stat; do
+          echo "---$f"; cat "/sys/fs/cgroup/$f" 2>/dev/null; done
+          echo "---/proc/net/dev"; cat /proc/net/dev 2>/dev/null"""
         timestamp = time.time()
         monotonic = time.monotonic()
         row = {"timestamp": timestamp, "monotonic": monotonic}
         try:
-            result = subprocess.run(["docker", "exec", self.container, "sh", "-c", script], capture_output=True, text=True, timeout=5, check=True)
+            result = subprocess.run(
+                ["docker", "exec", self.container, "sh", "-c", script],
+                capture_output=True, text=True, timeout=5, check=True,
+            )
             sections = {}
             section = None
             for line in result.stdout.splitlines():
@@ -37,8 +41,14 @@ class ResourceMonitor:
                     sections[section] = []
                 elif section:
                     sections[section].append(line.strip())
-            cpu = dict(line.split() for line in sections.get("cpu.stat", []) if len(line.split()) == 2)
-            for source, target in [("usage_usec", "cpu_seconds"), ("throttled_usec", "throttled_seconds")]:
+            cpu = dict(
+                line.split() for line in sections.get("cpu.stat", [])
+                if len(line.split()) == 2
+            )
+            for source, target in [
+                ("usage_usec", "cpu_seconds"),
+                ("throttled_usec", "throttled_seconds"),
+            ]:
                 if source in cpu:
                     row[target] = int(cpu[source]) / 1e6
             memory = sections.get("memory.current", [])
@@ -73,7 +83,8 @@ class ResourceMonitor:
         except (subprocess.SubprocessError, OSError, ValueError) as error:
             self.errors.append(str(error))
         # Inspecting layer size can be expensive, so do it less often.
-        if force_disk or self._last_disk_sample is None or monotonic - self._last_disk_sample >= 10:
+        if (force_disk or self._last_disk_sample is None
+                or monotonic - self._last_disk_sample >= 10):
             self._last_disk_sample = monotonic
             try:
                 result = subprocess.run(
@@ -98,41 +109,69 @@ class ResourceMonitor:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
-    def stop(self, output: Path, start: float, end: float, simulation: list[tuple[float, float]]) -> dict:
+    def stop(
+        self, output: Path, start: float, end: float,
+        simulation: list[tuple[float, float]],
+    ) -> dict:
         self._stop.set()
         if self._thread is not None:
             self._thread.join()
             self._sample(force_disk=True)
         output = Path(output)
         output.mkdir(parents=True, exist_ok=True)
-        pd.DataFrame(self.samples, columns=sorted({key for row in self.samples for key in row} | {"timestamp", "monotonic"})).to_parquet(output / "resources.parquet", index=False)
-        # All disk results use the first observed size as their common baseline.
-        disk_baseline = next((row["disk_bytes"] for row in self.samples if "disk_bytes" in row), None)
+        columns = sorted(
+            {key for row in self.samples for key in row} | {"timestamp", "monotonic"}
+        )
+        pd.DataFrame(self.samples, columns=columns).to_parquet(
+            output / "resources.parquet", index=False,
+        )
+        # A later size cannot represent the size at the start of the run.
+        disk_baseline = self.samples[0].get("disk_bytes") if self.samples else None
         adjusted = [dict(row) for row in self.samples]
         if disk_baseline is not None:
             for row in adjusted:
                 if "disk_bytes" in row:
                     row["disk_bytes"] -= disk_baseline
+        else:
+            for row in adjusted:
+                row.pop("disk_bytes", None)
         total, total_coverage = _summarize(adjusted, [(start, end)], with_coverage=True)
-        simulation_result, simulation_coverage = _summarize(adjusted, simulation, with_coverage=True)
-        kernel_peaks = [row["memory_kernel_peak_bytes"] for row in self.samples
-                        if "memory_kernel_peak_bytes" in row]
-        return {"total": total, "simulation": simulation_result, "measurement": {
-            "scope": "container cgroup v2 and network namespace; writable layer excludes volumes",
-            "sample_count": len(self.samples), "first_timestamp": self.samples[0]["timestamp"] if self.samples else None,
-            "last_timestamp": self.samples[-1]["timestamp"] if self.samples else None,
-            "sample_interval_seconds": 1, "disk_sample_interval_seconds": 10,
-            "total_coverage_seconds": total_coverage,
-            "simulation_coverage_seconds": simulation_coverage,
-            "disk_baseline_bytes": disk_baseline,
-            "memory_kernel_peak_bytes": max(kernel_peaks) if kernel_peaks else None,
-            "errors": self.errors, "clock": "Unix timestamps; elapsed time uses monotonic clock",
-            "unavailable_fields": [key for key, value in total.items() if value is None],
-        }}
+        simulation_result, simulation_coverage = _summarize(
+            adjusted, simulation, with_coverage=True,
+        )
+        kernel_peaks = [
+            row["memory_kernel_peak_bytes"] for row in self.samples
+            if "memory_kernel_peak_bytes" in row
+        ]
+        return {
+            "total": total,
+            "simulation": simulation_result,
+            "measurement": {
+                "scope": ("container cgroup v2 and network namespace; "
+                          "writable layer excludes volumes"),
+                "sample_count": len(self.samples),
+                "first_timestamp": self.samples[0]["timestamp"] if self.samples else None,
+                "last_timestamp": self.samples[-1]["timestamp"] if self.samples else None,
+                "sample_interval_seconds": 1,
+                "disk_sample_interval_seconds": 10,
+                "total_coverage_seconds": total_coverage,
+                "simulation_coverage_seconds": simulation_coverage,
+                "disk_baseline_bytes": disk_baseline,
+                "memory_kernel_peak_bytes": max(kernel_peaks) if kernel_peaks else None,
+                "errors": self.errors,
+                "clock": "Unix timestamps; elapsed time uses monotonic clock",
+                "unavailable_fields": [key for key, value in total.items() if value is None],
+            },
+        }
 
 
 def _summarize(samples, intervals, with_coverage=False):
-    fields = ["cpu_seconds", "memory_peak_bytes", "memory_byte_seconds", "disk_peak_bytes", "disk_final_bytes", "disk_byte_seconds", "throttled_seconds", "cpu_average_cores", "cpu_peak_cores", "memory_average_bytes", "read_bytes", "write_bytes", "received_bytes", "sent_bytes"]
+    fields = [
+        "cpu_seconds", "memory_peak_bytes", "memory_byte_seconds", "disk_peak_bytes",
+        "disk_final_bytes", "disk_byte_seconds", "throttled_seconds", "cpu_average_cores",
+        "cpu_peak_cores", "memory_average_bytes", "read_bytes", "write_bytes",
+        "received_bytes", "sent_bytes",
+    ]
     result = dict.fromkeys(fields)
     # Merge overlapping windows to avoid counting the same resource use twice.
     windows = []
@@ -183,7 +222,10 @@ def _summarize(samples, intervals, with_coverage=False):
                     durations[key] = durations.get(key, 0) + duration
                     if key == "cpu_seconds":
                         peaks[key] = max(peaks.get(key, 0), (v2 - v1) / duration)
-    for key in ("cpu_seconds", "throttled_seconds", "read_bytes", "write_bytes", "received_bytes", "sent_bytes"):
+    for key in (
+        "cpu_seconds", "throttled_seconds", "read_bytes", "write_bytes",
+        "received_bytes", "sent_bytes",
+    ):
         result[key] = totals.get(key)
     for key, prefix in [("memory_bytes", "memory"), ("disk_bytes", "disk")]:
         result[prefix + "_peak_bytes"] = peaks.get(key)
@@ -195,4 +237,5 @@ def _summarize(samples, intervals, with_coverage=False):
         result["cpu_average_cores"] = totals["cpu_seconds"] / durations["cpu_seconds"]
         result["cpu_peak_cores"] = peaks["cpu_seconds"]
     return (result, durations) if with_coverage else result
+
 
