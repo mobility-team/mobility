@@ -1,0 +1,74 @@
+"""Exercise the study runner without downloading data or calculating routes."""
+
+import json
+import sys
+from types import SimpleNamespace
+
+import polars as pl
+import pytest
+
+from benchmarks.cases import gueret
+from benchmarks.run_case import population_groups_digest, run_case
+from mobility.trips.group_day_trips.core.performance_trace import simulation_step, trace_simulation_run
+
+
+def test_gueret_requests_configured_steps(monkeypatch, tmp_path):
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
+    batch, study, _ = gueret.build_case(5)
+    assert study["settings"]["steps"] == study["resolved_model_parameters"]["run"]["n_steps"] == 5
+    assert set(batch.outputs) == set(study["tables"]) - {"workplace.pairs"} | {"workplace"}
+    assert study["sources"][0]["role"] == "input"
+    assert study["sources"][1]["related_model_input"] == "INSEE census job counts"
+
+
+def test_group_identity_tracks_weights_and_ignores_row_order(tmp_path):
+    groups = pl.DataFrame({"transport_zone_id": [2, 1], "weight": [12.4, 3.2]})
+    path = tmp_path / "groups.parquet"
+    groups.write_parquet(path)
+    original = population_groups_digest(path)
+    groups.reverse().write_parquet(path)
+    assert population_groups_digest(path) == original
+    groups.with_columns(weight=pl.col("weight") + 1).write_parquet(path)
+    assert population_groups_digest(path) != original
+
+
+@pytest.mark.parametrize("requested", [1, 2])
+def test_run_preserves_results_and_checks_outer_steps(tmp_path, monkeypatch, requested):
+    work = tmp_path / "work"
+    work.mkdir()
+    output = tmp_path / "output"
+    groups = work / "groups.parquet"
+    pl.DataFrame({"weight": [3]}).write_parquet(groups)
+    monkeypatch.setenv("MOBILITY_SIMULATION_TRACE", "")
+    monkeypatch.setattr("mobility.set_params", lambda **kwargs: None)
+
+    @trace_simulation_run
+    def compute():
+        archive = work / "input.zip"
+        archive.write_bytes(b"example")
+        sys.audit("mobility.download_duration", 0.1, 2)
+        sys.audit("mobility.download_file", "example", archive)
+        archive.unlink()
+        with simulation_step("simulation step", phase="outer", step=1):
+            with simulation_step("inner loop"):
+                return {"trip_rate": pl.DataFrame({"step": [1]}), "source": "EMP"}
+
+    def build_case(steps, gtfs_file):
+        return SimpleNamespace(compute=compute), {}, SimpleNamespace(cache_path={"population_groups": groups})
+
+    monkeypatch.setattr(gueret, "build_case", build_case)
+    if requested == 2:
+        with pytest.raises(RuntimeError, match="Expected steps"):
+            run_case("gueret", requested, output, work)
+    else:
+        run_case("gueret", requested, output, work)
+    run = json.loads((output / "run.json").read_text())
+    assert run["status"]["success"] == (requested == 1)
+    assert run["study"]["completed_steps"] == 1
+    assert run["study"]["table_metadata"] == {"source": "EMP"}
+    assert run["sources"][0]["path"] == "input.zip"
+    assert run["download_retries"] == 1
+    assert len(run["simulation_intervals"]) == 1
+    assert run["timings"]["simulation"] > 0
+    assert (output / "tables/trip_rate.parquet").exists()
