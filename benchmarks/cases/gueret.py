@@ -1,7 +1,5 @@
 """Guéret and nearby rural communes, with car, walking and cycling."""
 
-from pathlib import Path
-
 import mobility
 import numpy as np
 
@@ -22,7 +20,7 @@ WORKPLACE_SOURCE = {
 }
 
 
-def _model():
+def _model(steps=STEPS):
     # The population asset samples with pandas, which uses NumPy's global generator.
     np.random.seed(POPULATION_SEED)
     zones = mobility.TransportZones(CENTER, radius=RADIUS_KM)
@@ -34,15 +32,15 @@ def _model():
         surveys=[mobility.EMPMobilitySurvey()],
         day_type="weekday",
         parameters=mobility.GroupDayTripsParameters(
-            run=mobility.GroupDayTripsRunParameters(n_steps=STEPS, seed=SIMULATION_SEED),
+            run=mobility.GroupDayTripsRunParameters(n_steps=steps, seed=SIMULATION_SEED),
             mode_sequences=mobility.GroupDayTripsModeSequenceParameters(mode_sequence_search_parallel=False),
             outputs=mobility.GroupDayTripsOutputParameters(checkpoint_each_step=True),
         ),
     )
 
 
-def build_case(_inputs_dir: Path):
-    model = _model()
+def build_case(steps=STEPS, gtfs_file=None):
+    model = _model(steps)
     batch = mobility.batch(
         **survey_outputs(model),
         workplace=mobility.outputs.usual_workplace_comparison(model, home_local_admin_unit_ids=[CENTER]),
@@ -56,13 +54,19 @@ def build_case(_inputs_dir: Path):
         "share_columns": ["model_share"],
         "source_role": "reference",
     }
+    tables["workplace.coverage"] = {
+        "keys": ["scenario", "sensitivity_case", "day_type", "replication", "home", "country", "count_basis", "status"],
+        "model_columns": ["work_sample_weight", "employed_residents", "unresolved_people", "reference_total"],
+        "units": "weighted residents",
+        "source_role": "coverage",
+    }
     return batch, {
         "settings": {
             "center": CENTER,
             "radius_km": RADIUS_KM,
             "sample_size": SAMPLE_SIZE,
             "day_type": "weekday",
-            "steps": STEPS,
+            "steps": steps,
             "population_seed": POPULATION_SEED,
             "simulation_seed": SIMULATION_SEED,
             "modes": ["car", "walk", "bicycle"],
@@ -73,4 +77,4 @@ def build_case(_inputs_dir: Path):
         "resolved_model_parameters": model.parameters.model_dump(mode="json"),
         "sources": [EMP_SOURCE, WORKPLACE_SOURCE],
         "tables": tables,
-    }
+    }, model.population
