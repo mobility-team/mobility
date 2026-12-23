@@ -8,6 +8,8 @@ from statistics import median
 
 import polars as pl
 
+from benchmarks.effort import EFFORTS
+
 
 def _number(value):
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) else None
@@ -32,11 +34,18 @@ def _display(value, kind, indicator):
 
 
 def effort_key(effort):
-    case, steps = effort
+    case, steps, profile = effort
+    profile_order = EFFORTS.index(profile) if profile in EFFORTS else len(EFFORTS)
     try:
-        return case, 0, int(steps)
+        return case, 0, int(steps), profile_order, profile
     except (TypeError, ValueError):
-        return case, 1, str(steps)
+        return case, 1, str(steps), profile_order, profile
+
+
+def run_effort(run):
+    benchmark = run.get('benchmark') or {}
+    return (str(benchmark.get('case', 'unknown')), str(benchmark.get('steps', 'unknown')),
+            str(benchmark.get('effort') or 'unknown'))
 
 
 def input_identity(run):
@@ -61,9 +70,12 @@ def collect(root: Path):
         common = {'case': str(benchmark.get('case', 'unknown')), 'run': path.parent.name,
                   'repetition': str(benchmark.get('repetition', 'unknown')),
                   'steps': str(benchmark.get('steps', 'unknown')),
+                  'effort': str(benchmark.get('effort') or 'unknown'),
                   'run_manifest': f'{path.parent.name}/run.json',
                   'total_seconds': _number((run.get('timings') or {}).get('total')),
-                  'simulation_seconds': _number((run.get('timings') or {}).get('simulation'))}
+                  'simulation_seconds': _number((run.get('timings') or {}).get('simulation')),
+                  'cpu_seconds': _number(((run.get('resources') or {}).get('total') or {}).get('cpu_seconds')),
+                  'simulation_cpu_seconds': _number(((run.get('resources') or {}).get('simulation') or {}).get('cpu_seconds'))}
         if not run.get('status', {}).get('success', False):
             continue
         for name, value in run.get('timings', {}).items():
@@ -116,10 +128,10 @@ def collect(root: Path):
 def aggregate(rows):
     groups = defaultdict(list)
     for row in rows:
-        key = tuple(row[k] for k in ('case', 'steps', 'kind', 'table', 'indicator', 'scope', 'unit', 'source_role'))
+        key = tuple(row[k] for k in ('case', 'steps', 'kind', 'table', 'indicator', 'scope', 'unit', 'source_role', 'effort'))
         groups[key].append(row)
     result = {}
-    for key, observations in sorted(groups.items(), key=lambda item: (effort_key(item[0][:2]), item[0][2:])):
+    for key, observations in sorted(groups.items(), key=lambda item: (effort_key((*item[0][:2], item[0][8])), item[0][2:8])):
         summaries = {}
         for field in ('value', 'reference', 'gap'):
             values = [r[field] for r in observations if r[field] is not None]
@@ -136,22 +148,23 @@ def write_scorecard(root: Path):
     schema = {'case': pl.String, 'run': pl.String, 'repetition': pl.String, 'steps': pl.String, 'kind': pl.String,
               'table': pl.String, 'indicator': pl.String, 'scope': pl.String, 'unit': pl.String,
               'source_role': pl.String, 'value': pl.Float64, 'reference': pl.Float64, 'gap': pl.Float64,
-              'run_manifest': pl.String, 'total_seconds': pl.Float64, 'simulation_seconds': pl.Float64}
+              'run_manifest': pl.String, 'total_seconds': pl.Float64, 'simulation_seconds': pl.Float64,
+              'effort': pl.String, 'cpu_seconds': pl.Float64, 'simulation_cpu_seconds': pl.Float64}
     pl.DataFrame(rows, schema=schema).write_parquet(root / 'scorecard.parquet')
     successful = sum(bool(run.get('status', {}).get('success')) for run in manifests)
     lines = ['# Benchmark scorecard', '', f'Successful runs: {successful} / {len(manifests)}.', '',
              'Medians use successful runs. Ranges are unavailable for one observation. Gaps are model minus reference. Share gaps are in percentage points.',
-             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility.', '',
+             'EMP agreement is fit to a model input. Mobility uses the longest work stop in each plan to distribute the census total of employed residents. MOBPRO provides usual workplace flows and is related to the census job counts used by Mobility. MOBSCO describes enrolled residents. The model counts residents with a study stop and uses related study inputs.', '',
              '## First result and simulation', '',
-             '| Case | Steps | Successful / total | First result (seconds) | Simulation (seconds) | CPU-seconds | Peak RAM | Integrated RAM | Peak disk growth | Integrated disk growth |',
-             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+             '| Case | Steps | Effort | Successful / total | First result (seconds) | Simulation (seconds) | CPU-seconds | Peak RAM | Integrated RAM | Peak disk growth | Integrated disk growth |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     groups = aggregate(rows)
-    efforts = sorted({(str(r.get('benchmark', {}).get('case', 'unknown')), str(r.get('benchmark', {}).get('steps', 'unknown'))) for r in manifests}, key=effort_key)
-    for case, steps in efforts:
-        matching = [r for r in manifests if str(r.get('benchmark', {}).get('case', 'unknown')) == case and str(r.get('benchmark', {}).get('steps', 'unknown')) == steps]
+    efforts = sorted({run_effort(r) for r in manifests}, key=effort_key)
+    for case, steps, profile in efforts:
+        matching = [r for r in manifests if run_effort(r) == (case, steps, profile)]
         cells = []
         for indicator in ('total', 'simulation'):
-            entries = [v['value'] for k, v in groups.items() if k[0] == case and k[1] == steps and k[2] == 'timing' and k[4] == indicator]
+            entries = [v['value'] for k, v in groups.items() if k[0] == case and k[1] == steps and k[8] == profile and k[2] == 'timing' and k[4] == indicator]
             if entries:
                 med, low, high, n = entries[0]
                 spread = f'{_format(low)}–{_format(high)}' if n > 1 else 'spread unavailable'
@@ -159,25 +172,24 @@ def write_scorecard(root: Path):
             else:
                 cells.append('Unavailable')
         totals = {key[4]: summary["value"][0] for key, summary in groups.items()
-                  if key[:4] == (case, steps, "resource", "total")}
+                  if key[:4] == (case, steps, "resource", "total") and key[8] == profile}
         for indicator in ("cpu_seconds", "memory_peak_bytes", "memory_byte_seconds",
                           "disk_peak_bytes", "disk_byte_seconds"):
             cells.append(_display(totals.get(indicator), "resource", indicator))
         successes = sum(bool(run.get("status", {}).get("success")) for run in matching)
-        lines.append(f"| {_cell(case)} | {_cell(steps)} | {successes} / {len(matching)} | " + " | ".join(cells) + " |")
-    lines += ['', '## Failed runs', '', '| Case | Steps | Phase | Count |', '| --- | --- | --- | ---: |']
+        lines.append(f"| {_cell(case)} | {_cell(steps)} | {_cell(profile)} | {successes} / {len(matching)} | " + " | ".join(cells) + " |")
+    lines += ['', '## Failed runs', '', '| Case | Steps | Effort | Phase | Count |', '| --- | --- | --- | --- | ---: |']
     failures = defaultdict(int)
     for run in manifests:
         status = run.get('status') or {}
         if not status.get('success'):
-            benchmark = run.get('benchmark') or {}
-            failures[(str(benchmark.get('case', 'unknown')), str(benchmark.get('steps', 'unknown')), str(status.get('phase') or 'unknown'))] += 1
-    for (case, steps, phase), count in sorted(failures.items(), key=lambda item: (effort_key(item[0][:2]), item[0][2])):
-        lines.append(f'| {_cell(case)} | {_cell(steps)} | {_cell(phase)} | {count} |')
+            failures[(*run_effort(run), str(status.get('phase') or 'unknown'))] += 1
+    for (case, steps, profile, phase), count in sorted(failures.items(), key=lambda item: (effort_key(item[0][:3]), item[0][3])):
+        lines.append(f'| {_cell(case)} | {_cell(steps)} | {_cell(profile)} | {_cell(phase)} | {count} |')
     if not failures:
-        lines.append('| None | | | 0 |')
+        lines.append('| None | | | | 0 |')
     lines += ['', '## Input identity across efforts', '']
-    for case in sorted({case for case, _ in efforts}):
+    for case in sorted({case for case, _, _ in efforts}):
         identities = [input_identity(r) for r in manifests if str(r.get('benchmark', {}).get('case', 'unknown')) == case]
         state = 'unknown' if None in identities else ('differ' if len(set(identities)) > 1 else 'match')
         lines.append(f'- {_cell(case)}: {state}.')
@@ -189,11 +201,11 @@ def write_scorecard(root: Path):
             lines.append("- " + ", ".join(f"{_cell(k)} = {_cell(v)}" for k, v in json.loads(entry).items()))
     lines += ['', '## Main indicators and resources', '',
              'Detailed coverage and workplace rows are in [scorecard.parquet](scorecard.parquet). Each row links to its run manifest and includes total and simulation seconds.', '',
-             '| Case | Steps | Kind | Table | Indicator | Scope | Unit | Role | Model median (range; n) | Reference median (range; n) | Gap median (range; n) |',
-             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
+             '| Case | Steps | Effort | Kind | Table | Indicator | Scope | Unit | Role | Model median (range; n) | Reference median (range; n) | Gap median (range; n) |',
+             '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     for key, summary in groups.items():
         if key[2] == 'fit' and key[5] != '(table unavailable)' and (
-            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] == 'workplace.pairs'
+            (key[3] == 'survey_coverage' and key[5] != 'All zones') or key[3] in ('workplace.pairs', 'education.pairs')
         ):
             continue
         med, low, high, n = summary['value']
@@ -207,6 +219,6 @@ def write_scorecard(root: Path):
                 continue
             interval = f'{_format(lower)}–{_format(upper)}' if count > 1 else 'spread unavailable'
             others.append(f'{_format(midpoint)} ({interval}; {count})')
-        cells = [*key, f'{display(med)} ({spread}; {n})', *others]
+        cells = [*key[:2], key[8], *key[2:8], f'{display(med)} ({spread}; {n})', *others]
         lines.append('| ' + ' | '.join(_cell(v) for v in cells) + ' |')
     (root / 'scorecard.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')

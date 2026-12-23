@@ -15,12 +15,22 @@ import uuid
 
 from benchmarks.resources import ResourceMonitor
 from benchmarks.scorecard import write_scorecard
+from benchmarks.effort import EFFORTS
 
 IMAGE = "ghcr.io/mobility-team/mobility-ci:ubuntu-24.04-r-4.4.1-py3.12"
 REPOSITORY = "https://github.com/mobility-team/mobility.git"
 BUNDLE_URL = "https://github.com/mobility-team/mobility/releases/download/ci-inputs-v7/mobility-ci-inputs-v7.zip"
 BUNDLE_SHA256 = "24050c2997e79a2b7c4b28adafd949a6fb49cbcbb9550b6a7843689d33b86128"
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def harness_digest():
+    """Identify the Python harness copied into the container, including local edits."""
+    digest = hashlib.sha256()
+    for path in sorted((ROOT / "benchmarks").rglob("*.py")):
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def command(args, log, capture=False):
@@ -46,15 +56,19 @@ def command(args, log, capture=False):
     return "".join(lines).strip() if capture else None
 
 
-def run_one(revision, case, steps, repetition, output, harness_revision=None, ca_file=None):
+def run_one(revision, case, steps, repetition, output, harness_revision=None, ca_file=None,
+            effort="low", harness_sha256=None):
     output.mkdir(parents=True, exist_ok=False)
     name = "mobility-benchmark-" + uuid.uuid4().hex[:12]
     result = {
         "format_version": 1,
         "benchmark": {"revision": harness_revision or revision, "case": case,
-                      "steps": steps, "repetition": repetition},
+                      "steps": steps, "repetition": repetition, "effort": effort},
         "environment": {"revision": revision, "host_os": platform.platform(),
-                        "host_cpu": platform.processor(), "host_logical_cpus": os.cpu_count()},
+                        "host_cpu": platform.processor(), "host_logical_cpus": os.cpu_count(),
+                        "harness_sha256": harness_sha256 or harness_digest(), "image": IMAGE,
+                        "input_bundle": {"url": BUNDLE_URL, "sha256": BUNDLE_SHA256},
+                        "ca_sha256": hashlib.sha256(ca_file.read_bytes()).hexdigest() if ca_file else None},
         "study": {}, "sources": [], "timings": {}, "resources": {},
         "status": {"success": False, "phase": "image", "exit_code": None,
                    "first_attempt_success": False, "manual_intervention": False},
@@ -152,7 +166,7 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                 raise ValueError(f"Unexpected Mobility import: {imported}")
             case_started = True
             phase("case", python + ["-m", "benchmarks.run_case", "--case", case,
-                  "--steps", str(steps), "--output", "/tmp/benchmark-result", "--skip-r-setup",
+                  "--steps", str(steps), "--effort", effort, "--output", "/tmp/benchmark-result", "--skip-r-setup",
                   "--package-data", "/root/.mobility/data"])
             finished = time.time()
             status.update(success=True, exit_code=0)
@@ -231,12 +245,16 @@ def main():
     parser.add_argument("--revision", default="origin/main", help="Public GitHub revision (default: origin/main)")
     parser.add_argument("--case", choices=["gueret"], required=True)
     parser.add_argument("--steps", type=int, nargs="+", required=True)
+    parser.add_argument("--effort", nargs="+", choices=EFFORTS, default=["low"])
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--ca-file", type=Path, help="One public PEM CA certificate")
+    parser.add_argument("--resume", action="store_true", help="Continue a matching sweep without overwriting existing runs")
     args = parser.parse_args()
     if args.repetitions < 1 or any(step < 1 for step in args.steps):
         parser.error("steps and repetitions must be positive")
+    if len(set(args.steps)) != len(args.steps) or len(set(args.effort)) != len(args.effort):
+        parser.error("steps and effort profiles must not contain duplicates")
     if args.ca_file:
         try:
             pem = args.ca_file.read_text(encoding="ascii").strip()
@@ -252,12 +270,42 @@ def main():
     revision = subprocess.check_output(["git", "rev-parse", "--verify", args.revision + "^{commit}"],
                                        cwd=ROOT, text=True).strip()
     harness = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    harness_sha = harness_digest()
+    ca_sha = hashlib.sha256(args.ca_file.read_bytes()).hexdigest() if args.ca_file else None
     args.output.mkdir(parents=True, exist_ok=True)
+    runs = []
+    for effort in args.effort:
+        for steps in args.steps:
+            for repetition in range(1, args.repetitions + 1):
+                path = args.output / f"{args.case}-{effort}-{steps}-{repetition}"
+                runs.append((effort, steps, repetition, path))
+                if not path.exists():
+                    continue
+                if not args.resume:
+                    parser.error(f"Run directory already exists: {path}; use --resume")
+                try:
+                    record = json.loads((path / "run.json").read_text(encoding="utf-8"))
+                    benchmark, env = record["benchmark"], record["environment"]
+                    expected = {"revision": harness, "case": args.case, "steps": steps,
+                                "repetition": repetition, "effort": effort}
+                    if (benchmark != expected or env.get("revision") != revision
+                            or env.get("harness_sha256") != harness_sha or env.get("image") != IMAGE
+                            or env.get("input_bundle") != {"url": BUNDLE_URL, "sha256": BUNDLE_SHA256}
+                            or env.get("ca_sha256") != ca_sha):
+                        raise ValueError("revision or settings differ")
+                    if not isinstance(record["status"]["success"], bool):
+                        raise ValueError("missing run status")
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    parser.error(f"Cannot resume {path}: {error}")
     successes = []
-    for steps in args.steps:
-        for repetition in range(1, args.repetitions + 1):
-            successes.append(run_one(revision, args.case, steps, repetition,
-                                     args.output / f"{args.case}-{steps}-{repetition}", harness, args.ca_file))
+    for effort, steps, repetition, path in runs:
+        if path.exists():
+            record = json.loads((path / "run.json").read_text(encoding="utf-8"))
+            successes.append(record["status"]["success"])
+            print(f"Keeping existing {'successful' if successes[-1] else 'failed'} run: {path}")
+            continue
+        successes.append(run_one(revision, args.case, steps, repetition, path, harness,
+                                 args.ca_file, effort, harness_sha))
     write_scorecard(args.output)
     return 0 if all(successes) else 1
 

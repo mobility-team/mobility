@@ -15,7 +15,9 @@ import time
 import mobility
 import polars as pl
 
+from benchmarks.alternatives import summarize_alternatives
 from benchmarks.cases import CASES
+from benchmarks.effort import EFFORTS
 from benchmarks.report import write_tables
 
 
@@ -51,7 +53,7 @@ def simulation_steps(trace, starts):
     return steps, intervals
 
 
-def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False, package_data=None):
+def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False, package_data=None, effort="low"):
     """Run once in a dedicated process. Keep downloaded data outside the exported results."""
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
@@ -68,7 +70,7 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False,
     hash_times = []
     status = {"phase": "configuration", "success": False}
     record = {
-        "format_version": 1, "benchmark": {"case": case_name, "steps": steps},
+        "format_version": 1, "benchmark": {"case": case_name, "steps": steps, "effort": effort},
         "study": study, "status": status, "timings": timings,
     }
 
@@ -109,7 +111,8 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False,
             capture_source(gtfs_file, "inputs/tcat.zip", gtfs_file.name)
         status["phase"] = "study"
         study_start = time.time()
-        batch, metadata, population = CASES[case_name].build_case(steps, gtfs_file)
+        options = {"effort": effort} if case_name == "gueret" else {}
+        batch, metadata, population = CASES[case_name].build_case(steps, gtfs_file, **options)
         study.update(metadata)
         record["environment"] = {
             "python": platform.python_version(),
@@ -124,6 +127,10 @@ def run_case(case_name, steps, output, work, gtfs_file=None, skip_r_setup=False,
             )
         }
         results = batch.compute()
+        if "alternative_diagnostics" in results:
+            tables, study["alternatives"] = summarize_alternatives(results)
+            del results["alternative_diagnostics"], results["alternative_plan_steps"]
+            results.update(tables)
         status["phase"] = "table_writing"
         writing = time.time()
         study["table_metadata"] = write_tables(output, results)
@@ -161,18 +168,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=CASES, required=True)
     parser.add_argument("--steps", type=int)
+    parser.add_argument("--effort", choices=EFFORTS, default="low")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gtfs-file", type=Path)
     parser.add_argument("--skip-r-setup", action="store_true")
     parser.add_argument("--package-data", type=Path, help="Directory restored from the CI input bundle")
     args = parser.parse_args()
     steps = CASES[args.case].STEPS if args.steps is None else args.steps
+    if args.case != "gueret" and args.effort != "low":
+        parser.error("Search profiles are available for Guéret only.")
     if steps < 1:
         parser.error("--steps must be positive")
     if (args.case == "troyes") != bool(args.gtfs_file):
         parser.error("Provide --gtfs-file for Troyes only.")
     with TemporaryDirectory(ignore_cleanup_errors=True) as work:
-        run_case(args.case, steps, args.output, Path(work).resolve(), args.gtfs_file, args.skip_r_setup, args.package_data)
+        run_case(args.case, steps, args.output, Path(work).resolve(), args.gtfs_file, args.skip_r_setup, args.package_data, args.effort)
 
 
 if __name__ == "__main__":

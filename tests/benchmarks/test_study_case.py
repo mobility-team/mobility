@@ -17,7 +17,11 @@ def test_gueret_requests_configured_steps(monkeypatch, tmp_path):
     monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
     batch, study, _ = gueret.build_case(5)
     assert study["settings"]["steps"] == study["resolved_model_parameters"]["run"]["n_steps"] == 5
-    assert set(batch.outputs) == set(study["tables"]) - {"workplace.pairs", "workplace.coverage"} | {"workplace"}
+    expected = set(study["tables"]) - {"workplace.pairs", "workplace.coverage", "education.pairs"}
+    assert set(batch.outputs) == expected | {"workplace", "education", "alternative_diagnostics", "alternative_plan_steps"}
+    assert study["settings"]["activities"] == ["home", "work", "studies", "shopping", "leisure", "other"]
+    assert study["settings"]["level_of_detail"] == 1
+    assert study["sources"][2]["name"] == "INSEE MOBSCO"
     assert study["sources"][0]["role"] == "input"
     assert study["sources"][1]["related_model_input"] == "INSEE census job counts"
 
@@ -64,7 +68,7 @@ def test_run_preserves_results_and_checks_outer_steps(tmp_path, monkeypatch, req
             with simulation_step("inner loop"):
                 return {"trip_rate": pl.DataFrame({"step": [1]}), "source": "EMP"}
 
-    def build_case(steps, gtfs_file):
+    def build_case(steps, gtfs_file, effort):
         return SimpleNamespace(compute=compute), {}, SimpleNamespace(cache_path={"population_groups": groups})
 
     monkeypatch.setattr(gueret, "build_case", build_case)
@@ -84,3 +88,28 @@ def test_run_preserves_results_and_checks_outer_steps(tmp_path, monkeypatch, req
     assert run["timings"]["simulation"] > 0
     assert (output / "tables/trip_rate.parquet").exists()
     assert (output / "trace.jsonl").exists() == (requested == 2)
+
+@pytest.mark.parametrize("effort, expected", [
+    ("low", (1, 1, 1, 3)),
+    ("modes", (1, 1, 5, 3)),
+    ("destinations", (1, 5, 5, 3)),
+    ("broad", (3, 3, 3, 3)),
+    ("wide", (6, 5, 5, 3)),
+    ("medium", (3, 3, 3, 5)),
+    ("high", (6, 5, 5, 8)),
+])
+def test_search_profiles_hold_replication_and_seed_fixed(monkeypatch, tmp_path, effort, expected):
+    monkeypatch.setenv("MOBILITY_PROJECT_DATA_FOLDER", str(tmp_path))
+    monkeypatch.setenv("MOBILITY_PACKAGE_DATA_FOLDER", str(tmp_path))
+    _, study, _ = gueret.build_case(10, effort=effort)
+    settings = study["resolved_model_parameters"]
+    assert study["settings"]["effort"] == effort
+    assert settings["run"]["n_replications"] == 1
+    assert settings["run"]["seed"] == 1877
+    assert settings["mode_sequences"]["mode_sequence_search_parallel"] is False
+    assert (
+        settings["activity_sequences"]["k_activity_sequences"],
+        settings["destination_sequences"]["k_destination_sequences"],
+        settings["mode_sequences"]["k_mode_sequences"],
+        settings["adaptive_search"]["max_search_batches"],
+    ) == expected

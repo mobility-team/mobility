@@ -95,6 +95,8 @@ def test_success_exports_tables_and_merges_measurements(tmp_path):
     case = next(args for args in seen if "benchmarks.run_case" in args)
     assert case[case.index("--package-data") + 1] == "/root/.mobility/data"
     assert "--skip-r-setup" in case
+    assert case[case.index("--effort") + 1] == "low"
+    assert record["benchmark"]["effort"] == "low"
     assert record["environment"]["input_bundle"] == {"url": run.BUNDLE_URL, "sha256": run.BUNDLE_SHA256}
     assert record["sources"][-1] == {"path": "mobility-ci-inputs-v7.zip", "sha256": run.BUNDLE_SHA256}
 
@@ -127,3 +129,57 @@ def test_private_key_is_rejected_before_start(tmp_path):
             "--ca-file", str(ca_file)]
     with patch.object(sys, "argv", argv), pytest.raises(SystemExit):
         run.main()
+
+
+def test_sweep_runs_each_effort_and_step(tmp_path):
+    argv = ["benchmarks.run", "--case", "gueret", "--steps", "2", "5", "--effort",
+            "low", "high", "--output", str(tmp_path)]
+    with (patch.object(sys, "argv", argv),
+          patch.object(run.subprocess, "check_output", side_effect=["target\n", "harness\n"]),
+          patch.object(run, "harness_digest", return_value="digest"),
+          patch.object(run, "run_one", return_value=True) as one,
+          patch.object(run, "write_scorecard")):
+        assert run.main() == 0
+    assert [(call.args[7], call.args[2], call.args[4].name) for call in one.call_args_list] == [
+        ("low", 2, "gueret-low-2-1"), ("low", 5, "gueret-low-5-1"),
+        ("high", 2, "gueret-high-2-1"), ("high", 5, "gueret-high-5-1")]
+
+
+def test_resume_preserves_existing_success_and_failure(tmp_path):
+    argv = ["benchmarks.run", "--case", "gueret", "--steps", "2", "5", "10",
+            "--output", str(tmp_path), "--resume"]
+    for steps, success in ((2, True), (5, False)):
+        path = tmp_path / f"gueret-low-{steps}-1"
+        path.mkdir()
+        (path / "run.json").write_text(json.dumps({
+            "benchmark": {"revision": "harness", "case": "gueret", "steps": steps,
+                          "effort": "low", "repetition": 1},
+            "environment": {"revision": "target", "harness_sha256": "digest", "image": run.IMAGE,
+                            "input_bundle": {"url": run.BUNDLE_URL, "sha256": run.BUNDLE_SHA256},
+                            "ca_sha256": None},
+            "status": {"success": success},
+        }))
+    with (patch.object(sys, "argv", argv),
+          patch.object(run.subprocess, "check_output", side_effect=["target\n", "harness\n"]),
+          patch.object(run, "harness_digest", return_value="digest"),
+          patch.object(run, "run_one", return_value=True) as one,
+          patch.object(run, "write_scorecard")):
+        assert run.main() == 1
+    assert one.call_count == 1 and one.call_args.args[2] == 10
+    assert not json.loads((tmp_path / "gueret-low-5-1" / "run.json").read_text())["status"]["success"]
+
+
+def test_resume_rejects_mismatched_target_before_start(tmp_path):
+    output = tmp_path / "gueret-low-2-1"
+    output.mkdir()
+    (output / "run.json").write_text(json.dumps({
+        "benchmark": {"revision": "harness", "case": "gueret", "steps": 2,
+                      "effort": "low", "repetition": 1},
+        "environment": {"revision": "other"}, "status": {"success": True},
+    }))
+    argv = ["benchmarks.run", "--case", "gueret", "--steps", "2", "5", "--resume", "--output", str(tmp_path)]
+    with (patch.object(sys, "argv", argv),
+          patch.object(run.subprocess, "check_output", side_effect=["target\n", "harness\n"]),
+          patch.object(run, "run_one") as one, pytest.raises(SystemExit)):
+        run.main()
+    one.assert_not_called()
