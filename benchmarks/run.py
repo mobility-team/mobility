@@ -53,9 +53,9 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                       "steps": steps, "repetition": repetition},
         "environment": {"revision": revision, "host_os": platform.platform(),
                         "host_cpu": platform.processor(), "host_logical_cpus": os.cpu_count()},
-        "study": {}, "sources": {}, "timings": {}, "resources": {},
+        "study": {}, "sources": [], "timings": {}, "resources": {},
         "status": {"success": False, "phase": "image", "exit_code": None,
-                   "first_attempt": True, "manual_intervention": False},
+                   "first_attempt_success": False, "manual_intervention": False},
     }
     env, status, timings = result["environment"], result["status"], result["timings"]
     monitor = started = finished = None
@@ -137,8 +137,8 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
             if checked_out != revision:
                 raise ValueError(f"Checkout mismatch: {checked_out} != {revision}")
             env["checkout_revision"] = checked_out
-            phase("tool_install", execute + ["bash", "-o", "pipefail", "-c",
-                  "curl -fsSL https://pixi.sh/install.sh | bash"])
+            phase("tool_install", execute + ["bash", "-c",
+                  "curl -fsSL https://pixi.sh/install.sh -o /tmp/install-pixi.sh && bash /tmp/install-pixi.sh"])
             phase("dependencies", pixi + ["install"])
             phase("r_setup", pixi + ["run", "python", "-c", "import mobility; mobility.set_params()"])
             phase("harness_copy", docker + ["cp", str(ROOT / "benchmarks"), name + ":/work/mobility/"])
@@ -180,6 +180,8 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                     finished = inner.get("finished_at", finished)
                     if not status["success"]:
                         status["container_status"] = inner.get("status")
+                        if status["phase"] == "case" and inner.get("status", {}).get("phase"):
+                            status["phase"] = inner["status"]["phase"]
                     if status["success"]:
                         status["phase"] = "complete"
                 except (Exception, KeyboardInterrupt) as error:
@@ -196,7 +198,10 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                             shutil.move(str(path), str(output / path.name))
                     shutil.rmtree(exported, ignore_errors=True)
             if started is not None:
-                timings["total"] = (finished or time.time()) - started
+                result["started_at"] = started
+                result["finished_at"] = finished or time.time()
+                result["simulation_intervals"] = intervals
+                timings["total"] = result["finished_at"] - started
             if monitor is not None:
                 try:
                     result["resources"] = monitor.stop(output, started or time.time(),
@@ -208,6 +213,7 @@ def run_one(revision, case, steps, repetition, output, harness_revision=None, ca
                         status["resource_error"] = str(error)
             if created:
                 subprocess.run(docker + ["rm", "-f", name], stdout=log, stderr=log, check=False)
+            status["first_attempt_success"] = status["success"]
             save()
     if interrupted:
         raise KeyboardInterrupt

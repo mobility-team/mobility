@@ -79,6 +79,9 @@ def test_success_exports_tables_and_merges_measurements(tmp_path):
     record = json.loads((output / "run.json").read_text())
     assert record["benchmark"]["revision"] == "harness"
     assert record["environment"]["revision"] == "target"
+    assert record["status"]["first_attempt_success"]
+    assert record["simulation_intervals"] == [[1, 2]]
+    assert record["finished_at"] - record["started_at"] == record["timings"]["total"]
     assert record["timings"]["simulation"] == 2.5
     assert record["resources"]["total"]["memory"] == 123
     assert (output / "tables" / "trips.csv").exists()
