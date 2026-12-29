@@ -3,6 +3,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
@@ -122,6 +123,7 @@ def download_file(url, path, max_retries=3, timeout=(10, 120), raise_on_error=Tr
             if response is not None:
                 response.close()
 
+    started = time.perf_counter()
     try:
         retryer(_download_once)
     except requests.exceptions.RequestException as req_err:
@@ -131,6 +133,9 @@ def download_file(url, path, max_retries=3, timeout=(10, 120), raise_on_error=Tr
             raise
 
         logging.warning(log_message, url, max_retries + 1, req_err)
+
+    finally:
+        sys.audit("mobility.download_duration", time.perf_counter() - started, retryer.statistics.get("attempt_number"))
 
     if path.is_file():
         sys.audit("mobility.download_file", url, path)
